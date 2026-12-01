@@ -29,7 +29,7 @@ import (
 )
 
 const watchUsage = `usage:
-  qm watch [--silent DURATION] [--timeout DURATION] [--interval DURATION] [--wait-start DURATION] [NAME...]
+  qm watch [--silent DURATION] [--timeout DURATION] [--interval DURATION] [--wait-start DURATION] [--checkin DURATION] [NAME...]
 
 Waits until a worker of this project stops, goes silent or goes away, prints
 why and exits 0. Run it in the background: its exit wakes the coordinator.
@@ -41,6 +41,11 @@ or gone at the start is reported at once, unless an earlier watch reported it,
 and then it is listed as (reported), and only a silent one is waited for: it
 can still stop. A watch prints and exits only for the events it reported
 itself.
+When no event comes for the check-in time while a worker works, waits or is
+silent and reported, it prints a check-in instead (one line per unfinished
+worker: state, age, time since its last write, context, its last tool call)
+and exits 0. A check-in is no event and marks nothing; read it, then start
+the watch again.
 
   --silent DURATION    silence threshold (default: watch.silent_minutes, 10m)
   --timeout DURATION   give up after this long, exit 0 (default: none)
@@ -48,6 +53,9 @@ itself.
   --wait-start DURATION  with names: how long a worker already reported
                        stopped is waited for to work again (default 2m, 0: not
                        waited for); --timeout still caps it
+  --checkin DURATION   check in after this long without an event (default:
+                       watch.checkin_minutes, 15m, 0: no check-in); --timeout
+                       still caps it
 `
 
 // watchNow and watchSleep are qm watch's clock; tests replace them.
@@ -121,8 +129,8 @@ func watchExit(err error, sig int, stderr io.Writer) int {
 }
 
 type watchFlags struct {
-	silent, timeout, interval, waitStart time.Duration
-	names                                []string
+	silent, timeout, interval, waitStart, checkin time.Duration
+	names                                         []string
 }
 
 // parseWatch reads flags and names in any order.
@@ -131,13 +139,18 @@ func parseWatch(args []string, cfg config.Config) (watchFlags, error) {
 	if err != nil {
 		return watchFlags{}, err
 	}
-	f := watchFlags{silent: silent, interval: 15 * time.Second, waitStart: 2 * time.Minute}
+	checkin, err := cfg.CheckinInterval()
+	if err != nil {
+		return watchFlags{}, err
+	}
+	f := watchFlags{silent: silent, interval: 15 * time.Second, waitStart: 2 * time.Minute, checkin: checkin}
 	fl := flag.NewFlagSet("watch", flag.ContinueOnError)
 	fl.SetOutput(io.Discard)
 	fl.DurationVar(&f.silent, "silent", f.silent, "")
 	fl.DurationVar(&f.timeout, "timeout", 0, "")
 	fl.DurationVar(&f.interval, "interval", f.interval, "")
 	fl.DurationVar(&f.waitStart, "wait-start", f.waitStart, "")
+	fl.DurationVar(&f.checkin, "checkin", f.checkin, "")
 	for {
 		if err := fl.Parse(args); err != nil {
 			return watchFlags{}, fmt.Errorf("%w: %v", errUsage, err)
@@ -158,6 +171,8 @@ func parseWatch(args []string, cfg config.Config) (watchFlags, error) {
 		return watchFlags{}, fmt.Errorf("%w: --wait-start must not be negative", errUsage)
 	case f.timeout < 0:
 		return watchFlags{}, fmt.Errorf("%w: --timeout must not be negative", errUsage)
+	case f.checkin < 0:
+		return watchFlags{}, fmt.Errorf("%w: --checkin must not be negative", errUsage)
 	}
 	return f, nil
 }
@@ -182,12 +197,13 @@ func watchMain(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	case !ok:
 		return errNoProject
 	}
+	defer recordWatch(stderr, p.ID, f.names)()
 	home, _ := os.UserHomeDir()
 	tints, err := cfg.Tints()
 	if err != nil {
 		printLine(stderr, "qm watch: note: %s", tintNotes("", err)[0])
 	}
-	return watch.Run(ctx, watch.Options{Names: f.names, Prefixes: up.Prefixes(cfg, p), Timeout: f.timeout, Start: start, Interval: f.interval, WaitStart: f.waitStart}, watch.Deps{
+	return watch.Run(ctx, watch.Options{Names: f.names, Prefixes: up.Prefixes(cfg, p), Timeout: f.timeout, Start: start, Interval: f.interval, WaitStart: f.waitStart, Checkin: f.checkin}, watch.Deps{
 		Snapshot: func(ctx context.Context) (watch.Snapshot, error) { return workersSnapshot(ctx, p.ID, f.silent) },
 		Now:      watchNow,
 		Sleep:    watchSleep,
@@ -195,6 +211,7 @@ func watchMain(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		Notify: func(ctx context.Context, text string) error {
 			return hooks.NotifyContext(ctx, cfg, "qm watch", text)
 		},
+		Doing: watchDoing,
 		Tint:  watchTints(p.ID, tints, start),
 		Tints: fileMarks{path: tintMarksPath(p.ID)},
 		Home:  home,
@@ -282,6 +299,11 @@ func readWorkers(id string, silent time.Duration) (watch.Snapshot, error) {
 	if !ok {
 		return watch.Snapshot{}, errNoProject
 	}
+	return readWorkersOf(p, silent)
+}
+
+// readWorkersOf is readWorkers for project p as it is given.
+func readWorkersOf(p up.Project, silent time.Duration) (watch.Snapshot, error) {
 	// With the workers a qm spawn worker that stopped left reserved: they may
 	// run. One still being started is shown once it is logged.
 	starting, err := spawn.ListStarting()
@@ -474,4 +496,23 @@ func flockCtx(ctx context.Context, f *os.File) error {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+}
+
+// watchDoing is the last tool call of a worker's session, from its
+// transcript's tail: its name and a short target; "" for both when the
+// transcript is missing or holds none.
+func watchDoing(r watch.Row) (tool, target string) {
+	cc, err := outcomes.DefaultClaude()
+	if err != nil {
+		return "", ""
+	}
+	path, _ := cc.TranscriptPath(r.Current)
+	if path == "" {
+		return "", ""
+	}
+	t, err := transcript.LastTool(path)
+	if err != nil {
+		return "", ""
+	}
+	return t.Name, t.Target
 }

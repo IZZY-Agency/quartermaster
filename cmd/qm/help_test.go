@@ -64,7 +64,7 @@ func TestUpHelpListsDoneAndSeparator(t *testing.T) {
 	if code := run([]string{"up", "--help"}, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
-	for _, want := range []string{"qm up done NAME", "-- CLAUDE ARGS", "done NAME ", "--  "} {
+	for _, want := range []string{"qm up done [--keep-open] NAME", "-- CLAUDE ARGS", "done NAME ", "--  "} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("qm up --help lacks %q:\n%s", want, out.String())
 		}

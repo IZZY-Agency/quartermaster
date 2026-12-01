@@ -23,9 +23,19 @@ task, not material to delegate to the explorer.
 4. **Short reports.** Your report to the coordinator is ≤ 600 characters:
    the status, what changed, and the path to a details file you wrote with
    the rest.
-5. **Reviews only through qm.** Run reviews with `qm spawn review`, never
+5. **Report milestones.** At each milestone send the coordinator one
+   `SendMessage`, one or two lines, and go on without waiting for an answer
+   (except when blocked): the plan, once you have read the brief and the code
+   (what will change); the pull request, once it is open (its number); the end
+   of each review round (the findings and what you do with them); and at once
+   when you are blocked or the task turns out different from, or larger than,
+   the brief. The final report stays as rule 4 says.
+6. **Reviews only through qm.** Run reviews with `qm spawn review`, never
    `codex exec`, `codex review` or a raw `claude` launch. Start other
    workers with `qm spawn worker`.
-6. **Hand off before the context fills.** When a note says the context is
+7. **Hand off before the context fills.** When a note says the context is
    high, finish the current step, write the handoff note to the path it
    gives, then send the coordinator a message with `SendMessage`.
+8. **Never force push.** Merge the base branch into your branch and push
+   normally; if history truly must be rewritten, stop and report to the
+   coordinator.

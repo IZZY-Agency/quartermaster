@@ -115,6 +115,17 @@ func TestHereDocShapesPatternKill(t *testing.T) {
 	}
 }
 
+// TestHereDocShapesForcePush: the force-push rule, which never softens too,
+// refuses the shapes a shell runs and no other.
+func TestHereDocShapesForcePush(t *testing.T) {
+	for _, s := range hereDocShapes {
+		cmd := strings.ReplaceAll(s.cmd, "COMMAND", "git push -f")
+		if got := forcePush(cmd); got != s.runs {
+			t.Errorf("%s: refused %v, want %v: %q", s.name, got, s.runs, cmd)
+		}
+	}
+}
+
 // TestHereDocShapesCutInput: every prefix of every shape is read without a
 // panic.
 func TestHereDocShapesCutInput(t *testing.T) {
@@ -122,6 +133,7 @@ func TestHereDocShapesCutInput(t *testing.T) {
 		for i := 0; i <= len(s.cmd); i++ {
 			rawLaunch(s.cmd[:i])
 			patternKill(s.cmd[:i])
+			forcePush(strings.ReplaceAll(s.cmd[:i], "COMMAND", "git push -f"))
 		}
 	}
 }

@@ -109,6 +109,13 @@ type Row struct {
 	// there is none), Cwd its folder.
 	Tab launch.SessionRef `json:"-"`
 	Cwd string            `json:"-"`
+	// Started is when the worker was spawned; WaitingAt when its turn ended
+	// while it waits on something of its own (zero for any other state).
+	Started   time.Time `json:"-"`
+	WaitingAt time.Time `json:"-"`
+	// Wrote is the newest write to the session's transcripts; zero when none
+	// is known (Activity then falls back to the start).
+	Wrote time.Time `json:"-"`
 }
 
 // Workers is the unfinished workers of project p (design 3.1): the workers
@@ -249,6 +256,7 @@ func rowOf(root string, c up.Candidate, m Machine, follow map[string]proc) Row {
 		Folder:    folder(root, c.Cwd),
 		Handoff:   c.Handoff,
 		Activity:  c.Started,
+		Started:   c.Started,
 		Cwd:       c.Cwd,
 	}
 	if c.Record != nil {
@@ -264,7 +272,9 @@ func rowOf(root string, c up.Candidate, m Machine, follow map[string]proc) Row {
 		path = m.Transcript(id)
 	}
 	if path != "" && m.Activity != nil {
-		if at := m.Activity(path); at.After(r.Activity) {
+		at := m.Activity(path)
+		r.Wrote = at
+		if at.After(r.Activity) {
 			r.Activity = at
 		}
 	}
@@ -303,6 +313,7 @@ func rowOf(root string, c up.Candidate, m Machine, follow map[string]proc) Row {
 		r.State = Working
 		if live && turn.Known && !turn.Open {
 			r.State = Waiting
+			r.WaitingAt = turn.At
 		}
 		if live && r.HasSince && r.Since >= m.Silent {
 			r.State = Silent
@@ -401,22 +412,10 @@ func Table(rows []Row, labels map[string]string, home string) string {
 		}
 		lines = append(lines, []string{plain.Line(r.Name), plain.Line(state), r.SinceText(), r.ContextText(), plain.Line(r.Model), plain.Line(r.Folder)})
 	}
-	width := make([]int, len(lines[0]))
-	for _, l := range lines {
-		for i, cell := range l {
-			width[i] = max(width[i], len(cell))
-		}
-	}
 	var b strings.Builder
-	for n, l := range lines {
-		row := "  "
-		for i, cell := range l {
-			if i < len(l)-1 {
-				cell += strings.Repeat(" ", width[i]-len(cell)+2)
-			}
-			row += cell
-		}
-		b.WriteString(strings.TrimRight(row, " ") + "\n")
+	for n, row := range grid(lines, func(s string) int { return len(s) }) {
+		b.WriteString(row)
+		b.WriteByte('\n')
 		if n == 0 {
 			continue
 		}
@@ -425,6 +424,30 @@ func Table(rows []Row, labels map[string]string, home string) string {
 		}
 	}
 	return b.String()
+}
+
+// grid lays lines out as columns, each cell padded to its column's widest
+// (as width measures a cell) plus two spaces, the whole indented two spaces;
+// it returns one string per line, without trailing spaces.
+func grid(lines [][]string, width func(string) int) []string {
+	wide := make([]int, len(lines[0]))
+	for _, l := range lines {
+		for i, cell := range l {
+			wide[i] = max(wide[i], width(cell))
+		}
+	}
+	out := make([]string, len(lines))
+	for n, l := range lines {
+		row := "  "
+		for i, cell := range l {
+			if i < len(l)-1 {
+				cell += strings.Repeat(" ", wide[i]-width(cell)+2)
+			}
+			row += cell
+		}
+		out[n] = strings.TrimRight(row, " ")
+	}
+	return out
 }
 
 // Tilde writes path with the home folder as ~.

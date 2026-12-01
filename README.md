@@ -303,9 +303,12 @@ do not block) or `off`; a rule not listed is on.
 | `raw-launch-gate` | both | denies a raw `codex` run (`exec`, `review` or a prompt), a worker started by hand in agterm or tmux, or a raw `claude` launch, also behind wrappers such as `env`, `sudo`, `xargs` or `eval`; says "use qm spawn". It is a guard rail for a cooperating session, not a sandbox: a command inside an interpreter's string (`python3 -c`) is not read |
 | `reviewer-model` | both | sets the model and effort of a review sub-agent that has none |
 | `ask-gate` | coordinator | denies a question to you that Jev judges answerable from the context, cheap to undo and not a product ruling (needs a TypeSafe key) |
+| `watch-gate` | coordinator | at the end of the project's coordinator's turn, when workers that work, wait or are silent have no running [qm watch](#watching-workers-qm-watch) to wake it (a project watch, or a watch by name that covers the worker), refuses the stop once, with one sentence: how many workers are unwatched and to run `qm watch` in the background. It lets the stop through when the next stop follows (`stop_hook_active`), outside a `qm up` project, in a worker or any session that is not the project's coordinator (the coordinator is found by its session id, or by its name in `QM_SESSION_NAME`, which a `/clear` or a compaction keeps; a coordinator that `qm up --adopt` took over and has not restarted has no qm environment and is not gated), when the workers or the project cannot be read (no process list, a broken state file), when `watch.silent_minutes` or `watch.checkin_minutes` is wrong (`qm watch` would not start either), or when the reading takes more than 6 seconds; it makes no network call. A watch counts wherever it runs: one started in a terminal, with no notifier, covers the workers but cannot wake the coordinator, and a name given to `qm watch` is read once, so a worker spawned later under the same bare name is not covered by it. In `note` mode it only logs |
 | `feedback`, `feedback-deliver` | coordinator | when your message states a lasting rule no written rule covers, tells the coordinator to save it; never saves anything itself (needs a TypeSafe key) |
+| `merge-note` | coordinator | after a `gh pr merge` that succeeded, when exactly one worker of the project is on that pull request (told from the branch the command names, the folder it ran in, or its number against the pull request links in the workers' transcripts; no network), tells the coordinator to run `qm finish NAME`; with none or several it says nothing |
 | `read-budget` | worker | denies the next exploration read past `read_budget` in one phase: a `Read` of a whole file or of more than 80 lines, any `Grep`, or a Bash command that starts with `cat`, `sed`, `grep`, `rg`, `head`, `tail` or `find` (a `sed -n` range of up to 80 lines does not count), telling the worker to use the explorer agent; a write or edit starts a new phase |
 | `pattern-kill` | worker | refuses `pkill`, `killall`, and a `kill` fed by `pgrep`, `ps` or `pidof` (a substitution, a pipe, `xargs`, a loop, a variable set from one in the same command): a pattern also matches other Claude sessions and their work. It says what to use instead: the tool that started the work (TaskStop), or a pid recorded when it was started. It is a guard against accidents, not a sandbox: a pid list kept in a file, or a command built by another program, is not read |
+| `force-push` | worker | refuses a `git push` that can overwrite remote history: `-f`, alone or among other short flags (`-qf`, `-fu`), `--force`, `--force-with-lease`, `--force-if-includes` and their abbreviations, `--mirror`, and a refspec that starts with `+`; also behind a path to git, git's own options (`-C`, `-c`), `rtk` and `rtk proxy`, and wrappers such as `env` or `sh -c`. A plain push and a deletion (`--delete`, `:branch`) pass. It says what to do instead: merge the base branch into the branch and push normally, and report to the coordinator when history must be rewritten. It is a guard against accidents, not a sandbox: an alias, a force set in git's config, a script file, a command built or run by another program (`python3 -c`, `git submodule foreach`) or piped into a shell, and a flag or refspec that comes from a variable are not read |
 | `explorer-model` | worker | runs explorer sub-agents on Haiku |
 | `lsp-note` | worker | notes that the LSP tool is there when a search looks like a symbol lookup |
 | `write-note` | worker | notes that `Edit` is for changes to a large existing file |
@@ -315,9 +318,25 @@ do not block) or `off`; a rule not listed is on.
 The `read-budget` and `raw-launch-gate` rules, after blocking work three times
 in one phase, soften to a note for the rest of the phase or 30 minutes,
 whichever ends first; the softening is logged and sends a message through your
-`notify` command if you set one. The `ask-gate` and `pattern-kill` never soften. `qm report` lists the softenings.
-`pattern-kill` is a worker rule only: the coordinator plugin is loaded in every
-session you start yourself, where you may ask for just such a command.
+`notify` command if you set one. The `ask-gate`, `watch-gate`,
+`pattern-kill` and `force-push` never soften (the `watch-gate` is satisfied by
+one command, and it refuses a stop once in a row anyway). `qm report` lists the softenings.
+`pattern-kill` and `force-push` are worker rules only: the coordinator plugin is
+loaded in every session you start yourself, where you may ask for just such a
+command.
+
+The worker's own rules (the `worker-rules` skill of `qm-worker`) are asked, not
+enforced by a hook. One of them: a worker reports milestones. It sends the
+coordinator one `SendMessage` of one or two lines, and goes on without waiting
+for an answer, when its plan is made (what will change), when the pull request
+is open (its number), at the end of each review round (the findings and what it
+does with them), and at once when it is blocked or the task turns out different
+from, or larger than, the brief. Its final report stays as it was.
+
+The launch gate, `pattern-kill` and `force-push` read a command with the same
+shell reader, and share its limits. One of them: a `case` statement inside a
+substitution (`$(case x in a) ... ;; esac)`) is not followed, so a command placed
+after one of its patterns is not read.
 
 ## Privacy
 
@@ -417,8 +436,9 @@ worker, without permission prompts.
 | `report.worker_markers` | `[]` | extra regexes that mark a session as a worker for `qm report --baseline`, next to the built-in ones |
 | `up.claude_args` | `[]` | `claude` arguments for a new project's coordinator when `qm up` gets none after `--` |
 | `up.coordinator_tab` | `"new"` | where `qm up` starts a coordinator: `new` (a new tab) or `here` (the tab `qm up` runs in, as `--here`; without a terminal, a new tab with a note); `--here` and `--new-tab` win over it |
-| `up.coordinator_model` | `"fable"` | the model of a coordinator that starts from scratch: `fable`, `opus`, `sonnet` or `haiku`; `""` gives a new one neither model nor fallback (another value is shown by `qm up` and the default is used) |
-| `up.coordinator_fallback` | `"opus"` | the model that coordinator falls back to when the first one is busy or your account has no access to it; the same names, `""` for none. A resumed coordinator that started on qm's default model gets it too |
+| `up.coordinator_model` | `"fable"` | the model of a coordinator, at every start, resumed or not: `fable`, `opus`, `sonnet` or `haiku`; `""` adds none (another value is shown by `qm up` and the default is used) |
+| `up.coordinator_fallback` | `"opus"` | the model that coordinator falls back to when the first one is busy or your account has no access to it; the same names, `""` for none |
+| `watch.checkin_minutes` | `15` | minutes after which a `qm watch` with no event prints a check-in of the unfinished workers and exits; a whole number of at least 0 (`0` means no check-in; a negative number is an error `qm watch` shows); `qm watch --checkin DURATION` overrides it for one watch |
 | `watch.silent_minutes` | `10` | minutes without a write to a worker's transcript after which `qm watch` and `qm status` call it silent; a whole number of at least 1 (`0` or a negative number is an error `qm watch` and the Workers section show; a value of the wrong type, like any key's, fails the whole config) |
 | `codex.usage_read` | `true` | whether qm asks Codex for its current usage (`codex app-server`) before a review, before a second try under another account and in `qm status`, and which account a keyring's login is of; `false` reads only the sessions Codex saved |
 | `tint.worker` | `"teal"` | the colour of the sidebar icon of a worker's tab in agterm; a colour name agterm accepts (`red`, `orange`, `yellow`, `green`, `blue`, `purple`, `gray`, `teal`, `pink`, `brown`, `indigo`, `mint`) or `#rrggbb`; `""` for no tint |
@@ -476,7 +496,7 @@ qm up --dry-run    # print the plan, change nothing
 qm up --full       # resume every unfinished session in full
 qm up --adopt      # first run: take over the sessions already running here
 qm up --here       # start the coordinator in this tab, after the workers
-qm up done NAME    # mark a worker finished; it is never restored
+qm up done NAME    # mark a worker finished (never restored) and close its tab; --keep-open leaves it
 qm finish NAME     # a merged worker: done, tab closed, worktree and branches gone
 qm up note         # from any folder: the projects left without qm down
 qm down            # record the state and close the project's sessions
@@ -492,6 +512,13 @@ tied to the project. The coordinator's plugin tells it to run `qm up done NAME`
 when it accepts a worker's report as finished (in a coordinator started by
 `qm up`). That also ends the sessions of the name that never ran (a launch
 without an answer, then spawned again), when qm can see all running sessions.
+It then closes the worker's terminal session, as `qm finish` does: only when
+the tab still runs that worker, or an idle shell. A worker at work is marked
+and its tab left open, and the command says so: `working`, or `waiting`, which
+means its turn ended but a background task or a wakeup of its own will start it
+again, so closing the tab would end that. A tab that is not closed, for any
+reason, never undoes the mark and is no error. `--keep-open` marks and closes
+nothing.
 
 **Cleaning up a merged worker.** `qm finish NAME` does what follows a merge in
 one step, and only what it can prove safe. The proof comes first: the branch
@@ -512,22 +539,29 @@ step that cannot run does not stop the ones that do not depend on it; a step
 that fails makes the exit status 1.
 `qm finish --dry-run NAME` prints each step and its proof, and changes nothing.
 
-**The coordinator's model.** A coordinator that starts from scratch (a first
-run, `--new`, or a restore that starts it fresh, in a new tab or here) starts
-on `up.coordinator_model` and falls back to `up.coordinator_fallback`: `claude
---model fable --fallback-model opus` unless you change them. For an account
-without access to the model, every turn first tries it and then runs on the
-fallback. A `--model` among the coordinator's own claude arguments (after `--`
-or in `up.claude_args`) wins over both, and a `--fallback-model` there over the
-config's fallback. The config is read again at each such start; only a model
-you give in the arguments is kept with them. A resumed coordinator keeps its
-session's model and gets no `--model`; one that started on qm's default model
-gets `--fallback-model` again. A running or adopted one gets neither. The dry
-run, the plan and the start line say which model and fallback the coordinator
-gets. Both need Claude Code 2.1.170 or later: with an older one, or when
-`claude --version` does not answer, the coordinator starts without them, and
-`qm up` says so. `--fallback-model` takes the place of a `fallbackModel` in
-your Claude Code settings; set `up.coordinator_fallback` to `""` to use that.
+**The coordinator's model.** A coordinator starts on `up.coordinator_model`
+and falls back to `up.coordinator_fallback`: `claude --model fable
+--fallback-model opus` unless you change them. For an account without access
+to the model, every turn first tries it and then runs on the fallback. This is
+decided at every `qm up` that starts one: a first run, `--new`, a restore that
+starts it fresh or resumes it, in a new tab or here. A resumed coordinator
+gets them too, whatever model its session was saved on: a `/model` change
+inside the session lasts until the next `qm up`. A `--model` among the
+coordinator's own claude arguments (after `--` or in `up.claude_args`) wins
+over both, and a `--fallback-model` there over the config's fallback; to keep
+another model for one project, give it once (`qm up -- --model opus`, which
+replaces the project's kept arguments, so repeat the others), or set `up.coordinator_model` for all. The config is
+read again at each start; only a model you give in the arguments is kept with
+them. With `up.coordinator_model` set to `""` a resume adds no model, and adds
+the fallback only to a session qm itself started with its default model, which
+qm takes to resume on that model (a `/model` change inside it is not seen, and
+the fallback is left out when it is that same model). A running or adopted one gets neither. The dry run, the
+plan and the start line say which model and fallback the coordinator gets and
+where each comes from. Both need Claude Code 2.1.170 or later: with an older
+one, or when `claude --version` does not answer, the coordinator starts
+without them, and `qm up` says so. `--fallback-model` takes the place of a
+`fallbackModel` in your Claude Code settings; set `up.coordinator_fallback` to
+`""` to use that.
 
 **The coordinator in this tab.** `qm up --here` starts the coordinator in the
 tab you ran it from, in place of a new one: qm starts the workers first,
@@ -663,7 +697,7 @@ icon), so they stand out in the sidebar:
   reading; with two `--silent` thresholds, the tab shows silent from the shorter
   one until the worker is active again. A watch that began before a `qm down`
   tints nothing after it, until the next `qm up`.
-- `qm up done` and `qm down` (`--keep-open` too) take qm's tint off the tabs
+- `qm up done` (`--keep-open` too) and `qm down` take qm's tint off the tabs
   that stay open; so does `qm up` with a tab it no longer records.
 
 qm sets or clears a tint only on a tab that has none, or
@@ -779,13 +813,47 @@ sees it, even one that happened before the watch started; a later watch lists
 it as `(reported)` and does not wait for a reported `stopped` or `gone` worker
 until it works again; a reported `silent` one it still waits for, since it
 lives and can stop (qm keeps these marks in
-`~/.local/state/quartermaster/watch/`). Keep one watch per project (overlapping
+`~/.local/state/quartermaster/watch/`). While a watch runs it also holds a record of
+itself, `~/.local/state/quartermaster/watch/running/<project id>/<id>.json`, with
+its process id and the names it watches (none: every worker), under an advisory lock that
+lasts as long as the watch: a watch that is killed or crashes frees its lock
+at once, so the [`watch-gate`](#the-plugins-rules) hook never takes a dead watch for a running one
+(it removes the leftover file). Keep one watch per project (overlapping
 ones can report one stop twice, never lose one); restart it after dealing with
-what it reported. Without names it watches every worker;
+what it reported or checked in. Without names it watches every worker;
 with names, only those. With names, a worker already reported `stopped` is waited for, up to `--wait-start` (default 2 minutes, `0` to not wait; `--timeout` still caps it), to work again, then watched as usual; if it does not, the watch says so and exits: use it after a message to a stopped worker when no other watch of the project runs. `--silent` overrides the threshold for one run, and
 `--timeout` gives up after a while, exiting 0: it is one deadline for the
 whole watch, the marks lock and the notifier included. It runs no daemon and
 types into no session.
+
+While workers work, nothing stops, and the coordinator would hear nothing for
+hours. So when `watch.checkin_minutes` (15; `--checkin DURATION` for one
+watch, `0` for none) pass with no event, and a worker is `working`,
+`waiting`, or `silent` and already reported, the watch prints a check-in and
+exits 0, which wakes the coordinator like an event. It is no event: it marks
+nothing, tells no notifier and changes no tab's tint. The time is the watch's
+own, counted from its start (nothing is kept between watches), and `--timeout`
+still caps it. A watch with nothing but stopped, reported workers still ends
+with `no worker left to wait for`. The heading says it is a check-in; each
+unfinished worker has one line, from what qm already has on disk (no network,
+no `gh`):
+
+```
+qm watch: check-in after 15m, not an event (nothing stopped, went silent or went away); 2 workers unfinished
+  NAME   STATE        AGE  LAST WRITE  CONTEXT  DOING
+  alpha  working      46m  8s          95k      Bash go test -run TestWatch
+  beta   waiting 12m  2h   9m          180k     Read state.go
+```
+
+`AGE` is the time since the worker was spawned, `LAST WRITE` the time since its
+transcript (or a sub-agent's) was last written to, `waiting` adds how long the
+worker has waited, and `DOING` is the worker's last tool call read from the
+tail of its transcript: the tool's name and a short target (the first words of
+a command, with the value after any `=` left out; a file's name; a pattern; a
+URL without its credentials and query), on one line without control
+characters, cut to 40 characters. `LAST WRITE` is empty for a worker whose
+transcript qm cannot find yet. A check-in waits for nothing: if a poll takes
+longer than the check-in time, it is printed at that poll.
 
 ## Commands
 
@@ -798,8 +866,8 @@ types into no session.
 | `qm spawn review ...` | route, run a review and return structured findings |
 | `qm report [--since DAY] [--baseline [--before DAY] [--project TEXT]]` | what workers cost and how their reviews went, by tier and by worker; with `--baseline`, flags rows that did worse than your earlier sessions |
 | `qm statusline [-- COMMAND]` | record Claude's usage limits from the status line, then run your own status-line command |
-| `qm up`, `qm up done NAME`, `qm up note [--notify]`, `qm down`, `qm finish [--dry-run] NAME` | see [Projects](#projects-qm-up-and-qm-down) |
-| `qm watch [--silent D] [--timeout D] [--interval D] [--wait-start D] [NAME...]` | wait until a worker of this project stops, goes silent or goes away; see [Watching workers](#watching-workers-qm-watch) |
+| `qm up`, `qm up done [--keep-open] NAME`, `qm up note [--notify]`, `qm down`, `qm finish [--dry-run] NAME` | see [Projects](#projects-qm-up-and-qm-down) |
+| `qm watch [--silent D] [--timeout D] [--interval D] [--wait-start D] [--checkin D] [NAME...]` | wait until a worker of this project stops, goes silent or goes away; see [Watching workers](#watching-workers-qm-watch) |
 | `qm version` | print the version and commit |
 
 `qm hook NAME` and `qm feedback-analyze` are run by the plugins; you never run

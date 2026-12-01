@@ -273,7 +273,7 @@ func TestUpDoneWithASpawnThatNeverRan(t *testing.T) {
 	if done := loadProject(t, m.root).Done; len(done) != 2 || done[upWorkerID].IsZero() || done[upFreshID].IsZero() {
 		t.Errorf("done %v, want %s and %s", done, upWorkerID, upFreshID)
 	}
-	if want := "marked w2 done (" + upWorkerID + "): qm up will not restore it, nor 1 other session(s) of the name that never ran\n"; out.String() != want {
+	if want := "marked w2 done (" + upWorkerID + "): qm up will not restore it, nor 1 other session(s) of the name that never ran\nworker w2: no terminal session recorded\n"; out.String() != want {
 		t.Errorf("stdout %q, want %q", out.String(), want)
 	}
 	holdReservation(t)

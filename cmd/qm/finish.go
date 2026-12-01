@@ -198,19 +198,30 @@ func finishWorker(stdout, stderr io.Writer, id, where, name string, c up.Candida
 		printLine(stdout, "worker %s: no terminal session recorded", name)
 		return false, true, false
 	}
+	closed, failed = closeWorkerTabs(stdout, stderr, id, name, c, tabs, nil)
+	return closed, true, failed
+}
+
+// closeWorkerTabs closes worker name's terminal sessions tabs (by session id;
+// c is the worker, for its folder) with up.CloseFinished under the project's
+// lock, and says what it closed or left, and why. A session in idleOnly is
+// closed only in an idle shell, running or not. closed says whether it
+// closed one; failed whether a part of it failed (said on stderr). It is for
+// a worker already marked done, which stays marked whatever fails here.
+func closeWorkerTabs(stdout, stderr io.Writer, id, name string, c up.Candidate, tabs map[string]launch.SessionRef, idleOnly map[string]bool) (closed, failed bool) {
 	// A session not seen running is closed only in an idle shell, which
 	// is safe whether or not it runs elsewhere.
 	live, _ := finishLive()
 	unlock, err := up.Lock(id)
 	if err != nil {
-		printErr(stderr, "qm finish: worker "+name+"'s terminal session not closed", err)
-		return false, true, true
+		printErr(stderr, "qm: worker "+name+"'s terminal session not closed", err)
+		return false, true
 	}
 	defer unlock()
 	p, found, err := up.LoadID(id)
 	if err != nil || !found {
-		printErr(stderr, "qm finish: worker "+name+"'s terminal session not closed", errors.Join(err, errors.New("the project was not read")))
-		return false, true, true
+		printErr(stderr, "qm: worker "+name+"'s terminal session not closed", errors.Join(err, errors.New("the project was not read")))
+		return false, true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), finishStepTimeout)
 	defer cancel()
@@ -222,13 +233,13 @@ func finishWorker(stdout, stderr io.Writer, id, where, name string, c up.Candida
 		step := up.Step{Candidate: c, Action: up.Skip}
 		step.SessionID = s
 		// A running session is closed in the tab that runs it.
-		if live[s] {
+		if live[s] && !idleOnly[s] {
 			step.Action = up.Leave
 		}
 		got, err := up.CloseFinished(ctx, &p, step, ref, finishTerms)
 		switch {
 		case err != nil:
-			printErr(stderr, "qm finish: worker "+name, err)
+			printErr(stderr, "qm: worker "+name, err)
 			failed = true
 		case up.IsLeftOpen(got.Warning):
 			printLine(stdout, "worker %s: its %s %s %s", name, ref.Launcher, ref.ID, got.Warning)
@@ -240,10 +251,10 @@ func finishWorker(stdout, stderr io.Writer, id, where, name string, c up.Candida
 		}
 	}
 	if err := up.Save(p); err != nil {
-		printErr(stderr, "qm finish: the project was not saved", err)
+		printErr(stderr, "qm: the project was not saved", err)
 		failed = true
 	}
-	return closed, true, failed
+	return closed, failed
 }
 
 // finishLiveSessions are the Claude sessions running now.

@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.5.0
+
+- **A resumed coordinator gets the config's model.** `qm up` gave
+  `up.coordinator_model` only to a coordinator that started from scratch. A
+  resumed one came back on the model its session was saved on: Opus, for a
+  session started before qm set a model, one last answered by the fallback, or
+  one whose `/model` change had no reply saved after it. The config now
+  decides at every start, resumed or not, unless the coordinator's own claude
+  arguments name a model or a fallback, and `qm up` says which model a resumed
+  coordinator starts with. A `/model` change inside a session lasts until the
+  next `qm up`; to keep another model for one project, give it once
+  (`qm up -- --model opus`).
+- **`qm watch` checks in.** While a worker works, waits or is silent, a watch
+  with no event now exits after `watch.checkin_minutes` (15; `0` for none;
+  `--checkin DURATION` for one watch) with one line per unfinished worker: its
+  state, age, time since its last write, context size and last tool call. A
+  check-in is no event and marks nothing; the coordinator reads it, looks at a
+  worker that seems stuck or off course, and starts the watch again.
+- **The coordinator cannot end a turn with unwatched workers.** A new
+  coordinator rule, `watch-gate`, refuses the stop once when workers work,
+  wait or are silent and no `qm watch` covers them, and says to start one. A
+  running watch holds a lock on a record of its own under the state folder's
+  `watch/running/`, so a watch that was killed leaves nothing stale. A
+  coordinator `qm up` adopted and has not restarted yet is not gated.
+- **Workers report milestones.** A worker sends the coordinator one short
+  message when it has a plan, when its pull request is open, after each review
+  round, and at once when it is blocked or the task differs from the brief.
+- **`qm up done NAME` closes the worker's tab.** After the mark it closes the
+  terminal session of a stopped worker, or the idle shell of one that is gone,
+  with the proof `qm finish` uses, and says what it closed or why it left it.
+  A worker that still works, waits or is silent is marked and left open;
+  `--keep-open` marks only.
+- **A note after a merge.** A new coordinator rule, `merge-note`: after a
+  `gh pr merge` that succeeded, when exactly one worker is on that pull
+  request, it names the worker and `qm finish NAME`. It makes no network call.
+- **Workers cannot force push.** A new worker rule, `force-push`, refuses a
+  `git push` that can overwrite remote history, in any spelling: `-f` alone or
+  among other short flags (`-qf`), `--force`, `--force-with-lease`,
+  `--force-if-includes`, `--mirror` and a `+refspec`, also behind `rtk`, a
+  path to git or a wrapper. A plain push and a deletion pass.
+- The launch gate, `pattern-kill` and `force-push` do not follow a `case`
+  statement inside a substitution; the README says so.
+
 ## 0.4.1
 
 - **Reviewers get the change from qm.** Before a review, qm writes the change

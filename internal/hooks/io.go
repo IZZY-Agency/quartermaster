@@ -9,16 +9,19 @@ import (
 
 // Input is the JSON a Claude Code hook receives on stdin.
 type Input struct {
-	SessionID            string         `json:"session_id"`
-	TranscriptPath       string         `json:"transcript_path"`
-	CWD                  string         `json:"cwd"`
-	HookEventName        string         `json:"hook_event_name"`
-	ToolName             string         `json:"tool_name"`
-	ToolInput            map[string]any `json:"tool_input"`
-	ToolUseID            string         `json:"tool_use_id"`
-	Prompt               string         `json:"prompt"`
-	StopHookActive       bool           `json:"stop_hook_active"`
-	LastAssistantMessage string         `json:"last_assistant_message"`
+	SessionID      string         `json:"session_id"`
+	TranscriptPath string         `json:"transcript_path"`
+	CWD            string         `json:"cwd"`
+	HookEventName  string         `json:"hook_event_name"`
+	ToolName       string         `json:"tool_name"`
+	ToolInput      map[string]any `json:"tool_input"`
+	// ToolResponse is a PostToolUse's tool result, whose shape depends on the
+	// tool: undecoded here, so a shape that changes never fails a hook.
+	ToolResponse         json.RawMessage `json:"tool_response"`
+	ToolUseID            string          `json:"tool_use_id"`
+	Prompt               string          `json:"prompt"`
+	StopHookActive       bool            `json:"stop_hook_active"`
+	LastAssistantMessage string          `json:"last_assistant_message"`
 	// AgentID and AgentType are set when the hook fires inside a subagent.
 	AgentID   string `json:"agent_id"`
 	AgentType string `json:"agent_type"`

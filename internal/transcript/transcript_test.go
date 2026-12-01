@@ -311,3 +311,48 @@ func TestTailLinesOneLongLine(t *testing.T) {
 		t.Errorf("lines %q, %v; want none", got, err)
 	}
 }
+
+func TestLastTool(t *testing.T) {
+	got, err := LastTool("testdata/lasttool.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The last main-thread tool call, though a sidechain one, a result and a
+	// text message come after it; a command is cut to its first four words.
+	if want := (Tool{Name: "Bash", Target: "go test -run TestWatch"}); got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestLastToolTargets(t *testing.T) {
+	for _, tc := range []struct {
+		file string
+		want Tool
+	}{
+		{"file-name", Tool{"Edit", "watch.go"}},
+		{"pattern", Tool{"Grep", "func Run"}},
+		{"description", Tool{"Agent", "explore"}},
+		{"no-target", Tool{"mcp__x__y", ""}},
+		{"last-of-two", Tool{"Read", "two.go"}},
+		{"multi-line", Tool{"Bash", "git status"}},
+		{"no-tool-call", Tool{"", ""}},
+		{"bad-input", Tool{"Bash", ""}},
+		{"malformed-block-beside", Tool{"Read", "good.go"}},
+		{"secret-in-env", Tool{"Bash", "API_TOKEN=… curl -s https://x.example"}},
+		{"secret-in-flag", Tool{"Bash", "deploy --token=… now"}},
+		{"url", Tool{"WebFetch", "https://example.com/docs/page"}},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			got, err := LastTool(filepath.Join("testdata", "lasttool", tc.file+".jsonl"))
+			if err != nil || got != tc.want {
+				t.Fatalf("got %+v, %v; want %+v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLastToolMissingFile(t *testing.T) {
+	if _, err := LastTool(filepath.Join(t.TempDir(), "none.jsonl")); err == nil {
+		t.Fatal("no error for a missing file")
+	}
+}

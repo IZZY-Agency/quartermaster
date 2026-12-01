@@ -153,6 +153,10 @@ type Options struct {
 	// for to work again (0: not waited for); it counts from Start and the
 	// timeout caps it.
 	WaitStart time.Duration
+	// Checkin is how long a watch with no event waits, counted from Start,
+	// before it prints a check-in of the workers still unfinished and ends
+	// (0: no check-in); the timeout caps it.
+	Checkin time.Duration
 }
 
 // Deps is what a watch reads and writes through. Snapshot, the marks and
@@ -170,6 +174,10 @@ type Deps struct {
 	// Tints keeps what was tinted (Mark.Tint), apart from Marks: its lock is
 	// held while a watch tints, and a report must not wait for that.
 	Tints MarkStore
+	// Doing says what a worker is doing now, as a tool's name and a short
+	// target (both may be ""); nil says nothing. It is asked at a check-in
+	// only, for the workers it lists.
+	Doing func(r Row) (tool, target string)
 	// Notify sends an event line through the user's notifier.
 	Notify func(ctx context.Context, text string) error
 	Home   string
@@ -281,6 +289,7 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 	labels := map[string]string{}
 	var events []Row
 	left := 0         // the workers to wait for
+	alive := 0        // those that work, wait or are silent: a check-in is for them
 	var stopped []Row // named workers reported stopped: waited for to start again
 	for _, r := range rows {
 		switch r.State {
@@ -288,6 +297,10 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 			// A silent worker lives, so it can still stop, go silent again or
 			// go away after its silence was reported.
 			left++
+		}
+		switch r.State {
+		case Working, Waiting, Silent:
+			alive++
 		}
 		_, isEvent := event(r)
 		switch {
@@ -342,7 +355,33 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 		}
 		return true, nil
 	}
+	if alive > 0 && w.checkinDue() {
+		// The timeout caps the check-in: past it the watch ends as a timeout.
+		if left, ok := w.left(w.start); ok && left <= 0 {
+			return false, nil
+		}
+		w.print(w.checkin(rows, labels))
+		return true, nil
+	}
 	return false, nil
+}
+
+// checkinDue says whether the watch's own clock is past its check-in time.
+func (w *watcher) checkinDue() bool {
+	return w.o.Checkin > 0 && w.d.Now().Sub(w.start) >= w.o.Checkin
+}
+
+// checkin is the check-in text for the unfinished rows among rows: it is no
+// event, so it marks nothing and tells no notifier.
+func (w *watcher) checkin(rows []Row, labels map[string]string) string {
+	var open []Row
+	for _, r := range rows {
+		switch r.State {
+		case Working, Waiting, Silent, Unknown:
+			open = append(open, r)
+		}
+	}
+	return Checkin(open, labels, w.d.Now(), w.o.Checkin, w.d.Doing)
 }
 
 // trackAwaited keeps the workers waited for to start: at the first check the
@@ -414,6 +453,11 @@ func (w *watcher) sleep(ctx context.Context, start time.Time) error {
 	}
 	if w.awaiting {
 		if left := w.waitStartLeft(); left > 0 {
+			wait = min(wait, left)
+		}
+	}
+	if w.o.Checkin > 0 {
+		if left := w.o.Checkin - w.d.Now().Sub(start); left > 0 {
 			wait = min(wait, left)
 		}
 	}

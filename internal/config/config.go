@@ -138,9 +138,12 @@ type Config struct {
 	} `json:"up"`
 	// Watch configures qm watch. SilentMinutes is how long a worker's
 	// transcript goes unwritten before it counts as silent; nil (left out)
-	// means the default, 10.
+	// means the default, 10. CheckinMinutes is how long a watch with no event
+	// waits before it checks in with the coordinator (0: never); nil means the
+	// default, 15.
 	Watch struct {
-		SilentMinutes *int64 `json:"silent_minutes,omitempty"`
+		SilentMinutes  *int64 `json:"silent_minutes,omitempty"`
+		CheckinMinutes *int64 `json:"checkin_minutes,omitempty"`
 	} `json:"watch"`
 	// Codex configures the use of Codex. UsageRead is whether qm asks it for
 	// its usage (codex app-server); nil (left out) means yes.
@@ -357,6 +360,20 @@ func (c Config) SilentThreshold() (time.Duration, error) {
 		return 10 * time.Minute, nil
 	case *m < 1 || *m > int64(math.MaxInt64/int64(time.Minute)):
 		return 0, fmt.Errorf("watch.silent_minutes is %d; it must be a whole number from 1 to %d", *m, int64(math.MaxInt64/int64(time.Minute)))
+	}
+	return time.Duration(*m) * time.Minute, nil
+}
+
+// CheckinInterval is how long a watch with no event waits before it checks in:
+// watch.checkin_minutes, 15 minutes when unset, 0 for no check-in; an error
+// for a negative value.
+func (c Config) CheckinInterval() (time.Duration, error) {
+	m := c.Watch.CheckinMinutes
+	switch {
+	case m == nil:
+		return 15 * time.Minute, nil
+	case *m < 0 || *m > int64(math.MaxInt64/int64(time.Minute)):
+		return 0, fmt.Errorf("watch.checkin_minutes is %d; it must be a whole number from 0 (no check-in) to %d", *m, int64(math.MaxInt64/int64(time.Minute)))
 	}
 	return time.Duration(*m) * time.Minute, nil
 }

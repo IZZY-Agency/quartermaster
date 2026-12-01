@@ -29,8 +29,7 @@ type CoordinatorModel struct {
 
 // ModelChoice is what qm up adds to a coordinator's own claude arguments:
 // Model and Fallback ("" for neither). Text names the model and fallback the
-// coordinator starts with, and where each comes from ("" for a resumed one
-// that gets nothing); Note is a warning about the config's values, or about
+// coordinator starts with, and where each comes from; Note is a warning about the config's values, or about
 // a claude they cannot be used with.
 type ModelChoice struct {
 	Model, Fallback string
@@ -69,24 +68,33 @@ func FreshModel(args []string, d Deps) ModelChoice {
 	return c
 }
 
-// resumeModel is what the resume of coordinator session sid adds: the
-// config's fallback, when qm started that session with its default model
-// (Project.DefaultModels) and the project's arguments name neither a model
-// nor a fallback. claude keeps the session's model on a resume, but not its
-// fallback, so an account without access to the model could not go on with
-// the session; that holds for the sessions already started when the config's
-// model is emptied, too. Any other session gets nothing.
-func resumeModel(p *Project, sid string, d Deps) ModelChoice {
+// ResumeModel is the model and fallback of the resume of coordinator session
+// sid, with the project's claude arguments args: those of FreshModel, by the
+// same rule. claude keeps the model a session was saved on and a --model on
+// the resume wins, so the config decides at each start, for a session qm never
+// gave a model (adopted, started before qm set one, last answered by the
+// fallback) as for one it did.
+//
+// With the config's model emptied the resume adds no model, but still the
+// config's fallback to a session qm started with its default model
+// (Project.DefaultModels), when args name neither a model nor a fallback: that
+// session resumes on the model it was saved on, taken to be qm's (a /model
+// change inside it is not seen), and an account without access to it could not
+// go on with it. Any other session gets nothing then: qm does
+// not know what model it is on.
+func ResumeModel(p *Project, sid string, args []string, d Deps) ModelChoice {
+	c := FreshModel(args, d)
 	started := p.DefaultModels[sid]
-	if started == "" || explicitModel(p.ClaudeArgs) {
-		return ModelChoice{}
+	if d.Model.Model != "" || started == "" || explicitModel(args) {
+		return c
 	}
-	c := ModelChoice{Note: d.Model.FallbackNote}
+	notes := append(nonEmpty(c.Note), nonEmpty(d.Model.FallbackNote)...)
 	if d.Model.Fallback != started {
 		c.Fallback = d.Model.Fallback
 	}
+	c.Note = strings.Join(notes, "; ")
 	if c.check(d); c.Fallback != "" {
-		c.Text = modelText("fallback", "", false, c.Fallback, "up.coordinator_fallback")
+		c.Text = "model not set, " + modelText("fallback", "", false, c.Fallback, "up.coordinator_fallback")
 	}
 	return c
 }
@@ -100,9 +108,7 @@ func StepModel(p *Project, s Step, args []string, d Deps) ModelChoice {
 	case s.Action == Fresh:
 		return FreshModel(args, d)
 	case s.Action == Resume:
-		q := *p
-		q.ClaudeArgs = args
-		return resumeModel(&q, s.SessionID, d)
+		return ResumeModel(p, s.SessionID, args, d)
 	}
 	return ModelChoice{}
 }
@@ -198,6 +204,16 @@ func (p *Project) setDefaultModel(sid, model string) {
 		p.DefaultModels = map[string]string{}
 	}
 	p.DefaultModels[sid] = model
+}
+
+// restoreDefaultModel puts back the entry of session sid as it was (had: there
+// was one).
+func (p *Project) restoreDefaultModel(sid, model string, had bool) {
+	if had {
+		p.DefaultModels[sid] = model
+	} else {
+		delete(p.DefaultModels, sid)
+	}
 }
 
 // withoutDefaultModel is kept, the flags adoption keeps of running session

@@ -95,6 +95,7 @@ var rules = map[string]rule{
 	"read-budget":     {stateful: true, track: trackPhase, run: readBudget},
 	"raw-launch-gate": {stateful: true, run: launchGate},
 	"pattern-kill":    {run: patternKillGate},
+	"force-push":      {run: forcePushGate},
 	"explorer-model":  {run: explorerModel},
 	"lsp-note":        {run: lspNote},
 	"write-note":      {run: writeNote},
@@ -108,6 +109,8 @@ var rules = map[string]rule{
 	"ask-gate":         {coordinator: true, usesJev: true, needsKey: true, run: askGate},
 	"feedback":         {coordinator: true, needsKey: true, run: feedback},
 	"feedback-deliver": {coordinator: true, needsKey: true, run: feedbackDeliver},
+	"merge-note":       {coordinator: true, run: mergeNote},
+	"watch-gate":       {coordinator: true, run: watchGate},
 }
 
 // Names lists the hook names, sorted.

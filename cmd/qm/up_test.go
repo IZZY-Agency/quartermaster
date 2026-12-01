@@ -46,6 +46,8 @@ type upAgterm struct {
 	failTint string
 	// onTint runs before a session tint changes a tab.
 	onTint func(id string)
+	// failClose fails every session close.
+	failClose bool
 }
 
 // tab shows session id as a tab whose foreground is argv, tinted ("" for
@@ -115,6 +117,8 @@ func (f *upAgterm) run(_ context.Context, _ string, args ...string) ([]byte, err
 		if f.showNew {
 			f.show(fmt.Sprintf("s-%d", f.n))
 		}
+	case len(args) >= 2 && args[0] == "session" && args[1] == "close" && f.failClose:
+		return nil, errors.New("agtermctl: session close failed")
 	case len(args) >= 2 && args[0] == "session" && args[1] == "type":
 		// typed into a session: answered ok.
 	case len(args) >= 2 && args[0] == "workspace" && args[1] == "new":
@@ -420,8 +424,10 @@ func TestUpNoLauncherPrintsScripts(t *testing.T) {
 	if after := loadProject(t, m.root); len(after.Sessions) != 0 {
 		t.Errorf("recorded as started: %+v", after.Sessions)
 	}
-	if k := upKinds(t); len(k) != 0 {
-		t.Errorf("logged %v", k)
+	// Only the coordinator's resume, which gets the default model: an
+	// adoption reads it there (withoutDefaultModel).
+	if k := upKinds(t); len(k) != 1 || k[0] != "proj-coord script" {
+		t.Errorf("logged %v, want only the coordinator's script Record", k)
 	}
 }
 

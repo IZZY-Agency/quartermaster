@@ -1,0 +1,3 @@
+{"type":"user","message":{"content":"hello"}}
+{"type":"pr-link","sessionId":"@SID@","prNumber":@NUMBER@,"prUrl":"https://@HOST@/@REPO@/pull/@NUMBER@","prRepository":"@REPO@","timestamp":"2026-11-30T10:00:00Z"}
+{"type":"assistant","message":{"content":"done"}}

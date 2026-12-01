@@ -25,13 +25,23 @@ description: How the coordinator starts workers and reviews through qm. Use befo
    you: read its lines, deal with the workers they name (a stopped worker
    with a handoff note, a silent one, one gone), then start it again,
    unless it said `no worker to wait for` or `no worker left to wait for`,
-   or failed with a usage error (outside a `qm up` project, for one); in
+   or failed with a usage or configuration error (outside a `qm up` project,
+   or a wrong `watch.checkin_minutes`, for two: fix it first); in
    those cases start it again only after your next spawn. Each stop,
    silence or disappearance wakes you once: a restarted watch lists the
    ones already reported as `(reported)`. A `waiting` worker ended its turn
    with a background task of its own running or a wakeup scheduled: leave
    it, the watch waits on. So it does for a live worker already reported
    silent.
+   Every 15 minutes (`watch.checkin_minutes`, 0 for none) without an event, while a
+   worker works, waits or is silent and reported, the watch also exits with
+   a **check-in**: a heading that says so, then one line per unfinished
+   worker (state, age, time since its last write, context, its last tool
+   call). It is no event and marks nothing. Read the lines and leave a
+   worker that advanced since the last check-in alone, without a message.
+   Look at one that shows the same step twice, a context near its limit, a
+   long wait, or work outside its brief (its tab, its pull request) and,
+   when needed, send it one message. Then start the watch again.
    After a message to a stopped worker, when no watch of the project is
    running (it said `no worker (left) to wait for`), run `qm watch NAME`: it
    waits for the worker to start again (`--wait-start`, 2 minutes), then
@@ -55,12 +65,17 @@ description: How the coordinator starts workers and reviews through qm. Use befo
 6. **Decide what you can.** When a hook says to decide a question yourself,
    state the decision and the reason in one line and continue.
 7. **Mark finished workers.** Once you accept a worker's report as
-   finished, run `qm up done NAME` with the worker's name, so `qm up`
-   never restores it. qm finds the project from your folder when
-   `QM_PROJECT_ID` is unset. Once its pull request is merged, run
-   `qm finish NAME` instead: it marks it done, closes its tab, removes its
-   worktree and deletes its branches, each only when it can prove that safe,
-   and says why it left anything. `qm finish --dry-run NAME` shows the plan.
+   finished, run `qm up done NAME` with the worker's name: it marks the
+   worker, so `qm up` never restores it, and closes its tab when that still
+   runs the worker or an idle shell, saying what it closed or why it left it.
+   A worker still at work (working, or waiting on a background task or a
+   wakeup) is marked and its tab left open; `--keep-open` marks without
+   closing. qm finds the project from your folder when `QM_PROJECT_ID` is
+   unset. Once its pull request is merged, run `qm finish NAME` instead: it
+   marks it done (also when you marked it before), closes its tab, removes
+   its worktree and deletes its branches, each only when it can prove that
+   safe, and says why it left anything. After a `gh pr merge` a note may name
+   the worker and this command. `qm finish --dry-run NAME` shows the plan.
 8. **Wrap up with a handoff note.** When the owner asks you to wrap up,
    write a handoff note to the file named by `$QM_HANDOFF`: the work in
    progress, each worker's state, open decisions and next steps, so the

@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -155,6 +157,115 @@ func LastContext(path string) (Last, error) {
 		return Last{Context: u.Input + u.CacheWrite + u.CacheRead, At: at}, nil
 	}
 	return Last{}, nil
+}
+
+// Tool is a tool call as a one-line hint of what a worker is doing: the
+// tool's name and a short target taken from its input. Both are the
+// transcript's own text, not yet fit to print (see plain.Line).
+type Tool struct {
+	Name   string
+	Target string
+}
+
+// toolWords is how many words of a command LastTool keeps.
+const toolWords = 4
+
+// LastTool is the last tool call of the transcript's main thread, found in
+// the last Tail bytes; the zero Tool when there is none. Its Target is, in
+// the order of the keys: the first words of a command (first line only, the
+// value after any "=" left out), a
+// file's name, a search pattern, a URL (without its credentials and query), a query, a description.
+func LastTool(path string) (Tool, error) {
+	lines, err := TailLines(path, Tail)
+	if err != nil {
+		return Tool{}, err
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		var e struct {
+			Type        string `json:"type"`
+			IsSidechain bool   `json:"isSidechain"`
+			Message     struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(lines[i], &e) != nil || e.Type != "assistant" || e.IsSidechain {
+			continue
+		}
+		var blocks []json.RawMessage
+		if json.Unmarshal(e.Message.Content, &blocks) != nil {
+			continue
+		}
+		// Each block is read on its own: one malformed block does not hide a
+		// valid call beside it.
+		for j := len(blocks) - 1; j >= 0; j-- {
+			var b struct {
+				Type  string          `json:"type"`
+				Name  string          `json:"name"`
+				Input json.RawMessage `json:"input"`
+			}
+			if json.Unmarshal(blocks[j], &b) == nil && b.Type == "tool_use" && b.Name != "" {
+				return Tool{Name: b.Name, Target: toolTarget(b.Input)}, nil
+			}
+		}
+	}
+	return Tool{}, nil
+}
+
+// bareURL is u without its user information, query and fragment, which may
+// carry a credential; text that is no URL is returned as it is.
+func bareURL(u string) string {
+	p, err := url.Parse(u)
+	if err != nil || p.Host == "" {
+		return u
+	}
+	p.User, p.RawQuery, p.Fragment, p.ForceQuery = nil, "", "", false
+	return p.String()
+}
+
+// toolTarget is the short target of a tool call's input; "" when it names
+// none.
+func toolTarget(raw json.RawMessage) string {
+	var in map[string]json.RawMessage
+	if json.Unmarshal(raw, &in) != nil {
+		return ""
+	}
+	str := func(key string) string {
+		var s string
+		if json.Unmarshal(in[key], &s) != nil {
+			return ""
+		}
+		return strings.TrimSpace(s)
+	}
+	if c := str("command"); c != "" {
+		first, _, _ := strings.Cut(c, "\n")
+		words := strings.Fields(first)
+		words = words[:min(len(words), toolWords)]
+		for i, w := range words {
+			// A value after "=" (an environment variable, a --token=...) is
+			// not shown: it may be a secret.
+			if k, _, ok := strings.Cut(w, "="); ok {
+				words[i] = k + "=…"
+			}
+		}
+		return strings.Join(words, " ")
+	}
+	for _, key := range []string{"file_path", "notebook_path"} {
+		if p := str(key); p != "" {
+			return filepath.Base(p)
+		}
+	}
+	if u := str("url"); u != "" {
+		return bareURL(u)
+	}
+	for _, key := range []string{"pattern", "query", "description"} {
+		if v := str(key); v != "" {
+			return v
+		}
+	}
+	if p := str("path"); p != "" {
+		return filepath.Base(p)
+	}
+	return ""
 }
 
 // OwnerMessages returns the last n main-thread user messages whose content is

@@ -411,3 +411,25 @@ func TestPIDFileSessions(t *testing.T) {
 		t.Fatalf("got %v, want only s-file:100", got)
 	}
 }
+
+func TestRowKeepsWhenItWaitedAndWroteAndStarted(t *testing.T) {
+	paused := Turn{Known: true, At: t0.Add(-12 * time.Minute), PID: pid, Pending: true}
+	r := one(t, cand("w"), machine(paused, t0.Add(-9*time.Minute)))
+	if r.State != Waiting || !r.WaitingAt.Equal(t0.Add(-12*time.Minute)) || !r.Wrote.Equal(t0.Add(-9*time.Minute)) || !r.Started.Equal(t0.Add(-time.Hour)) {
+		t.Fatalf("%s waiting at %v, wrote %v, started %v", r.State, r.WaitingAt, r.Wrote, r.Started)
+	}
+	// No transcript write known: the activity falls back to the start, and
+	// Wrote stays empty.
+	none := machine(Turn{}, time.Time{})
+	if r := one(t, cand("w"), none); !r.Wrote.IsZero() {
+		t.Fatalf("wrote %v without a transcript write", r.Wrote)
+	}
+}
+
+func TestTablePadsByBytes(t *testing.T) {
+	// The padding of Table is by bytes, as it always was.
+	got := Table([]Row{{Name: "é", State: Working, SessionID: "s"}}, nil, "")
+	if !strings.HasPrefix(strings.Split(got, "\n")[1], "  é    working") {
+		t.Fatalf("got %q", got)
+	}
+}

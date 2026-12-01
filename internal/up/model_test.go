@@ -14,6 +14,8 @@ import (
 
 var fableOpus = CoordinatorModel{Model: "fable", Fallback: "opus"}
 
+const fableText = "model fable (up.coordinator_model), fallback opus (up.coordinator_fallback)"
+
 func TestFreshModel(t *testing.T) {
 	const old = "claude is too old"
 	for _, tc := range []struct {
@@ -201,16 +203,25 @@ func TestApplyResumedCoordinatorModel(t *testing.T) {
 		prefix string
 		text   string
 	}{
-		{"not started with a default", nil, nil, fableOpus, "", "-n ", ""},
-		{"another session was", map[string]string{"other": "fable"}, nil, fableOpus, "", "-n ", ""},
-		{"started with the default", map[string]string{coordID: "fable"}, nil, fableOpus, "", "--fallback-model opus -n ", "fallback opus (up.coordinator_fallback)"},
-		{"the config's current fallback", map[string]string{coordID: "fable"}, nil, CoordinatorModel{Fallback: "sonnet"}, "", "--fallback-model sonnet -n ", "fallback sonnet (up.coordinator_fallback)"},
-		{"no fallback now", map[string]string{coordID: "fable"}, nil, CoordinatorModel{Model: "fable"}, "", "-n ", ""},
-		{"the fallback is its model", map[string]string{coordID: "opus"}, nil, fableOpus, "", "-n ", ""},
-		{"explicit model", map[string]string{coordID: "fable"}, []string{"--model", "sonnet"}, fableOpus, "", "--model sonnet -n ", ""},
-		{"explicit fallback", map[string]string{coordID: "fable"}, []string{"--fallback-model", "haiku"}, fableOpus, "", "--fallback-model haiku -n ", ""},
-		{"old claude", map[string]string{coordID: "fable"}, nil, fableOpus, "too old", "-n ", ""},
-		{"an explicit choice since", map[string]string{coordID: ""}, nil, fableOpus, "", "-n ", ""},
+		{"not started with a default", nil, nil, fableOpus, "", "--model fable --fallback-model opus -n ", fableText},
+		{"another session was", map[string]string{"other": "fable"}, nil, fableOpus, "", "--model fable --fallback-model opus -n ", fableText},
+		{"started with the default", map[string]string{coordID: "fable"}, nil, fableOpus, "", "--model fable --fallback-model opus -n ", fableText},
+		{"started with another default", map[string]string{coordID: "opus"}, nil, fableOpus, "", "--model fable --fallback-model opus -n ", fableText},
+		{"the config's current model and fallback", map[string]string{coordID: "fable"}, nil, CoordinatorModel{Model: "opus", Fallback: "sonnet"}, "", "--model opus --fallback-model sonnet -n ", "model opus (up.coordinator_model), fallback sonnet (up.coordinator_fallback)"},
+		{"no fallback", nil, nil, CoordinatorModel{Model: "fable"}, "", "--model fable -n ", "model fable (up.coordinator_model), fallback not set"},
+		{"the fallback is its model", nil, nil, CoordinatorModel{Model: "opus", Fallback: "opus"}, "", "--model opus -n ", "model opus (up.coordinator_model), fallback not set"},
+		{"explicit model", map[string]string{coordID: "fable"}, []string{"--model", "sonnet"}, fableOpus, "", "--model sonnet -n ", "model sonnet (its claude arguments), fallback not set"},
+		{"explicit fallback", map[string]string{coordID: "fable"}, []string{"--fallback-model", "haiku"}, fableOpus, "", "--model fable --fallback-model haiku -n ", "model fable (up.coordinator_model), fallback haiku (its claude arguments)"},
+		{"old claude", map[string]string{coordID: "fable"}, nil, fableOpus, "too old", "-n ", "model not set, fallback not set"},
+		{"an explicit choice since", map[string]string{coordID: ""}, nil, fableOpus, "", "--model fable --fallback-model opus -n ", fableText},
+		// The model is emptied: nothing is added for a session qm did not
+		// start with its default model, the fallback for one it did (it
+		// resumes on that model).
+		{"emptied, not started with a default", nil, nil, CoordinatorModel{Fallback: "opus"}, "", "-n ", "model not set, fallback not set"},
+		{"emptied, started with the default", map[string]string{coordID: "fable"}, nil, CoordinatorModel{Fallback: "sonnet"}, "", "--fallback-model sonnet -n ", "model not set, fallback sonnet (up.coordinator_fallback)"},
+		{"emptied, the fallback is its model", map[string]string{coordID: "opus"}, nil, CoordinatorModel{Fallback: "opus"}, "", "-n ", "model not set, fallback not set"},
+		{"emptied, explicit model", map[string]string{coordID: "fable"}, []string{"--model", "sonnet"}, CoordinatorModel{Fallback: "opus"}, "", "--model sonnet -n ", "model sonnet (its claude arguments), fallback not set"},
+		{"emptied, old claude", map[string]string{coordID: "fable"}, nil, CoordinatorModel{Fallback: "opus"}, "too old", "-n ", "model not set, fallback not set"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logged []route.Record
@@ -253,24 +264,87 @@ func TestReplaceClaudeArgsForgetsDefaultsOnAnExplicitChoice(t *testing.T) {
 	}
 }
 
-// On a resume only the fallback comes from the config, so only what is wrong
-// with it is said.
+// A resume says what is wrong with the config's values as a fresh start does.
 func TestResumedModelNote(t *testing.T) {
 	p := Project{DefaultModels: map[string]string{"c1": "fable"}}
 	d := Deps{Model: CoordinatorModel{Model: "fable", Fallback: "opus", ModelNote: "bad", FallbackNote: "bad too"}}
 	s := Step{Candidate: Candidate{Role: RoleCoordinator, SessionID: "c1"}, Action: Resume}
-	if got := StepModel(&p, s, nil, d); got.Note != "bad too" || got.Fallback != "opus" {
+	got := StepModel(&p, s, nil, d)
+	if got.Note != "bad; bad too" || got.Model != "fable" || got.Fallback != "opus" {
 		t.Errorf("got %+v", got)
 	}
-	// A bad value read as the model the session started on adds nothing, and
-	// is said all the same.
+	// The same rule for the arguments the caller names, not the saved ones.
+	if got := StepModel(&p, s, []string{"--model", "opus"}, d); got.Model != "" || got.Fallback != "" {
+		t.Errorf("explicit model: got %+v", got)
+	}
+	// An emptied model with a bad value read as the model the session
+	// started on adds nothing, and is said all the same.
 	p.DefaultModels["c1"] = "opus"
+	d.Model.Model = ""
 	d.ModelCheck = func() string {
 		t.Error("the version was read, and nothing is added")
 		return ""
 	}
-	if got := StepModel(&p, s, nil, d); got != (ModelChoice{Note: "bad too"}) {
+	if got := StepModel(&p, s, nil, d); got != (ModelChoice{Text: "model not set, fallback not set", Note: "bad; bad too"}) {
 		t.Errorf("got %+v", got)
+	}
+}
+
+// A resume gives the session its default model as a fresh start does: it is
+// saved with the session and logged in its Record, so a later adoption of the
+// running session leaves it out.
+func TestResumeSavesTheDefaultModel(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		saved map[string]string
+		args  []string
+		want  string
+	}{
+		{"no entry", nil, nil, "fable"},
+		{"another model", map[string]string{coordID: "opus"}, nil, "opus"},
+		{"explicit choice", map[string]string{coordID: ""}, []string{"--model", "sonnet"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logged []route.Record
+			d := upDeps(t, &fakeAgterm{ws: "repo"}, &logged)
+			d.Model = fableOpus
+			w := newWorld(t)
+			fixture(t, "warm.jsonl", w.root, w.transcripts[coordID])
+			w.project.DefaultModels, w.project.ClaudeArgs = tc.saved, tc.args
+			outs := Apply(context.Background(), &w.project, w.plan(t, nil, nil), d)
+			if outs[0].Err != nil || outs[0].Step.Action != Resume {
+				t.Fatalf("outcome %+v", outs[0])
+			}
+			want := tc.want
+			if tc.name == "another model" {
+				want = "fable" // the config decides again
+			}
+			if got := savedProject(t, w.project).DefaultModels[coordID]; got != want {
+				t.Errorf("saved default model %q, want %q", got, want)
+			}
+			if r := upRecords(logged)[outs[0].Step.Name]; r.Action != "resume" || r.DefaultModel != want {
+				t.Errorf("record %+v, want default model %q", r, want)
+			}
+		})
+	}
+}
+
+// The resume of a session whose launch failed does not save the default model
+// as its own.
+func TestFailedResumeKeepsTheSavedDefaultModel(t *testing.T) {
+	f := &fakeAgterm{ws: "repo", fail: map[string]bool{"repo-coord": true}}
+	var logged []route.Record
+	d := upDeps(t, f, &logged)
+	d.Model = fableOpus
+	w := newWorld(t)
+	fixture(t, "warm.jsonl", w.root, w.transcripts[coordID])
+	w.project.DefaultModels = map[string]string{coordID: "opus"}
+	outs := Apply(context.Background(), &w.project, w.plan(t, nil, nil), d)
+	if outs[0].Err == nil || outs[0].Step.Action != Resume {
+		t.Fatalf("outcome %+v", outs[0])
+	}
+	if got := w.project.DefaultModels[coordID]; got != "opus" {
+		t.Errorf("default model %q after a failed resume, want opus", got)
 	}
 }
 
@@ -302,6 +376,8 @@ func TestDetectDropsTheDefaultModel(t *testing.T) {
 		{"no record", id, "claude --model fable", nil, given},
 		{"another model", id, "claude --model opus", []route.Record{up("fresh", "fable")}, []string{"--model", "opus"}},
 		{"resumed with it given", id, "claude --model fable", []route.Record{up("fresh", "fable"), up("resume", "")}, given},
+		{"resumed with the default", id, line, []route.Record{up("fresh", "fable"), up("resume", "fable")}, dropped},
+		{"resumed with the default, started by hand before", id, line, []route.Record{up("resume", "fable")}, dropped},
 		{"its line printed with it given", id, "claude --model fable", []route.Record{up("fresh", "fable"), up("script", "")}, given},
 		{"another session's", id, "claude --model fable", []route.Record{{Kind: "up", Action: "fresh", ClaudeSession: "x", DefaultModel: "fable"}}, given},
 	} {

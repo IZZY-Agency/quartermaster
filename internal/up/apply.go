@@ -578,7 +578,7 @@ func start(ctx context.Context, p *Project, steps []Step, s Step, d Deps, sp *St
 	sid := s.SessionID
 	switch {
 	case s.Role == RoleCoordinator && s.Action == Resume:
-		o.Model = resumeModel(p, sid, d)
+		o.Model = ResumeModel(p, sid, p.ClaudeArgs, d)
 		script, err = coordinatorScript(p, sid, "", true, o.Model, inst.Bin)
 	case s.Role == RoleCoordinator:
 		var summary string
@@ -675,7 +675,10 @@ func start(ctx context.Context, p *Project, steps []Step, s Step, d Deps, sp *St
 	done := "script " + o.Script + " written"
 	now := d.now()
 	fresh := Session{ID: sid, Name: s.Name, Started: now}
-	// Saved with the id, before the session starts.
+	// Saved with the id, before the session starts. A resume gives the model
+	// of the config as a fresh start does; one whose launch failed does not
+	// leave it saved.
+	prevModel, hadModel := p.DefaultModels[sid]
 	p.setDefaultModel(sid, o.Model.Model)
 	// withdraw undoes the reservation of a new session the launcher starts.
 	var withdraw func() error
@@ -721,6 +724,8 @@ func start(ctx context.Context, p *Project, steps []Step, s Step, d Deps, sp *St
 			o.Err = err
 			if withdraw != nil {
 				o.Err = startFailed(p, sid, newRec, withdraw, d, err, o.Script)
+			} else if !errors.Is(err, launch.ErrMaybeStarted) {
+				p.restoreDefaultModel(sid, prevModel, hadModel)
 			}
 			return
 		}

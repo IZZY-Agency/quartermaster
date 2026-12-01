@@ -40,6 +40,11 @@
             "type": "command",
             "command": "command -v qm >/dev/null 2>&1 || exit 0; exec qm hook ask-gate",
             "timeout": 25
+          },
+          {
+            "type": "command",
+            "command": "command -v qm >/dev/null 2>&1 || exit 0; exec qm hook watch-gate",
+            "timeout": 25
           }
         ]
       }
@@ -77,6 +82,16 @@
           {
             "type": "command",
             "command": "command -v qm >/dev/null 2>&1 || exit 0; exec qm hook reviewer-model",
+            "timeout": 25
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v qm >/dev/null 2>&1 || exit 0; exec qm hook merge-note",
             "timeout": 25
           }
         ]

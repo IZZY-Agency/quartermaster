@@ -1,0 +1,1 @@
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"WebFetch","input":{"url":"https://user:pw@example.com/docs/page?key=abc123#frag"}}]}}

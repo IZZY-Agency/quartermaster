@@ -290,6 +290,36 @@ func TestSilentThreshold(t *testing.T) {
 	}
 }
 
+func TestCheckinInterval(t *testing.T) {
+	c := Defaults()
+	if d, err := c.CheckinInterval(); err != nil || d != 15*time.Minute {
+		t.Fatalf("unset: %v %v", d, err)
+	}
+	for _, tc := range []struct {
+		json string
+		want time.Duration
+		bad  bool
+	}{
+		{`{"watch":{"checkin_minutes":3}}`, 3 * time.Minute, false},
+		{`{"watch":{"checkin_minutes":0}}`, 0, false},
+		{`{"watch":{"checkin_minutes":-1}}`, 0, true},
+		{`{"watch":{"checkin_minutes":9223372036854775807}}`, 0, true},
+		{`{"watch":{}}`, 15 * time.Minute, false},
+	} {
+		var c Config
+		if err := json.Unmarshal([]byte(tc.json), &c); err != nil {
+			t.Fatalf("%s: %v", tc.json, err)
+		}
+		d, err := c.CheckinInterval()
+		if (err != nil) != tc.bad || (!tc.bad && d != tc.want) {
+			t.Fatalf("%s: %v %v", tc.json, d, err)
+		}
+		if tc.bad && !strings.Contains(err.Error(), "watch.checkin_minutes") {
+			t.Fatalf("%s: error %q does not name the key", tc.json, err)
+		}
+	}
+}
+
 func TestSilentMinutesWrongTypeFailsLikeOtherKeys(t *testing.T) {
 	// A wrongly typed key fails the whole file, as read_budget does.
 	dir := t.TempDir()

@@ -214,27 +214,54 @@ func TestUpRestoreFreshModel(t *testing.T) {
 	}
 }
 
+// A resumed coordinator gets the config's model and fallback as a fresh one
+// does, whether or not qm started its session with the default.
 func TestUpRestoreResumedModel(t *testing.T) {
 	m := newUpMachine(t)
 	p := m.project(t)
-	if out := upOK(t, "--dry-run"); strings.Contains(out, "model") || strings.Contains(out, "fallback") {
-		t.Errorf("a resumed coordinator qm gave no default: %q", out)
+	want := "the coordinator would start with " + defaultModelText + "\n"
+	if out := upOK(t, "--dry-run"); !strings.Contains(out, want) {
+		t.Errorf("a session qm gave no model: %q", out)
+	}
+	if out := upOK(t, "--dry-run", "--", "--model", "sonnet"); !strings.Contains(out, "model sonnet (its claude arguments), fallback not set") {
+		t.Errorf("dry run with a model: %q", out)
+	}
+	p.DefaultModels = map[string]string{upCoordID: "opus"}
+	if err := up.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	if out := upOK(t, "--dry-run"); !strings.Contains(out, want) {
+		t.Errorf("dry run: %q", out)
+	}
+	if out := upOK(t, "--yes"); !strings.Contains(out, "(agterm s-1), "+defaultModelText+"\n") {
+		t.Errorf("start: %q", out)
+	}
+	if s := upScript(t); !strings.Contains(s, "claude --model fable --fallback-model opus --permission-mode acceptEdits -n ") || !strings.Contains(s, "--resume "+upCoordID) {
+		t.Errorf("script:\n%s", s)
+	}
+	if got := loadProject(t, m.root).DefaultModels[upCoordID]; got != "fable" {
+		t.Errorf("default model %q after the resume", got)
+	}
+}
+
+// With the model emptied a resume adds none, and a fallback only to a session
+// qm started with its default model.
+func TestUpRestoreResumedModelEmptied(t *testing.T) {
+	m := newUpMachine(t)
+	writeConfig(t, `{"up":{"coordinator_model":""}}`)
+	p := m.project(t)
+	if out := upOK(t, "--dry-run"); !strings.Contains(out, "the coordinator would start with model not set, fallback not set\n") {
+		t.Errorf("a session qm gave no model: %q", out)
 	}
 	p.DefaultModels = map[string]string{upCoordID: "fable"}
 	if err := up.Save(p); err != nil {
 		t.Fatal(err)
 	}
-	if out := upOK(t, "--dry-run"); !strings.Contains(out, "the coordinator would start with fallback opus (up.coordinator_fallback)\n") {
-		t.Errorf("dry run: %q", out)
-	}
-	if out := upOK(t, "--yes"); !strings.Contains(out, "(agterm s-1), fallback opus (up.coordinator_fallback)\n") {
+	if out := upOK(t, "--yes"); !strings.Contains(out, "(agterm s-1), model not set, fallback opus (up.coordinator_fallback)\n") {
 		t.Errorf("start: %q", out)
 	}
 	if s := upScript(t); !strings.Contains(s, "claude --fallback-model opus --permission-mode acceptEdits -n ") {
 		t.Errorf("script:\n%s", s)
-	}
-	if got := loadProject(t, m.root).DefaultModels[upCoordID]; got != "fable" {
-		t.Errorf("default model %q after the resume", got)
 	}
 }
 

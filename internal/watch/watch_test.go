@@ -51,6 +51,7 @@ type fake struct {
 	notified []string
 	notifyFn func(string) error
 	snapFn   func(context.Context) error
+	doing    func(Row) (string, string)
 	out, err bytes.Buffer
 }
 
@@ -80,9 +81,10 @@ func (f *fake) deps() Deps {
 			}
 			return nil
 		},
-		Home: "/hd/me",
-		Out:  &f.out,
-		Err:  &f.err,
+		Doing: f.doing,
+		Home:  "/hd/me",
+		Out:   &f.out,
+		Err:   &f.err,
 	}
 }
 

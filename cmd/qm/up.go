@@ -28,15 +28,20 @@ import (
 	"github.com/IZZY-Agency/quartermaster/internal/route"
 	"github.com/IZZY-Agency/quartermaster/internal/spawn"
 	"github.com/IZZY-Agency/quartermaster/internal/up"
+	"github.com/IZZY-Agency/quartermaster/internal/watch"
 )
 
 const upUsage = `usage:
   qm up [--yes] [--dry-run] [--full] [--launcher agterm|tmux] [--here | --new-tab] [--adopt | --adopt-coordinator ID | --new] [-- CLAUDE ARGS]
-  qm up done NAME
+  qm up done [--keep-open] NAME
   qm up handoff
   qm up note [--notify]
 
-  done NAME  mark the worker NAME finished: qm up never restores it
+  done NAME  mark the worker NAME finished: qm up never restores it, and
+             close its terminal session when that still runs the worker or
+             an idle shell (as qm finish does). A worker at work (working,
+             or waiting for a background task or a wakeup) is marked and
+             its tab left open. --keep-open marks only
   handoff    print the coordinator's handoff note path (and create its
              folder), for a coordinator qm up adopted: it has no QM_HANDOFF
              until its next restart; it answers that coordinator only
@@ -1081,12 +1086,51 @@ func doneCandidates(p up.Project, recs []route.Record) (cands []up.Candidate, al
 	return cands, lerr == nil, err
 }
 
+// upDoneRows reads the states of project id's workers by session id, as qm
+// watch does (readWorkersOf), with the sessions in marked read as not done:
+// the ones qm up done has just marked. Tests replace it.
+var upDoneRows = func(id string, marked []string) (map[string]watch.Row, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, err
+	}
+	silent, err := cfg.SilentThreshold()
+	if err != nil {
+		return nil, err
+	}
+	p, ok, err := up.LoadID(id)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errNoProject
+	}
+	p.Done = maps.Clone(p.Done)
+	for _, s := range marked {
+		delete(p.Done, s)
+	}
+	snap, err := readWorkersOf(p, silent)
+	if err != nil {
+		return nil, err
+	}
+	rows := map[string]watch.Row{}
+	for _, r := range snap.Rows {
+		rows[r.SessionID] = r
+	}
+	return rows, nil
+}
+
 // upDone runs qm up done NAME: the worker is finished and never restored.
 // The project is QM_PROJECT_ID's when set (a coordinator whose shell sits
 // in a worker's worktree), else the current folder's.
 func upDone(args []string, stdout, stderr io.Writer) error {
+	keepOpen := false
+	if i := slices.Index(args, "--keep-open"); i >= 0 {
+		keepOpen = true
+		args = slices.Delete(slices.Clone(args), i, i+1)
+	}
 	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
-		return fmt.Errorf("%w: qm up done takes one worker name", errUsage)
+		return fmt.Errorf("%w: qm up done takes one worker name, and --keep-open", errUsage)
 	}
 	id, where := os.Getenv("QM_PROJECT_ID"), "QM_PROJECT_ID"
 	if id == "" {
@@ -1116,8 +1160,52 @@ func upDone(args []string, stdout, stderr io.Writer) error {
 	if never > 0 {
 		also = fmt.Sprintf(", nor %d other session(s) of the name that never ran", never)
 	}
-	_, err = fmt.Fprintf(stdout, "marked %s done (%s): qm up will not restore it%s\n", plain.Line(args[0]), sid, also)
-	return err
+	if _, err = fmt.Fprintf(stdout, "marked %s done (%s): qm up will not restore it%s\n", plain.Line(args[0]), sid, also); err != nil {
+		return err
+	}
+	if keepOpen || len(tabs) == 0 {
+		if !keepOpen {
+			printLine(stdout, "worker %s: no terminal session recorded", args[0])
+		}
+		return nil
+	}
+	// The mark is what qm up done promises: a tab that is not closed, for any
+	// reason, is said and is no error, and never undoes it.
+	// The states are read as of before the mark: a worker marked done is no
+	// longer one of the unfinished workers they are read for.
+	rows, rowsErr := upDoneRows(id, slices.Collect(maps.Keys(tabs)))
+	if rowsErr != nil {
+		printLine(stdout, "worker %s: its terminal session is left open: its state was not read: %v", args[0], rowsErr)
+		return nil
+	}
+	// A tab is closed on positive evidence only. A stopped worker (its turn
+	// ended with nothing pending) is closed with the proof qm finish uses. A
+	// worker that is gone, or that the unfinished workers no longer list, is
+	// closed only in an idle shell. Every other state is left open: working;
+	// waiting (its turn ended, but a background task or a wakeup of its own
+	// will start it again); silent (it may be either); unknown. qm finish
+	// closes those too, since a merged pull request proves the work is done:
+	// nothing proves it here, so closing is the coordinator's call.
+	idleOnly := map[string]bool{}
+	for s := range tabs {
+		row, ok := rows[s]
+		switch {
+		case !ok, row.State == watch.Gone:
+			idleOnly[s] = true
+		case row.State == watch.Stopped:
+		case row.State == watch.Unknown:
+			printLine(stdout, "worker %s: its terminal session is left open: its state is not known (the process list was not read)", args[0])
+			return nil
+		default:
+			printLine(stdout, "worker %s: its terminal session is left open: the worker is %s", args[0], row.State)
+			return nil
+		}
+	}
+	// No folder: a tab whose claude names no session is not taken for the
+	// worker's by its folder, as qm finish does with a merged pull request.
+	c := up.Candidate{}
+	closeWorkerTabs(stdout, stderr, id, args[0], c, tabs, idleOnly)
+	return nil
 }
 
 // markDone marks worker name of project id done under the project's lock. It
