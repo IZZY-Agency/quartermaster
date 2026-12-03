@@ -274,7 +274,8 @@ func TestUpFreshRecordNamesRestoredMCP(t *testing.T) {
 	w := newWorld(t)
 	start := now.Add(-4 * time.Hour)
 	old := profiled(w, largeID, "w-large", "large", start)
-	reasons := []string{"row: feature M", "MCP servers: mail (connector), tracker; started with an allowlist of them, without --strict-mcp-config", "jev: on"}
+	// An earlier qm logged a failed gate with its error's text.
+	reasons := []string{"privacy gate failed: quoted-text", "row: feature M", "MCP servers: mail (connector), tracker; started with an allowlist of them, without --strict-mcp-config", "jev: on"}
 	old.Decision.Reasons = slices.Clone(reasons)
 	old.Decision.Profile.MCP = []route.MCPServer{{Name: "mail", Connector: "https://mail.example.com/mcp"}, {Name: "tracker", Config: "/cfg/tracker.json"}}
 	w.note(t, "w-large", start.Add(time.Hour))
@@ -292,7 +293,7 @@ func TestUpFreshRecordNamesRestoredMCP(t *testing.T) {
 	if nr == nil {
 		t.Fatal("no new worker Record")
 	}
-	want := []string{"row: feature M", "MCP servers: tracker", "jev: on"}
+	want := []string{"the privacy gate failed", "row: feature M", "MCP servers: tracker", "jev: on"}
 	if !slices.Equal(nr.Decision.Reasons, want) {
 		t.Errorf("new Record's reasons = %q, want %q", nr.Decision.Reasons, want)
 	}

@@ -166,6 +166,8 @@ func Worker(ctx context.Context, req WorkerRequest, deps Deps) (Result, error) {
 	if err != nil {
 		return res, err
 	}
+	// Set at once: the judgment's errors are told whatever fails after it.
+	res.Decision = d
 
 	perm, why, err := ParentPermission(deps.Getenv, deps.PS, deps.ProcExe)
 	if err != nil {
@@ -182,6 +184,10 @@ func Worker(ctx context.Context, req WorkerRequest, deps Deps) (Result, error) {
 		return res, err
 	}
 	p, notes := BuildProfile(d, repo, deps.Config, enabled, perm, workerDir, mcp)
+	// BuildProfile's note says only that the list was not read.
+	if _, err := syncedPlugins(); err != nil {
+		d.Errors = append(d.Errors, "claude.ai plugins not read: "+err.Error())
+	}
 	if req.UpProject != "" {
 		p.Env["QM_PROJECT_ID"] = req.UpProject
 		if req.UpWorkspace != "" {
@@ -412,6 +418,11 @@ func Route(ctx context.Context, req WorkerRequest, repo string, deps Deps) (rout
 	if d.Codex != nil {
 		d.Codex = nil
 		d.Reasons = append(d.Reasons, ReasonReviewerSession)
+	}
+	if d.Table != nil && d.Table.Codex != nil {
+		t := *d.Table
+		t.Codex = nil
+		d.Table = &t
 	}
 	return d, round, nil
 }

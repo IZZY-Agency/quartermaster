@@ -9,6 +9,11 @@
       "name": "qm-coordinator",
       "source": "./plugins/qm-coordinator",
       "description": "Routes Claude Code workers and reviewers to the right model and effort through qm, and keeps the coordinator from asking what it can decide itself. Needs the qm command."
+    },
+    {
+      "name": "qm-teammate",
+      "source": "./plugins/qm-teammate",
+      "description": "For teammates of a qm user, on any system: ask another person's Claude Code session a question through a GitHub repository, and answer theirs, with gh alone. Needs gh, not qm. A trial."
     }
   ]
 }

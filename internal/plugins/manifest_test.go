@@ -23,7 +23,11 @@ type pluginManifest struct {
 	Description string `json:"description"`
 }
 
-func TestMarketplaceListsCoordinatorOnly(t *testing.T) {
+// marketplacePlugins are the plugins the marketplace lists, in its order:
+// qm-worker is loaded by qm spawn worker and never listed.
+var marketplacePlugins = []string{"qm-coordinator", "qm-teammate"}
+
+func TestMarketplaceListsCoordinatorAndTeammate(t *testing.T) {
 	var m struct {
 		Name  string `json:"name"`
 		Owner struct {
@@ -41,19 +45,22 @@ func TestMarketplaceListsCoordinatorOnly(t *testing.T) {
 	if m.Name != "quartermaster" || m.Owner.Name != "IZZY Agency" {
 		t.Errorf("marketplace %q owned by %q, want quartermaster owned by IZZY Agency", m.Name, m.Owner.Name)
 	}
-	if len(m.Plugins) != 1 {
-		t.Fatalf("%d plugins listed, want qm-coordinator only", len(m.Plugins))
+	if len(m.Plugins) != len(marketplacePlugins) {
+		t.Fatalf("%d plugins listed, want %v", len(m.Plugins), marketplacePlugins)
 	}
-	p := m.Plugins[0]
-	if p.Name != "qm-coordinator" || p.Source != "./plugins/qm-coordinator" || p.Description == "" {
-		t.Errorf("plugin entry %+v, want qm-coordinator from ./plugins/qm-coordinator with a description", p)
-	}
-	var pm pluginManifest
-	if err := json.Unmarshal(repoFile(t, filepath.Join(p.Source, ".claude-plugin", "plugin.json")), &pm); err != nil {
-		t.Fatalf("%s plugin.json: %v", p.Source, err)
-	}
-	if pm.Name != p.Name {
-		t.Errorf("the source folder holds plugin %q, want %q", pm.Name, p.Name)
+	for i, p := range m.Plugins {
+		want := marketplacePlugins[i]
+		if p.Name != want || p.Source != "./plugins/"+want || p.Description == "" {
+			t.Errorf("plugin entry %+v, want %s from ./plugins/%s with a description", p, want, want)
+			continue
+		}
+		var pm pluginManifest
+		if err := json.Unmarshal(repoFile(t, filepath.Join(p.Source, ".claude-plugin", "plugin.json")), &pm); err != nil {
+			t.Fatalf("%s plugin.json: %v", p.Source, err)
+		}
+		if pm.Name != p.Name {
+			t.Errorf("the source folder holds plugin %q, want %q", pm.Name, p.Name)
+		}
 	}
 }
 

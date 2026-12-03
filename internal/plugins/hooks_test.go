@@ -101,6 +101,7 @@ func TestHooksJSONCommands(t *testing.T) {
 			"PostToolUse Bash merge-note",
 			"PreToolUse Agent reviewer-model",
 			"PreToolUse AskUserQuestion ask-gate",
+			"PreToolUse Bash qm-kill",
 			"PreToolUse Bash raw-launch-gate",
 			"Stop  ask-gate",
 			"Stop  watch-gate",

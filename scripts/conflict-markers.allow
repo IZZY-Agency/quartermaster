@@ -1,0 +1,2 @@
+# Test fixtures that need a line scripts/check-conflicts.sh takes for a merge
+# conflict marker: one tracked file per line, its path from the repository's top.

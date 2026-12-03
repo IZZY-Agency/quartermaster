@@ -6,6 +6,9 @@ import "time"
 
 // CodexState says whether Codex can take a review now.
 type CodexState struct {
+	// Err is why the state could not be read, for stderr; Reason says it in
+	// fixed words, as Reason goes into the decision log.
+	Err         error     `json:"-"`
 	Available   bool      `json:"available"`
 	UsedPercent float64   `json:"used_percent"`
 	ResetsAt    time.Time `json:"resets_at"`

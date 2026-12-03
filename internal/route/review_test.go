@@ -213,8 +213,8 @@ func TestReviewFallsBackToCodeRisk(t *testing.T) {
 		reason string
 		local  bool
 	}{
-		{"gate error", reviewJev(0.9, 0.9), &fakeGate{err: errors.New("helper crashed")}, "privacy gate failed", false},
-		{"jev error", failing, &fakeGate{}, "Jev failed", false},
+		{"gate error", reviewJev(0.9, 0.9), &fakeGate{err: errors.New("helper crashed")}, "the privacy gate failed", false},
+		{"jev error", failing, &fakeGate{}, "Jev did not answer", false},
 		{"local", reviewJev(0.9, 0.9), &fakeGate{res: &privacy.Result{Local: true, Reason: "leftover"}}, "kept the prompt local", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {

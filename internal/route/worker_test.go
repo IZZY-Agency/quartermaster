@@ -133,20 +133,6 @@ func TestWorkerRows(t *testing.T) {
 	}
 }
 
-func TestForceSkipsGateAndJev(t *testing.T) {
-	ask, gate := jev("implement", nil), &fakeGate{}
-	d, err := DecideWorker(context.Background(), WorkerInput{Brief: "b", Size: "S", Force: tier("fable", "high"), ForceWhy: "owner asked"}, ask, gate, noLimits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gate.calls != 0 || len(ask.states) != 0 {
-		t.Errorf("gate calls %d, Jev calls %d; want none", gate.calls, len(ask.states))
-	}
-	if !hasReason(d, "owner asked") {
-		t.Errorf("reasons %q lack the force reason", d.Reasons)
-	}
-}
-
 func TestLocalSendsNothing(t *testing.T) {
 	ask := jev("implement", nil)
 	gate := &fakeGate{res: &privacy.Result{Local: true, Reason: privacy.ReasonStillPrivate}}
@@ -171,8 +157,8 @@ func TestJevErrorFallsBackToHint(t *testing.T) {
 	if d.Tier != (Tier{"sonnet", "high"}) || d.Row != "local-error" {
 		t.Errorf("got %+v row %q, want sonnet/high local-error", d.Tier, d.Row)
 	}
-	if !hasReason(d, "HTTP 503") {
-		t.Errorf("reasons %q lack the Jev error", d.Reasons)
+	if !hasReason(d, "Jev did not answer") || hasReason(d, "HTTP 503") || !strings.Contains(strings.Join(d.Errors, " "), "HTTP 503") {
+		t.Errorf("reasons %q, errors %q: want the fixed reason, and the error's text only in Errors", d.Reasons, d.Errors)
 	}
 	d, err = DecideWorker(context.Background(), WorkerInput{Brief: "b", Size: "S", Type: "docs", Hint: tier("fable", "max")}, ask, &fakeGate{}, noLimits)
 	if err != nil {
@@ -441,8 +427,8 @@ func TestNoJudgmentsWithoutJevAnswers(t *testing.T) {
 		reason string
 	}{
 		{"local", jev("implement", nil), &fakeGate{res: &privacy.Result{Local: true, Reason: privacy.ReasonStillPrivate}}, "local", "privacy gate kept the brief local: " + privacy.ReasonStillPrivate},
-		{"gate error", jev("implement", nil), &fakeGate{err: errors.New("helper crashed")}, "local-error", "privacy gate failed: helper crashed"},
-		{"Jev error", failing, &fakeGate{}, "local-error", "Jev failed: typesafe: HTTP 503"},
+		{"gate error", jev("implement", nil), &fakeGate{err: errors.New("helper crashed")}, "local-error", "the privacy gate failed"},
+		{"Jev error", failing, &fakeGate{}, "local-error", "Jev did not answer"},
 	}
 	for _, c := range cases {
 		d, err := DecideWorker(context.Background(), WorkerInput{Brief: "b", Size: "M"}, c.ask, c.gate, noLimits)

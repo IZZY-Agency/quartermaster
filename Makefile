@@ -11,7 +11,7 @@ GOLANGCI := $(shell command -v golangci-lint 2>/dev/null || echo go run github.c
 # release` stamps it into the binaries, scripts/publish.sh tags it, and
 # CHANGELOG.md must open with its entry (changelog-check). A dev build (`make
 # build`) prints `git describe` instead.
-RELEASE_VERSION := 0.6.1
+RELEASE_VERSION := 0.6.2
 RELEASE_DIR := bin/release/$(RELEASE_VERSION)
 # Published builds sign (and notarize) the macOS binaries; empty: unsigned.
 SIGN_IDENTITY ?=
@@ -27,9 +27,10 @@ HAS_GO  := $(wildcard go.mod)
 HAS_CMD := $(wildcard cmd/qm/main.go)
 
 .PHONY: check build install lint test private private-all print-version privcheck \
-	changelog-check notices notices-check release verify-release release-test release-test-linux sweep tmux-live
+	changelog-check notices notices-check release verify-release release-test release-test-linux sweep tmux-live \
+	conflicts-check
 
-check: lint test changelog-check notices-check private release-test
+check: lint test conflicts-check changelog-check notices-check private release-test
 	@echo "make check: all steps passed"
 
 build:
@@ -88,6 +89,11 @@ else
 lint test:
 	@echo "skip: $@ (no go.mod)"
 endif
+
+# conflicts-check fails when a tracked text file holds a merge conflict marker.
+conflicts-check:
+	bash scripts/check-conflicts_test.sh
+	bash scripts/check-conflicts.sh
 
 # PRIVATE_FLAGS: CI passes --no-denylist (it has no deny-list); locally the list
 # is required (scripts/make-denylist.sh builds it, outside the repository).

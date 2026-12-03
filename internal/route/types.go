@@ -162,6 +162,25 @@ type Decision struct {
 	// nil, in a Record from before the choice existed, follows the config's
 	// default (worker.quiet).
 	Attended *bool `json:"attended,omitempty"`
+	// Table is what the table would have picked, kept when the pick was
+	// forced or the coordinator's hint decided it: every row force, local or
+	// local-error, and a row the hint moved with Jev off. A Record logged
+	// before it was kept has none.
+	Table *TablePick `json:"table,omitempty"`
+	// Errors is the full text of the failures behind a fixed reason, for the
+	// stderr of the person who ran the command. It may quote the brief or the
+	// review prompt, so it is never written: not to the log, a job or --json.
+	Errors []string `json:"-"`
+}
+
+// TablePick is the table's own pick for a Decision that did not take it: for
+// a forced one the unforced pick, for one the hint decided the pick without
+// the hint. Codex is a review's Codex tier, when Codex was available. Whether
+// Jev judged it shows in the Decision's Judgments.
+type TablePick struct {
+	Row   string     `json:"row"`
+	Tier  Tier       `json:"tier"`
+	Codex *CodexTier `json:"codex,omitempty"`
 }
 
 // IsAttended is d.Attended, or, when the decision records none, the config's

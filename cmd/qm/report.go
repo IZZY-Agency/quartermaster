@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -20,6 +21,30 @@ import (
 
 const dateLayout = "2006-01-02"
 
+const reportUsage = `usage:
+  qm report [--since DAY] [--baseline [--before DAY] [--project TEXT]]
+
+What workers cost and how their reviews went, by tier and by worker, from the
+decision log and Claude Code's transcripts; gh describes each pull request.
+DAY is YYYY-MM-DD.
+
+  --since DAY     only decisions on or after this day
+  --baseline      also take medians per type from worker transcripts before
+                  --before, and flag workers below opus/high that did worse
+                  (P1+P2 medians need decision records from before --before)
+  --before DAY    with --baseline: transcripts before this day (default: the
+                  day of the first decision record)
+  --project TEXT  with --baseline: only transcripts whose project folder name
+                  contains TEXT (repeatable)
+
+OVERRIDES: per table row, the picks that --force or the coordinator's hint
+moved off the table's pick, to a stronger or a weaker tier, and the tier they
+went to most often. A pick logged without the table's pick is not guessed:
+it is counted as not recorded.
+
+n/a or "no data" marks a figure with nothing recorded behind it; it is not 0.
+`
+
 func init() {
 	commands["report"] = command{"print what workers cost and how their reviews went", runReport}
 }
@@ -27,12 +52,18 @@ func init() {
 func runReport(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {} // printed below, on stdout for -h
 	since := fs.String("since", "", "only decisions on or after this day (YYYY-MM-DD)")
 	baseline := fs.Bool("baseline", false, "compute medians per Type from worker transcripts before --before and flag against them (P1+P2 medians need decision records from before --before)")
 	var projects stringList
 	fs.Var(&projects, "project", "with --baseline: only transcripts whose project folder name contains this text (repeatable)")
 	before := fs.String("before", "", "with --baseline: transcripts before this day (default: the day of the first decision record)")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = fmt.Fprint(stdout, reportUsage)
+			return 0
+		}
+		_, _ = fmt.Fprint(stderr, reportUsage)
 		return 2
 	}
 	if fs.NArg() > 0 {
@@ -57,9 +88,11 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "qm report: %v\n", err)
 		return 1
 	}
-	var recs []route.Record
+	var recs, earlier []route.Record
 	for _, r := range all {
-		if !r.Time.Before(sinceT) {
+		if r.Time.Before(sinceT) {
+			earlier = append(earlier, r)
+		} else {
 			recs = append(recs, r)
 		}
 	}
@@ -76,6 +109,7 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 	}
 	in := outcomes.Input{
 		Records: recs,
+		Earlier: earlier,
 		Worker: func(r route.Record) (outcomes.Transcript, bool) {
 			return finder.Find(r.ClaudeSession, r.Name)
 		},
@@ -170,6 +204,11 @@ func buildBaseline(cl outcomes.Claude, m outcomes.Matcher, all []route.Record, b
 	var entries []entry
 	reviewers := map[string]int{}
 	paths, _ := cl.AllTranscripts()
+	// The sessions that ran: a start qm up logged without one takes no reviews.
+	ran := map[string]bool{}
+	for _, p := range paths {
+		ran[strings.TrimSuffix(filepath.Base(p), ".jsonl")] = true
+	}
 	for _, p := range paths {
 		folder := filepath.Base(filepath.Dir(p))
 		if !matchesProject(folder, projects) {
@@ -204,13 +243,17 @@ func buildBaseline(cl outcomes.Claude, m outcomes.Matcher, all []route.Record, b
 	}
 	sessions := make([]outcomes.BaselineSession, 0, len(entries))
 	for _, e := range entries {
-		rounds := -1 // reviewers and sessions off a feature branch have no rounds
-		if k := branchKey(e.t); k != "" && !e.reviewer {
+		// Reviewers and sessions off a feature branch have no rounds. With no
+		// reviewer session at all, nothing says how often anything was
+		// reviewed: no data, not 0.
+		rounds := -1
+		if k := branchKey(e.t); k != "" && !e.reviewer && len(reviewers) > 0 {
 			rounds = reviewers[k]
 		}
 		sessions = append(sessions, outcomes.BaselineSession{Type: e.typ, Rounds: rounds, Transcript: e.t})
 	}
-	return outcomes.ComputeBaseline(outcomes.BaselineInput{Records: all, Before: before, Sessions: sessions})
+	return outcomes.ComputeBaseline(outcomes.BaselineInput{Records: all, Before: before, Sessions: sessions,
+		Started: func(r route.Record) bool { return ran[r.ClaudeSession] }})
 }
 
 func matchesProject(folder string, projects []string) bool {

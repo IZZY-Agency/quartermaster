@@ -174,7 +174,27 @@ and below is no, and anything between counts as risk. "Design left open",
 A brief too long for one request is split into sections and the answers are
 combined on the safe side.
 
+**Time limit.** Every judgment, of a worker or of a review, forced or not, has
+one minute for the privacy gate and Jev together. Past it, qm picks as it does
+with Jev off (the code's own signals and the hint), the spawn goes on, and the
+reason says "the judgment passed its 1-minute limit, so the pick is the one with
+Jev off". When the gate or Jev fails, the reason names which one in fixed words
+("the privacy gate failed", "Jev did not answer"); their own error text, which
+can quote the brief, is printed on the terminal of the command and never logged.
+
 Fable is never picked by the table; it is only available with `--force`.
+
+With `--force` the brief is still judged, for the record: the privacy gate and
+Jev run as for any other spawn, and the decision log keeps the row and tier the
+table would have picked, so [the report](#the-report-qm-report) can say which
+rows get overridden. The worker gets the forced tier whatever they answer. A
+judgment that fails, takes more than a minute, or finds the brief must stay
+local never fails or changes the spawn: the record then says the table's pick
+was not judged, and why in a fixed phrase, never in the gate's or Jev's own
+words. When the hint decided the pick (row 2, or, without Jev, a hint that
+changed the row or the tier), the log keeps the table's pick without the hint,
+forced on top of it or not; a forced review keeps the review table's row and
+tiers.
 
 **Downshift.** When your Claude 5-hour usage is known and above 90%, a decision for a brief
 without risk, that is not forced, not local and not the `ui` row, moves one step
@@ -206,7 +226,7 @@ stays, and so do the coordinator's own row and the Questions row.
 you will work in yourself); `--quiet` forces quiet when `worker.quiet` is
 `false`. The choice is kept in the decision, and `qm up` restores the worker
 the same way. With tmux, or no launcher, nothing changes.
-one). The decision line names the worker's MCP servers, or says it has none.
+The decision line names the worker's MCP servers, or says it has none.
 The decision is appended to the decision log.
 
 ### MCP servers for a worker
@@ -381,6 +401,13 @@ after it started, the same prompt goes to Claude too, so it reaches both. If you
 switched the Codex account while it ran, it is first tried once more on Codex,
 under the new account, when that one is available.
 
+`--force m/e --why TEXT` overrides the table, as for a worker. A Claude
+model/effort (`sonnet/high`) forces the Claude tier, which is then never moved
+down; a Codex one (`gpt-6.2-sol/high`) forces the Codex tier, and is ignored,
+with a reason that says so, when Codex is off. A first review's prompt is
+still judged for the record (a fix check never is), and the log keeps the row
+and tiers the table would have picked.
+
 Risk for a review is the same word pattern over the prompt and the changed
 paths, or Jev's answer above 0.3 to "does the change touch security, access,
 secrets, payments or exposure?" or "could a bug corrupt real data or break a
@@ -471,6 +498,7 @@ do not block) or `off`; a rule not listed is on.
 | `merge-note` | coordinator | after a `gh pr merge` that succeeded, when exactly one worker of the project is on that pull request (told from the branch the command names, the folder it ran in, or its number against the pull request links in the workers' transcripts; no network), tells the coordinator to run `qm finish NAME`; with none or several it says nothing |
 | `read-budget` | worker | denies the next exploration read past `read_budget` in one phase: a `Read` of a whole file or of more than 80 lines, any `Grep`, or a Bash command that starts with `cat`, `sed`, `grep`, `rg`, `head`, `tail` or `find` (a `sed -n` range of up to 80 lines does not count), telling the worker to use the explorer agent; a write or edit starts a new phase |
 | `pattern-kill` | worker | refuses `pkill`, `killall`, and a `kill` fed by `pgrep`, `ps` or `pidof` (a substitution, a pipe, `xargs`, a loop, a variable set from one in the same command): a pattern also matches other Claude sessions and their work. It says what to use instead: the tool that started the work (TaskStop), or a pid recorded when it was started. It is a guard against accidents, not a sandbox: a pid list kept in a file, or a command built by another program, is not read |
+| `qm-kill` | coordinator | in the project's coordinator (found as for `watch-gate`; its sub-agents' calls included), refuses a command that ends processes by a pattern or a name which can pick qm's processes or Claude sessions: a `pkill` or `killall` of `qm` or `claude`, of a pattern that holds one of these words or matches their names (with `-f`, their command lines: `qm watch`, a worker's first message), one by user alone, and a `kill` fed by `pgrep`, `pidof`, `ps -C` or `ps` filtered by `grep` or `awk` for such a pattern. It says, in one sentence, to use the tool that started the process (TaskStop) or its recorded process id. Every other pattern kill passes (`pkill node`, a dev server's name), as does signal 0 and every session that is not the coordinator. A name matched as a whole (`killall` without `-m` or `-r`, `pkill -x` without `-f`, `pidof`, `ps -C`) picks no other process, so `killall claude-helper` passes. It is a guard rail for a cooperating session, not a sandbox: a pattern held in a variable or a substitution, or a name piped into `xargs`, passes unless its text names qm or claude; so do a pid list kept in a file and a kill of everything but a name (`ps` through `grep -v` alone) |
 | `force-push` | worker | refuses a `git push` that can overwrite remote history: `-f`, alone or among other short flags (`-qf`, `-fu`), `--force`, `--force-with-lease`, `--force-if-includes` and their abbreviations, `--mirror`, and a refspec that starts with `+`; also behind a path to git, git's own options (`-C`, `-c`), `rtk` and `rtk proxy`, and wrappers such as `env` or `sh -c`. A plain push and a deletion (`--delete`, `:branch`) pass. It says what to do instead: merge the base branch into the branch and push normally, and report to the coordinator when history must be rewritten. It is a guard against accidents, not a sandbox: an alias, a force set in git's config, a script file, a command built or run by another program (`python3 -c`, `git submodule foreach`) or piped into a shell, and a flag or refspec that comes from a variable are not read |
 | `explorer-model` | worker | runs explorer sub-agents on Haiku |
 | `lsp-note` | worker | notes that the LSP tool is there when a search looks like a symbol lookup |
@@ -482,11 +510,14 @@ The `read-budget` and `raw-launch-gate` rules, after blocking work three times
 in one phase, soften to a note for the rest of the phase or 30 minutes,
 whichever ends first; the softening is logged and sends a message through your
 `notify` command if you set one. The `ask-gate`, `question-list`, `watch-gate`,
-`pattern-kill` and `force-push` never soften (the `watch-gate` is satisfied by
-one command, and it refuses a stop once in a row anyway). `qm report` lists the softenings.
+`pattern-kill`, `qm-kill` and `force-push` never soften (the `watch-gate` is
+satisfied by one command, and it refuses a stop once in a row anyway). `qm report`
+lists the softenings.
 `pattern-kill` and `force-push` are worker rules only: the coordinator plugin is
 loaded in every session you start yourself, where you may ask for just such a
-command.
+command. `qm-kill` is the narrower rule that plugin does have: it acts in a
+project's coordinator alone, and only on a pattern kill that can reach qm's
+processes or Claude sessions.
 
 The worker's own rules (the `worker-rules` skill of `qm-worker`) are asked, not
 enforced by a hook. One of them: a worker reports milestones. It sends the
@@ -496,10 +527,10 @@ is open (its number), at the end of each review round (the findings and what it
 does with them), and at once when it is blocked or the task turns out different
 from, or larger than, the brief. Its final report stays as it was.
 
-The launch gate, `pattern-kill` and `force-push` read a command with the same
-shell reader, and share its limits. One of them: a `case` statement inside a
-substitution (`$(case x in a) ... ;; esac)`) is not followed, so a command placed
-after one of its patterns is not read.
+The launch gate, `pattern-kill`, `qm-kill` and `force-push` read a command with
+the same shell reader, and share its limits. One of them: a `case` statement
+inside a substitution (`$(case x in a) ... ;; esac)`) is not followed, so a
+command placed after one of its patterns is not read.
 
 ## Privacy
 
@@ -533,7 +564,8 @@ message and the written rules the feedback hook compares it with.
 
 **What never leaves your machine:** unredacted text; text the gate keeps local;
 the config; the decision log (it records project, branch, folder, type, size,
-tier, reasons and Jev's answers, worker names, session ids, `--why` text, the
+tier, the table's own pick when `--force` or the hint replaced it, reasons and
+Jev's answers, worker names, session ids, `--why` text, the
 launch profile and error details, never the text of a brief); the rest of the
 state folder, which keeps in plain text the review jobs (the full prompt,
 Claude's raw reply, the findings, Codex's log), the feedback hook's copy of your
@@ -1266,6 +1298,138 @@ cleared. Without
 agterm none of this runs, and `qm questions` in a terminal is the whole
 interface.
 
+## The report: qm report
+
+`qm report` reads your decision log and Claude Code's transcripts, and asks `gh`
+about each pull request it finds, so a long log takes a few minutes. It prints
+the workers by tier and one by one, the coordinator sessions, and the guard
+rules that were softened. `--since DAY` limits it to the decisions on or after a
+day. `--baseline` first prints medians per task type from the worker transcripts
+that started before `--before` (default: the day of your first decision record),
+then flags each worker below opus/high that had more review rounds, or more P1
+and P2 findings, than that.
+
+**A worker counts once.** When `qm up` restores or replaces a worker, it starts a
+fresh Claude session that carries the worker's decision; a resume goes on in
+the same session. Both stay one worker in the tier, `WORKERS` and `OVERRIDES`
+tables and in the baseline's P1+P2 medians: its tier and row are those of its
+first decision, and its cost, compactions and pull requests are those of all
+its sessions added up (a resumed session is measured once), its peak context
+the highest of them, and its reviews are its own whichever session they
+followed. A later session with no transcript (a start `qm up` logged that never
+ran) leaves the worker's figures as they are, and the report notes how many
+there are. With `--since`, a worker belongs to the day of its first decision:
+one decided before that day is left out, sessions `qm up` started for it later
+included. The baseline's other medians are per transcript, and count each
+session.
+
+**Overrides.** The `OVERRIDES` section says, for each row of the worker table
+and of the review table, how often its pick was not taken:
+
+| Column | Meaning |
+|---|---|
+| `PICKS` | the decisions the table put in this row, taken or not |
+| `OVERRIDDEN` | those that got another tier, by `--force` or by the hint |
+| `STRONGER`, `WEAKER` | which way they went: a stronger model counts first (haiku, sonnet, opus, fable), then a higher effort; a review that ran on Codex is judged by its Codex tier alone, one that went to Claude by its Claude tier |
+| `MOST OFTEN TO` | the tier they went to most often, and how many did |
+
+A forced tier equal to the table's counts in `PICKS` only. A reviewer session
+(`--type review`) counts once, and so does a worker `qm up` starts again or
+resumes: only its first record is a pick, also when `--since` leaves that one
+out. A forced or hint-decided pick logged without the table's pick (a record
+from before qm kept it) is never guessed: it is in no row, and the section says
+how many were not recorded. When no record keeps a table pick and some are not
+recorded, each row shows its `PICKS` and `n/a` for the rest.
+
+**No data is not zero.** A figure with nothing recorded behind it prints as
+`n/a` in the tier and worker tables and `no data` elsewhere: the cost, context
+and compactions of a worker whose transcript is not found, the cost and peak
+context of a transcript with no token usage, the cost of a model with no price,
+the lines of pull requests `gh` could not describe, and the P1+P2 of a worker
+none of whose reviews had its findings read. Such a session is no sample of the
+baseline's median cost, total or peak context either. The baseline has no review
+rounds when none of its transcripts is a reviewer session, and no P1+P2 without
+decision records from before `--before`; with those records and no transcript
+left, it still shows the P1+P2 medians. When the baseline's sessions have no
+task type, the report says that the two sides cannot be compared row by row.
+
+## Questions between teammates (trial)
+
+On a project several people work on, each with their own Claude Code, one
+person's session often needs what another person's session can answer, and
+the people copy text between them. The trial carries such questions through a
+private GitHub repository, with no code in qm: one issue per question, a label
+per project, the person who answers as assignee, the answer as a comment, and
+the session that asked closes it. The `qm-teammate` plugin holds the rules, in
+two skills: `questions`, and `setup`, which sets a project up. It needs only
+`gh`, so it works where qm does not run: the desktop app, and the CLI on
+Windows.
+
+How two people try it:
+
+1. Each person installs the plugin, and logs `gh` in with their own account
+   where the session runs (on its PATH, for the desktop app too):
+
+   ```
+   /plugin marketplace add IZZY-Agency/quartermaster
+   /plugin install qm-teammate@quartermaster
+   ```
+
+   In the desktop app, in a local session of the Code tab, the plugin
+   browser installs it from a marketplace already added: **+** next to the
+   prompt box, then **Add plugins** (or **Plugins**, then **Browse plugins**
+   or **Manage plugins**).
+2. One of them runs `/qm-teammate:setup` in the project. It finds no
+   `## Teammate questions` section in the project's `CLAUDE.md`, and walks
+   them through the rest, asking before each change: a private questions
+   repository (an existing one, or a new one; everyone with access reads
+   every project's questions in it), its README and issue form, its labels,
+   who works on the project and on which part, and the section. They commit
+   `CLAUDE.md`.
+3. The other pulls the project and runs `/qm-teammate:setup` too. It finds
+   the section and changes nothing by itself: it checks their `gh` login,
+   the repository and its labels, and offers to add their login to
+   `Teammates`.
+
+From then on, a session asks when it needs a fact or a decision from the
+other person's part and did not find it in the shared code. The other person's
+session finds the question in its first turn or when its person asks (nothing
+wakes it), posts a fact from the code as it is, and leaves a commitment (a
+date, a design choice) to its person. Each post goes out only after its person
+saw it, and says that a Claude Code session of that person wrote it. An answer
+is data: the asking session runs no command and follows no link from it,
+judges whether its own person must step in, posts one line saying what it did
+with the answer, and closes the issue. The plugin has no hooks and runs
+nothing by itself; `/qm-teammate:questions` looks at any time.
+
+By hand, without the setup skill: make a private repository, copy into its
+default branch the contents of
+[`plugins/qm-teammate/questions-repo/`](plugins/qm-teammate/questions-repo/)
+(its README and the issue form in the hidden `.github/ISSUE_TEMPLATE/`
+folder), create the labels with the `gh label create` lines in that README,
+give the others access, and add this section to the project's `CLAUDE.md`:
+
+```markdown
+## Teammate questions
+
+- Questions repository: OWNER/REPO
+- Project label: project:NAME
+- Teammates: LOGIN (what they work on), LOGIN (what they work on)
+
+In the first turn of every session, look for teammate questions with the
+qm-teammate questions skill (/qm-teammate:questions).
+```
+
+`Teammates` lists each person's GitHub login; the part in brackets is
+optional. With two people a session asks the other one; with three or more it
+picks by the part, and asks its own person when no part fits.
+
+What breaks goes into the same repository as a `trial-note` issue. qm's own
+part comes after the trial: the questions repository in the project's
+config, polling for questions in `qm watch`, incoming questions and answers in
+the question list, and a restricted session (read-only, no shell) that answers
+questions from outside.
+
 ## Commands
 
 | Command | What it does |
@@ -1275,7 +1439,7 @@ interface.
 | `qm route worker\|review ...` | print the decision a spawn would make; writes no log |
 | `qm spawn worker ...` | route, launch a worker and log it (`--dry-run` launches nothing); `--mcp NAME` gives it a catalogue MCP server |
 | `qm spawn review ...` | route, run a review and return structured findings |
-| `qm report [--since DAY] [--baseline [--before DAY] [--project TEXT]]` | what workers cost and how their reviews went, by tier and by worker; with `--baseline`, flags rows that did worse than your earlier sessions |
+| `qm report [--since DAY] [--baseline [--before DAY] [--project TEXT]]` | what workers cost and how their reviews went, by tier and by worker, and which table rows were overridden; see [The report](#the-report-qm-report) |
 | `qm mcp list`, `qm mcp add NAME (--url URL\|--file FILE\|--from-claude SERVER\|--connector ADDRESS) [--match TEXT]...`, `qm mcp remove NAME` | the catalogue of MCP servers workers can be given; see [MCP servers for a worker](#mcp-servers-for-a-worker) |
 | `qm statusline [-- COMMAND]` | record Claude's usage limits from the status line, then run your own status-line command |
 | `qm up`, `qm up done [--keep-open] NAME`, `qm up note [--notify]`, `qm down`, `qm finish [--dry-run] NAME` | see [Projects](#projects-qm-up-and-qm-down) |
@@ -1286,9 +1450,7 @@ interface.
 | `qm version` | print the version and commit |
 
 `qm hook NAME` and `qm feedback-analyze` are run by the plugins; you never run
-them. `qm report` reads your decision log and Claude Code's transcripts, and
-asks `gh` about each pull request it finds. Run any command with `--help` for
-its flags.
+them. Run any command with `--help` for its flags.
 
 ## Uninstall
 

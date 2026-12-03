@@ -9,6 +9,11 @@
             "type": "command",
             "command": "command -v qm >/dev/null 2>&1 || exit 0; exec qm hook raw-launch-gate",
             "timeout": 25
+          },
+          {
+            "type": "command",
+            "command": "command -v qm >/dev/null 2>&1 || exit 0; exec qm hook qm-kill",
+            "timeout": 25
           }
         ]
       },

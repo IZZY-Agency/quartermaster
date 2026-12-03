@@ -243,7 +243,31 @@ var errTimeout = errors.New("timeout")
 // interrupt; an ErrUnknownName error for a name the project has no worker
 // of.
 func Run(ctx context.Context, o Options, d Deps) error {
+	_, err := RunWhy(ctx, o, d)
+	return err
+}
+
+// Why a watch ended without an error, as RunWhy says it.
+const (
+	WhyEvent   = "an event was reported"
+	WhyCheckin = "check-in"
+	WhyNothing = "nothing left to wait for"
+	WhyTimeout = "timeout"
+)
+
+// RunWhy is Run that also says why the watch ended: one of the Why
+// constants when err is nil, "" otherwise.
+func RunWhy(ctx context.Context, o Options, d Deps) (why string, err error) {
 	w := &watcher{o: o, d: d}
+	err = w.run(ctx)
+	if err != nil {
+		return "", err
+	}
+	return w.why, nil
+}
+
+func (w *watcher) run(ctx context.Context) error {
+	o, d := w.o, w.d
 	start := o.Start
 	if start.IsZero() {
 		start = d.Now()
@@ -391,6 +415,7 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 			if errors.Is(err, errTimeout) {
 				err = nil
 			}
+			w.why = WhyEvent
 			return true, err
 		}
 		if err != nil {
@@ -444,6 +469,7 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 		default:
 			w.print("qm watch: no worker left to wait for\n")
 		}
+		w.why = WhyNothing
 		return true, nil
 	}
 	if alive > 0 && w.checkinDue() {
@@ -452,6 +478,7 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 			return false, nil
 		}
 		w.print(w.checkin(rows, labels) + QuestionsLine(open) + w.reminders(rows, labels))
+		w.why = WhyCheckin
 		return true, nil
 	}
 	return false, nil
@@ -533,6 +560,8 @@ type watcher struct {
 	lastQs        []questions.Question
 	forAnswers    bool
 	waitedAnswers bool
+	// why: why the watch ended, when it ended without an error (RunWhy).
+	why string
 }
 
 // left is the time to the timeout; ok is false without one.
@@ -593,6 +622,7 @@ func (w *watcher) end(ctx context.Context, err error) error {
 	}
 	if errors.Is(err, errTimeout) {
 		w.print(fmt.Sprintf("qm watch: timeout after %v; no change\n", w.o.Timeout))
+		w.why = WhyTimeout
 		return nil
 	}
 	return err

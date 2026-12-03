@@ -110,6 +110,7 @@ make_private() {
   local p="${2:-$work/private-$1}"
   mkdir -p "$p"/{cmd/qm,internal/buildinfo,swift,scripts/formula,.claude-plugin,.github/workflows,testdata} \
            "$p"/plugins/qm-worker/{.claude-plugin,hooks} "$p"/plugins/qm-coordinator/.claude-plugin \
+           "$p"/plugins/qm-teammate/{.claude-plugin,questions-repo/.github/ISSUE_TEMPLATE} \
            "$p/$dd/superpowers" "$p/.claude"
   cp "$here"/{publish.sh,package.sh,notarize.sh,verify-release.sh,tap.sh,render-formula.sh,release.sh,check-private.sh} "$p/scripts/"
   cp "$here/formula/quartermaster.rb.tmpl" "$p/scripts/formula/"
@@ -146,6 +147,8 @@ EOF
   echo '{"name":"qm-worker"}' > "$p/plugins/qm-worker/.claude-plugin/plugin.json"
   echo '{"hooks":{}}' > "$p/plugins/qm-worker/hooks/hooks.json"
   echo '{"name":"qm-coordinator"}' > "$p/plugins/qm-coordinator/.claude-plugin/plugin.json"
+  echo '{"name":"qm-teammate"}' > "$p/plugins/qm-teammate/.claude-plugin/plugin.json"
+  echo 'name: Question to a teammate' > "$p/plugins/qm-teammate/questions-repo/.github/ISSUE_TEMPLATE/question.yml"
   cat > "$p/Makefile" <<EOF
 RELEASE_VERSION := $V
 
@@ -220,10 +223,11 @@ want="$(cd "$p" && git ls-files -- "${ALLOW[@]}" | LC_ALL=C sort | tr '\n' ' ')"
 want: $want"
 m_fail=""
 for f in .claude-plugin/marketplace.json plugins/qm-worker/.claude-plugin/plugin.json plugins/qm-worker/hooks/hooks.json \
-         plugins/qm-coordinator/.claude-plugin/plugin.json swift/privcheck.swift SECURITY.md testdata/f.json; do
+         plugins/qm-coordinator/.claude-plugin/plugin.json plugins/qm-teammate/.claude-plugin/plugin.json \
+         plugins/qm-teammate/questions-repo/.github/ISSUE_TEMPLATE/question.yml swift/privcheck.swift SECURITY.md testdata/f.json; do
   [[ " $got" == *" $f "* ]] || m_fail="$m_fail $f"
 done
-[[ -z "$m_fail" ]] && ok "publish_exports_marketplace_and_plugins: the marketplace, both plugins, the Swift helper and SECURITY.md are exported" \
+[[ -z "$m_fail" ]] && ok "publish_exports_marketplace_and_plugins: the marketplace, the plugins (the teammate's issue form too), the Swift helper and SECURITY.md are exported" \
   || bad "publish_exports_marketplace_and_plugins: missing from the export:$m_fail" "$got"
 [[ "$(git -C "$t" ls-files -s scripts/publish.sh | cut -d' ' -f1)" == 100755 ]] \
   && ok "file modes are kept" || bad "file modes are kept" "$(git -C "$t" ls-files -s scripts/publish.sh)"
@@ -368,7 +372,8 @@ done
 n=0
 for f in cmd/.env cmd/.env.local internal/key.pem scripts/id.key internal/.npmrc internal/x/id_rsa cmd/.netrc cmd/cert.p12 \
          internal/state.sqlite cmd/.main.go.swp cmd/.ENV internal/KEY.PEM internal/data.bin internal/x/notes.yaml \
-         plugins/qm-worker/hook.py swift/helper.m plugins/qm-worker/notes.txt; do
+         plugins/qm-worker/hook.py swift/helper.m plugins/qm-worker/notes.txt plugins/qm-worker/extra.yml \
+         plugins/qm-teammate/questions-repo/.github/ISSUE_TEMPLATE/other.yml; do
   n=$((n + 1))
   p="$(make_private "p5-$n")"; t="$(seeded_target "p5-$n")"
   mkdir -p "$(dirname "$p/$f")"; echo 'placeholder' > "$p/$f"
@@ -1102,6 +1107,10 @@ gh_kinds="$(sed -n '/^KINDS=(/,/^)/p' "$here/publish.sh" | grep '"\.github[:=]' 
 [[ "$gh_allowed" == ".github/workflows/ci.yml " && "$gh_kinds" == ".github:.yml " ]] \
   && ok "of .github, only ci.yml is exported, by name" || bad "the .github export set changed" "allowlist: $gh_allowed
 kinds: $gh_kinds"
+# Of plugins, only manifests, skills, hook scripts and, by name, the teammate's issue form.
+pl_kinds="$(sed -n '/^KINDS=(/,/^)/p' "$here/publish.sh" | grep '"plugins[:=]' | tr -d '"' | sed 's/^ *//' | tr '\n' ' ')"
+[[ "$pl_kinds" == "plugins:.json .md .sh plugins=qm-teammate/questions-repo/.github/ISSUE_TEMPLATE/question.yml " ]] \
+  && ok "plugins export .json, .md, .sh and the teammate's issue form by name" || bad "the plugins' kinds changed" "$pl_kinds"
 # Nothing private is in the allowlist, and what the design exports is.
 a_fail=""
 for path in "${ALLOW[@]}"; do

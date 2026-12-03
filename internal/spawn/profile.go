@@ -330,6 +330,10 @@ func (l LSP) Key() string { return l.Plugin + "@" + OfficialMarketplace }
 // InstallCommand is what the user runs inside Claude Code to install it.
 func (l LSP) InstallCommand() string { return "/plugin install " + l.Key() }
 
+// LSPListNotRead ends the note of an LSP plugin not loaded because Claude
+// Code's installed_plugins.json could not be read.
+const LSPListNotRead = route.LSPListNotRead
+
 // RepoLSP picks the LSP plugin by the most common language among the
 // repository's tracked files and says whether it is installed. note says why
 // no plugin is loaded ("" when one is).
@@ -359,7 +363,8 @@ func RepoLSP(repo string) (l LSP, note string) {
 	l = LSP{Lang: lspPlugins[best].lang, Plugin: lspPlugins[best].plugin}
 	installed, err := InstalledPlugins(repo)
 	if err != nil {
-		return l, fmt.Sprintf("LSP plugin %s not loaded: %v", l.Plugin, err)
+		// The note goes into the decision's reasons, which hold no error text.
+		return l, fmt.Sprintf("LSP plugin %s not loaded: %s", l.Plugin, LSPListNotRead)
 	}
 	if !installed[l.Key()] {
 		return l, fmt.Sprintf("LSP plugin %s not loaded: not installed (inside Claude Code, run %s)", l.Plugin, l.InstallCommand())
@@ -463,7 +468,8 @@ func BuildProfile(d route.Decision, repo string, cfg config.Config, enabled map[
 	}
 	synced, err := syncedPlugins()
 	if err != nil {
-		notes = append(notes, "claude.ai plugins not read: "+err.Error())
+		// In fixed words, for the log; Worker puts the error in Errors.
+		notes = append(notes, "claude.ai plugins not read")
 	}
 	all := maps.Clone(enabled)
 	if all == nil {

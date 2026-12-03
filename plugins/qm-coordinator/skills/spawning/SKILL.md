@@ -71,6 +71,13 @@ description: How the coordinator starts workers and reviews through qm. Use befo
    again. Withdrawing a question is no event; when it was the last thing the
    watch waited for, the watch ends with `no worker or open question left to
    wait for`: start it again after your next spawn or question.
+   The watch's last stderr line says why it ended (`qm watch: ended: ...`).
+   Stop a watch only with the tool that started it (TaskStop), never with
+   `pkill -f "qm watch"`: that ends the watch of every project, other
+   coordinators' too, and Claude Code reports each as exit code 144 (its
+   shell ended by SIGTERM). After such an exit, start the watch again.
+   In the project's coordinator the `qm-kill` rule refuses a pattern kill that
+   can reach qm's processes or Claude sessions.
 3. **Reviews only through `qm spawn review`.** Never run `codex exec` or
    `codex review` yourself: `qm spawn review --prompt FILE [--repo DIR]`.
    qm counts the round and measures the diff itself, for the branch checked

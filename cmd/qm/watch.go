@@ -71,6 +71,13 @@ NAME once its pull request is merged), with an event, in a check-in, and when
 the watch ends with "no worker left to wait for". It is no event: it wakes
 nobody and marks nothing; run the command when the worker's work is accepted,
 else leave the worker.
+Each way the watch ends writes one line on stderr: "qm watch: ended:" and
+why (an event was reported, check-in, nothing left to wait for, timeout),
+or the signal that ended it (SIGINT, SIGTERM, SIGHUP, SIGUSR1, SIGUSR2) and
+its exit code, 128 plus the signal's number; an error is a line of its own.
+Claude Code reports a background command whose shell a SIGTERM ended as exit
+code 144: a pkill -f "qm watch" ends every project's watch that way. Stop a
+watch with the tool that started it.
 
   --silent DURATION    silence threshold (default: watch.silent_minutes, 10m)
   --timeout DURATION   give up after this long, exit 0 (default: none)
@@ -107,7 +114,7 @@ func runWatch(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	signal.Notify(sigs, watchSignals()...)
 	defer signal.Stop(sigs)
 	got := make(chan syscall.Signal, 1)
 	go func() {
@@ -120,26 +127,51 @@ func runWatch(args []string, stdout, stderr io.Writer) int {
 		case <-ctx.Done():
 		}
 	}()
-	err := watchMain(ctx, args, stdout, stderr)
+	why, err := watchRun(ctx, args, stdout, stderr)
 	sig := 0
 	select {
 	case s := <-got:
 		sig = int(s)
 	default:
 	}
-	return watchExit(err, sig, stderr)
+	return watchExitWhy(why, err, sig, stderr)
+}
+
+// watchSignals are the signals that end qm watch, each named on its way
+// out: an interrupt and a kill always, a closed terminal and the user
+// signals unless they are ignored (nohup), which they stay.
+func watchSignals() []os.Signal {
+	sigs := []os.Signal{syscall.SIGINT, syscall.SIGTERM}
+	for _, s := range []os.Signal{syscall.SIGHUP, syscall.SIGUSR1, syscall.SIGUSR2} {
+		if !signal.Ignored(s) {
+			sigs = append(sigs, s)
+		}
+	}
+	return sigs
 }
 
 // watchExit is qm watch's exit code for err; sig is the signal that
 // interrupted it (0 for none). An interrupt never exits 0.
 func watchExit(err error, sig int, stderr io.Writer) int {
+	return watchExitWhy("", err, sig, stderr)
+}
+
+// watchExitWhy is watchExit that also writes why the watch ended, one
+// line on stderr for every way it ends: why (watch.Why*) on success, the
+// signal by name on an interrupt, the error otherwise.
+func watchExitWhy(why string, err error, sig int, stderr io.Writer) int {
 	switch {
 	case err == nil && sig == 0:
+		if why == "" {
+			why = "done"
+		}
+		printLine(stderr, "qm watch: ended: %s", why)
 		return 0
 	case err == nil, errors.Is(err, context.Canceled):
 		if sig == 0 {
 			sig = int(syscall.SIGINT)
 		}
+		printLine(stderr, "qm watch: ended: %s (exit %d)", signalName(syscall.Signal(sig)), 128+sig)
 		return 128 + sig
 	case errors.Is(err, errUsage), errors.Is(err, watch.ErrUnknownName), errors.Is(err, up.ErrInput), errors.Is(err, errNoProject):
 		printErr(stderr, "qm watch", err)
@@ -151,6 +183,24 @@ func watchExit(err error, sig int, stderr io.Writer) int {
 		printErr(stderr, "qm watch", err)
 		return 1
 	}
+}
+
+// signalName is a signal's name, SIGTERM for one; its number when it has
+// none known here.
+func signalName(s syscall.Signal) string {
+	switch s {
+	case syscall.SIGHUP:
+		return "SIGHUP"
+	case syscall.SIGINT:
+		return "SIGINT"
+	case syscall.SIGTERM:
+		return "SIGTERM"
+	case syscall.SIGUSR1:
+		return "SIGUSR1"
+	case syscall.SIGUSR2:
+		return "SIGUSR2"
+	}
+	return fmt.Sprintf("signal %d", int(s))
 }
 
 type watchFlags struct {
@@ -220,24 +270,31 @@ func parseWatch(args []string, cfg config.Config) (watchFlags, error) {
 }
 
 func watchMain(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	_, err := watchRun(ctx, args, stdout, stderr)
+	return err
+}
+
+// watchRun is qm watch's work; why says why it ended when err is nil
+// (watch.Why*).
+func watchRun(ctx context.Context, args []string, stdout, stderr io.Writer) (why string, err error) {
 	start := watchNow() // --timeout counts from here: one deadline for the whole watch
 	cfg, err := config.Load()
 	if err != nil {
-		return err
+		return "", err
 	}
 	f, err := parseWatch(args, cfg)
 	if err != nil {
-		return err
+		return "", err
 	}
 	p, ok, err := projectHereBounded(ctx, f.timeout)
 	switch {
 	case errors.Is(err, errWatchTimeout):
 		_, _ = fmt.Fprintf(stdout, "qm watch: timeout after %v; no change\n", f.timeout)
-		return nil
+		return watch.WhyTimeout, nil
 	case err != nil:
-		return err
+		return "", err
 	case !ok:
-		return errNoProject
+		return "", errNoProject
 	}
 	defer recordWatch(stderr, p.ID, f.names)()
 	home, _ := os.UserHomeDir()
@@ -249,7 +306,7 @@ func watchMain(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if len(f.names) == 0 {
 		readQuestions = (&questionReader{project: p.ID, up: &p}).read
 	}
-	return watch.Run(ctx, watch.Options{Names: f.names, Prefixes: up.Prefixes(cfg, p), Timeout: f.timeout, Start: start, Interval: f.interval, WaitStart: f.waitStart, Checkin: f.checkin, DoneReminder: f.doneReminder, WorkersQuiet: cfg.WorkerQuiet()}, watch.Deps{
+	return watch.RunWhy(ctx, watch.Options{Names: f.names, Prefixes: up.Prefixes(cfg, p), Timeout: f.timeout, Start: start, Interval: f.interval, WaitStart: f.waitStart, Checkin: f.checkin, DoneReminder: f.doneReminder, WorkersQuiet: cfg.WorkerQuiet()}, watch.Deps{
 		Snapshot: func(ctx context.Context) (watch.Snapshot, error) {
 			return workersSnapshotWith(ctx, p.ID, f.silent, f.waiting)
 		},

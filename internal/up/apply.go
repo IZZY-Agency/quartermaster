@@ -776,7 +776,7 @@ func start(ctx context.Context, p *Project, steps []Step, s Step, d Deps, sp *St
 	case resumeRec != nil:
 		resumeRec.Time = now
 		if d.Log != nil {
-			if err := d.Log(*resumeRec); err != nil {
+			if err := d.log(*resumeRec); err != nil {
 				problems = append(problems, "its worker Record with the MCP identity was not logged: "+err.Error())
 			}
 		}
@@ -826,12 +826,25 @@ func startFailed(p *Project, sid string, rec *route.Record, withdraw func() erro
 	return err
 }
 
+// log writes r to the decision log through d.Log, the one place qm up logs a
+// Record: a copy of an earlier decision may hold reasons an earlier qm logged
+// with an error's text, and r goes in with them in the fixed words
+// (route.FixedReasons). r itself is not changed.
+func (d Deps) log(r route.Record) error {
+	if r.Decision != nil {
+		dec := *r.Decision
+		dec.Reasons = route.FixedReasons(dec.Reasons)
+		r.Decision = &dec
+	}
+	return d.Log(r)
+}
+
 // logStarted logs the Record r of a worker started fresh under sid and ends
 // its reservation. A Record that cannot be logged stays reserved, for the
 // next qm up to log (RecoverStarts).
 func logStarted(p *Project, sid string, r route.Record, d Deps) error {
 	if d.Log != nil {
-		if err := d.Log(r); err != nil {
+		if err := d.log(r); err != nil {
 			if _, ok := p.Starting[sid]; ok {
 				p.Starting[sid] = r
 			}
@@ -1034,7 +1047,7 @@ func logUp(d Deps, p *Project, s Step, id string, now time.Time, o *Outcome) {
 	if id != s.SessionID {
 		r.Replaces = s.SessionID
 	}
-	if err := d.Log(r); err != nil {
+	if err := d.log(r); err != nil {
 		o.Ref.Warning = strings.Join(append(nonEmpty(o.Ref.Warning), "qm up Record not logged: "+err.Error()), "; ")
 	}
 }

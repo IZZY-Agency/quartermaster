@@ -66,6 +66,8 @@ type call struct {
 	gate route.Gater
 	// softened is set when this call softened the rule for the phase.
 	softened bool
+	// end is when Handle stops waiting for the rule and lets the action pass.
+	end time.Time
 }
 
 // result is a rule's verdict; the zero value lets the action pass.
@@ -123,6 +125,7 @@ var rules = map[string]rule{
 	"feedback-deliver": {coordinator: true, needsKey: true, run: feedbackDeliver},
 	"merge-note":       {coordinator: true, run: mergeNote},
 	"watch-gate":       {coordinator: true, run: watchGate},
+	"qm-kill":          {coordinator: true, run: qmKillGate},
 }
 
 // Names lists the hook names, sorted.
@@ -143,6 +146,7 @@ func Names() []string {
 // unknown hook, a rule error, a panic or a call past hookTimeout passes the
 // action and is logged as a kind "error" Record.
 func Handle(name string, stdin io.Reader, cfg config.Config) []byte {
+	end := time.Now().Add(hookTimeout)
 	deadline := time.After(hookTimeout)
 	var in Input
 	read := make(chan error, 1)
@@ -176,7 +180,7 @@ func Handle(name string, stdin io.Reader, cfg config.Config) []byte {
 				done <- nil
 			}
 		}()
-		out, err := handle(name, r, in, cfg)
+		out, err := handle(name, r, in, cfg, end)
 		if err != nil {
 			logRecord(in, "error", name, "", err.Error())
 			out = nil
@@ -192,7 +196,7 @@ func Handle(name string, stdin io.Reader, cfg config.Config) []byte {
 	}
 }
 
-func handle(name string, r rule, in Input, cfg config.Config) ([]byte, error) {
+func handle(name string, r rule, in Input, cfg config.Config, end time.Time) ([]byte, error) {
 	if r.coordinator && os.Getenv("QM_ROLE") != "" {
 		return nil, nil
 	}
@@ -204,7 +208,7 @@ func handle(name string, r rule, in Input, cfg config.Config) ([]byte, error) {
 	if mode == "off" && also == "off" && r.track == nil {
 		return nil, nil
 	}
-	c := &call{in: in, cfg: cfg, mode: mode, also: also}
+	c := &call{in: in, cfg: cfg, mode: mode, also: also, end: end}
 	if r.usesJev || r.needsKey {
 		if c.ask, c.gate = jev(cfg); c.ask == nil && r.needsKey {
 			return nil, nil

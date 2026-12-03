@@ -252,7 +252,7 @@ func TestAgentReviewsCountRoundsNotFindings(t *testing.T) {
 	recs := []route.Record{worker("d", "feature", "sonnet", "high"), agentReview("b-d", 1), agentReview("b-d", 2)}
 	rep := Build(input(recs, &Baseline{Rounds: map[string]float64{"feature": 5}, Findings: map[string]float64{"feature": -1}}))
 	d := rep.Workers[0]
-	if d.Rounds != 2 || !d.FindingsUnread || len(rep.Flags) != 0 {
+	if d.Rounds != 2 || !d.FindingsUnknown || len(rep.Flags) != 0 {
 		t.Errorf("worker %+v, flags %v; want 2 rounds, findings unread, no flag", d, rep.Flags)
 	}
 	var out bytes.Buffer
@@ -263,12 +263,12 @@ func TestAgentReviewsCountRoundsNotFindings(t *testing.T) {
 			row = l
 		}
 	}
-	if f := strings.Fields(row); len(f) == 0 || f[len(f)-1] != "-" {
-		t.Errorf("worker row %q, want P1+P2 shown as -", row)
+	if f := strings.Fields(row); len(f) == 0 || f[len(f)-1] != "n/a" {
+		t.Errorf("worker row %q, want P1+P2 shown as n/a", row)
 	}
 	// A worker with a read review as well keeps its findings.
 	recs = append(recs, review("b-d", 3, 1, 1))
-	if d := Build(input(recs, nil)).Workers[0]; d.FindingsUnread || d.Findings != 2 || d.Rounds != 3 {
+	if d := Build(input(recs, nil)).Workers[0]; d.FindingsUnknown || d.Findings != 2 || d.Rounds != 3 {
 		t.Errorf("mixed reviews: %+v, want findings 2 from the read review, 3 rounds", d)
 	}
 
@@ -290,7 +290,7 @@ func TestAgentReviewsCountRoundsNotFindings(t *testing.T) {
 func TestUnparsedDetailCountsUnread(t *testing.T) {
 	bad := route.Record{Kind: "review", Project: "/p", Branch: "b-e", Round: 1, Detail: "agterm 42"}
 	rep := Build(input([]route.Record{worker("e", "feature", "sonnet", "high"), bad}, &Baseline{Rounds: map[string]float64{"feature": 5}, Findings: map[string]float64{"feature": -1}}))
-	if e := rep.Workers[0]; e.Rounds != 1 || !e.FindingsUnread || len(rep.Flags) != 0 {
+	if e := rep.Workers[0]; e.Rounds != 1 || !e.FindingsUnknown || len(rep.Flags) != 0 {
 		t.Errorf("worker %+v flags %v: a review Detail that is not JSON must count as unread", e, rep.Flags)
 	}
 }
@@ -309,7 +309,7 @@ func TestReviewerSessionIsAWorkerNotATarget(t *testing.T) {
 		t.Fatalf("workers = %+v, want the implementer and the reviewer", rep.Workers)
 	}
 	i, r := rep.Workers[0], rep.Workers[1]
-	if i.Rounds != 2 || i.Findings != 1 || i.FindingsUnread || r.Rounds != 0 || r.Flag != "" {
+	if i.Rounds != 2 || i.Findings != 1 || i.FindingsUnknown || r.Rounds != 0 || r.Flag != "" {
 		t.Errorf("implementer %+v reviewer %+v: both reviews belong to the implementer", i, r)
 	}
 }

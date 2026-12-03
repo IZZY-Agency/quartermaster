@@ -143,6 +143,8 @@ WHEN_PRESENT=(go.sum testdata)
 # whose files are the allowlist's own names. Anything else stops the run and
 # names the file. internal's .css, .js and .html are the Questions page:
 # its embedded style and script (internal/qpage/assets) and its golden file.
+# plugins lets out one .yml by name: the issue form of qm-teammate's
+# questions repository.
 KINDS=(
   ".:.md .mod .sum .yml"
   ".=Makefile LICENSE .gitignore"
@@ -151,7 +153,8 @@ KINDS=(
   "cmd:.go .json .jsonl"
   "internal:.css .go .html .js .json .jsonl .md .txt"
   "plugins:.json .md .sh"
-  "scripts:.md .sh .tmpl"
+  "plugins=qm-teammate/questions-repo/.github/ISSUE_TEMPLATE/question.yml"
+  "scripts:.allow .md .sh .tmpl"
   "swift:.swift"
   "testdata:.json .jsonl .md .txt"
 )

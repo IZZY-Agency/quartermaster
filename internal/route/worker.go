@@ -55,58 +55,151 @@ var (
 
 // DecideWorker picks the tier for a worker. ask nil means Jev is off: the gate
 // is not called and nothing leaves the machine. A failing gate or Jev falls
-// back to the hint (row local-error); only bad input is an error.
+// back to the hint (row local-error); only bad input is an error. A forced
+// pick is the forced tier whatever happens; the brief is still judged, for the
+// record (Decision.Table). Every judgment has judgeLimit; past it the table
+// picks as with Jev off.
 func DecideWorker(ctx context.Context, in WorkerInput, ask Asker, gate Gater, claude limits.ClaudeState) (Decision, error) {
 	if err := checkWorkerInput(in); err != nil {
 		return Decision{}, err
 	}
-	d := Decision{Kind: "worker"}
-	if in.Force != nil {
-		d.Tier, d.Row = *in.Force, "force"
-		d.Reasons = []string{"forced by the coordinator: " + in.ForceWhy}
+	if in.Force == nil {
+		d, _, err := decideByTable(ctx, in, ask, gate, claude)
+		return d, err
+	}
+	d := Decision{Kind: "worker", Tier: *in.Force, Row: "force",
+		Reasons: []string{"forced by the coordinator: " + in.ForceWhy}}
+	unforced := in
+	unforced.Force, unforced.ForceWhy = nil, ""
+	t, unjudged, err := decideByTable(ctx, unforced, ask, gate, claude)
+	if err != nil {
+		d.Reasons = append(d.Reasons, "the table's pick was not judged: "+err.Error())
 		return d, nil
 	}
+	// Of t's reasons none is taken: the forced pick has its own.
+	d.Local, d.JevOff, d.Judgments, d.Errors = t.Local, t.JevOff, t.Judgments, t.Errors
+	// The pick of the table alone: t's own, or, where the coordinator's hint
+	// had a part in it, the one without the hint.
+	d.Table = t.Table
+	if d.Table == nil {
+		d.Table = &TablePick{Row: t.Row, Tier: t.Tier}
+	}
+	if unjudged != "" {
+		d.Reasons = append(d.Reasons, "the table's pick was not judged: "+unjudged)
+	}
+	return d, nil
+}
 
+// decideByTable is DecideWorker for an input with no forced tier. unjudged is
+// the fixed word for why Jev judged nothing, "" when it did.
+func decideByTable(ctx context.Context, in WorkerInput, ask Asker, gate Gater, claude limits.ClaudeState) (d Decision, unjudged string, err error) {
+	d = Decision{Kind: "worker"}
 	var j WorkerJudgments
 	switch {
 	case ask == nil:
 		j = WorkerJudgmentsWithoutJev(in)
 		d.JevOff = true
 		d.Reasons = append(d.Reasons, ReasonJevOff)
+		unjudged = ReasonJevOff
 	case gate == nil:
-		return Decision{}, errors.New("route: Jev is on but there is no privacy gate")
+		return Decision{}, "", errors.New("route: Jev is on but there is no privacy gate")
 	default:
-		res, err := gate.Gate(ctx, in.Brief)
+		judge, gate, late, cancel := judgment(ctx, gate)
+		defer cancel()
+		var why string
+		res, err := gate.Gate(judge, in.Brief)
 		switch {
 		case err != nil:
-			j.Failed = true
-			d.Reasons = append(d.Reasons, "privacy gate failed: "+err.Error())
+			j.Failed, unjudged, why = true, reasonGateFailed, reasonGateFailed
+			d.Errors = append(d.Errors, "privacy gate: "+err.Error())
 		case res.Local:
-			j.Local = true
-			d.Local = true
-			d.Reasons = append(d.Reasons, "privacy gate kept the brief local: "+res.Reason)
+			j.Local, unjudged = true, reasonKeptLocal
+			why = "privacy gate kept the brief local: " + res.Reason
 		default:
-			j, err = askWorker(ctx, ask, res.Text)
+			j, err = askWorker(judge, ask, res.Text)
 			if err != nil {
-				j = WorkerJudgments{Failed: true}
-				d.Reasons = append(d.Reasons, "Jev failed: "+err.Error())
+				j, unjudged, why = WorkerJudgments{Failed: true}, reasonJevFailed, reasonJevFailed
+				d.Errors = append(d.Errors, "Jev: "+err.Error())
 			}
+		}
+		// Past the limit any answer is dropped, even one that came back whole.
+		if late() {
+			j, unjudged, why = WorkerJudgmentsWithoutJev(in), reasonLate, reasonLate
+			d.JevOff = true
+		}
+		d.Local = j.Local
+		if why != "" {
+			d.Reasons = append(d.Reasons, why)
 		}
 	}
 
-	d.Tier, d.Row = WorkerTable(j, in)
+	var down bool
+	d.Tier, d.Row, down = tablePick(j, in, claude)
 	d.Reasons = append(d.Reasons, rowReason(d.Row, in))
-	if ask != nil && !j.Local && !j.Failed {
+	if !d.JevOff && !j.Local && !j.Failed {
 		d.Judgments = judgmentMap(j)
 	}
+	if down {
+		d.Reasons = append(d.Reasons, ReasonDownshift)
+	}
+	d.Table = withoutHint(j, d.Row, d.Tier, in, d.JevOff, claude)
+	return d, unjudged, nil
+}
+
+// tablePick is the table's tier and row for j, one step down when the Claude
+// usage asks for it; down says it was.
+func tablePick(j WorkerJudgments, in WorkerInput, claude limits.ClaudeState) (t Tier, row string, down bool) {
+	t, row = WorkerTable(j, in)
 	if claude.Known && claude.FiveHourUsed > policy.DownshiftAbove && !workerRisk(j, in) &&
-		!slices.Contains(policy.NoDownshiftRows, d.Row) {
-		if lower, ok := downshift(d.Tier); ok {
-			d.Tier = lower
-			d.Reasons = append(d.Reasons, ReasonDownshift)
+		!slices.Contains(policy.NoDownshiftRows, row) {
+		if lower, ok := downshift(t); ok {
+			return lower, row, true
 		}
 	}
-	return d, nil
+	return t, row, false
+}
+
+// withoutHint is the table's pick without the coordinator's hint, for a
+// decision the hint had a part in: a local or local-error row (kept even with
+// no hint, so that such a row with no Table is always an older Record), or,
+// with Jev off, a row or tier (after the downshift) the hint changed. nil for
+// any other. row and tier are the pick with the hint.
+func withoutHint(j WorkerJudgments, row string, tier Tier, in WorkerInput, jevOff bool, claude limits.ClaudeState) *TablePick {
+	local := row == "local" || row == "local-error"
+	if !local && (!jevOff || in.Hint == nil) {
+		return nil
+	}
+	in.Hint = nil
+	if !local {
+		j = WorkerJudgmentsWithoutJev(in)
+	}
+	t, tableRow, _ := tablePick(j, in, claude)
+	if !local && tableRow == row && t == tier {
+		return nil
+	}
+	return &TablePick{Row: tableRow, Tier: t}
+}
+
+// HintOnly says whether only the coordinator's hint can have decided d, a
+// worker decision of that size: with Jev off nothing else leaves a design
+// open. It is for a Record from before the table's pick was kept.
+func HintOnly(d Decision, size string) bool {
+	if d.Kind != "worker" || !d.JevOff {
+		return false
+	}
+	switch d.Row {
+	case "m-open":
+		return true
+	case "research":
+		// The open design's tier, or the one the downshift makes of it: the
+		// downshift keeps the row.
+		open := Tier(policy.WorkerTiers["research-open"])
+		down, _ := downshift(open)
+		return d.Tier == open || d.Tier == down
+	case "risk-big":
+		return size != "L"
+	}
+	return false
 }
 
 // WorkerTable is the worker decision table: the first row that matches wins.

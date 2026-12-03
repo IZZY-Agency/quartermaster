@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,6 +30,9 @@ func (p PR) Lines() int { return p.Additions + p.Deletions }
 type Input struct {
 	// Records are the decision log records of the window.
 	Records []route.Record
+	// Earlier are the records before the window: they only tell a copy of a
+	// worker Record in it from a new pick.
+	Earlier []route.Record
 	// Worker returns the transcript of the session a worker Record launched.
 	Worker func(r route.Record) (Transcript, bool)
 	// Session returns the transcript of a Claude session id.
@@ -68,11 +73,16 @@ type Worker struct {
 	MergedLines     int
 	Rounds          int
 	Findings        int // P1 + P2
-	// FindingsUnread: every review of this worker was an Agent-tool review
-	// (verdict "agent"), whose findings qm never reads, so Findings is
+	// FindingsUnknown: no review of this worker had its findings read (there
+	// was none, or only ones whose findings qm never reads), so Findings is
 	// unknown, not 0, and is left out of the P1+P2 medians and comparisons.
-	FindingsUnread bool
-	Flag           string
+	FindingsUnknown bool
+	Flag            string
+	// Resolved: the transcript was found. Measured: and it has usage, so a
+	// peak context. Priced: and the cost read from it is one (not all of
+	// unpriced models). Described counts the PRs gh could describe.
+	Resolved, Measured, Priced bool
+	Described                  int
 }
 
 // Coordinator is a session that spawned workers or logged records.
@@ -81,6 +91,8 @@ type Coordinator struct {
 	Cost        float64
 	Compactions int
 	PeakContext int
+	// Measured and Priced as in Worker.
+	Measured, Priced bool
 }
 
 // Row is one tier of the by-tier table.
@@ -90,6 +102,10 @@ type Row struct {
 	Cost        float64
 	MergedLines int
 	Compactions int
+	// Resolved and Priced count the workers with a transcript and with a
+	// cost; PRs and Described the pull requests found and described. With
+	// none, the figure is unknown, not 0.
+	Resolved, Priced, PRs, Described int
 }
 
 // CostPerLine is dollars per merged line, 0 when nothing merged.
@@ -106,29 +122,42 @@ type Report struct {
 	Tiers        []Row
 	Coordinators []Coordinator
 	Softened     []route.Record
+	Overrides    Overrides
 	Flags        []string
 	Total        float64
 	// Notes say what the report could not compare or resolve.
 	Notes []string
-	// UnresolvedWorkers are worker decisions with no transcript; UnresolvedPRs
+	// UnresolvedWorkers are workers with a session whose transcript is missing; UnresolvedPRs
 	// are pull requests gh could not describe; UnknownModels counts messages
 	// of a model with no price. Their cost or lines are missing from the totals.
 	UnresolvedWorkers, UnresolvedPRs, UnknownModels int
 }
 
 // reviewStats is the review rounds and P1+P2 findings of a worker decision;
-// read and unread count its reviews whose findings were and were not read.
-type reviewStats struct{ rounds, findings, read, unread int }
-
-// findingsUnread: the worker had reviews, and none of them had its findings
-// read.
-func (s reviewStats) findingsUnread() bool { return s.unread > 0 && s.read == 0 }
+// read counts its reviews whose findings were read.
+type reviewStats struct{ rounds, findings, read int }
 
 // unreadVerdicts mark a review whose findings qm never reads: "agent", a
 // review started through the Agent tool and logged by the reviewer-model hook,
 // and "session", a reviewer session started by qm spawn worker --type review.
 // Each counts as a round.
-var unreadVerdicts = map[string]bool{"agent": true, "session": true}
+var unreadVerdicts = map[string]bool{"agent": true, sessionVerdict: true}
+
+// sessionVerdict marks the review Record of a reviewer session.
+const sessionVerdict = "session"
+
+// detail is a review Record's Detail.
+type detail struct {
+	Verdict string
+	P1, P2  int
+}
+
+// reviewDetail reads r's Detail; false when it is not the review JSON.
+func reviewDetail(r route.Record) (detail, bool) {
+	var d detail
+	err := json.Unmarshal([]byte(r.Detail), &d)
+	return d, err == nil
+}
 
 // reviewerType is the worker Type of a reviewer session; such a worker is
 // not the target of the reviews on its branch.
@@ -136,14 +165,97 @@ const reviewerType = "review"
 
 type branchKey struct{ project, branch string }
 
+// A workerRoot says which worker a worker Record belongs to: index is the
+// Record that counts as the worker (the first in recs of its sessions), -1 for
+// a worker first decided before recs (in Earlier, so before --since). again
+// says that the Record restates a session already logged (a resume), whose
+// transcript is measured once already.
+type workerRoot struct {
+	index int
+	again bool
+}
+
+// workerRoots reads which worker each worker Record of recs is. qm up logs a
+// worker it restores or replaces in a fresh session as a Record that copies
+// the decision and names the session it took over from (Replaces); a resume
+// restates the profile under the same session id. Neither is a worker of its
+// own. A copy whose original is logged nowhere stands for that worker, and
+// so does the first of its copies for the next.
+//
+// The log is in file order, not time order: qm up's recovery can append a
+// worker's own Record after the copy that replaced it. So the session ids of
+// actual Records (again only for those) are kept apart from the ids named only
+// by Replaces, which tie a lineage together. An id maps to the first root it
+// was seen with, so a chain is read in one pass and a cycle cannot loop.
+func workerRoots(earlier, recs []route.Record) map[int]workerRoot {
+	logged := map[string]int{} // session id of an actual Record -> root index
+	named := map[string]int{}  // session id named only by Replaces -> root index
+	for _, r := range earlier {
+		if r.Kind != "worker" {
+			continue
+		}
+		if r.ClaudeSession != "" {
+			logged[r.ClaudeSession] = -1
+		}
+		if r.Replaces != "" {
+			named[r.Replaces] = -1
+		}
+	}
+	lookup := func(id string) (int, bool) {
+		if id == "" {
+			return 0, false
+		}
+		if j, ok := logged[id]; ok {
+			return j, true
+		}
+		j, ok := named[id]
+		return j, ok
+	}
+	roots := map[int]workerRoot{}
+	for i, r := range recs {
+		if r.Kind != "worker" {
+			continue
+		}
+		root := workerRoot{index: i}
+		if j, ok := logged[r.ClaudeSession]; ok && r.ClaudeSession != "" {
+			root = workerRoot{index: j, again: true}
+		} else if j, ok := lookup(r.ClaudeSession); ok {
+			root.index = j // a predecessor logged after its replacement
+		} else if j, ok := lookup(r.Replaces); ok {
+			root.index = j
+		}
+		if _, ok := logged[r.ClaudeSession]; r.ClaudeSession != "" && !ok {
+			logged[r.ClaudeSession] = root.index
+		}
+		if _, ok := lookup(r.Replaces); !ok && r.Replaces != "" {
+			named[r.Replaces] = root.index
+		}
+		roots[i] = root
+	}
+	return roots
+}
+
+// ownsBranch says whether worker Record i of recs can take the reviews on its
+// branch: not a resume's restatement (the branch may be another worker's by
+// then), and the worker's first Record or a later session that started
+// (qm up can log a start that never ran). started nil counts every one.
+func ownsBranch(recs []route.Record, i int, roots map[int]workerRoot, started func(route.Record) bool) bool {
+	root := roots[i]
+	if root.again {
+		return false
+	}
+	return root.index == i || started == nil || started(recs[i])
+}
+
 // assignReviews gives each review record to the latest worker record on the
 // same project and branch that is not newer than the review, so a branch
 // reused by two workers does not count one review twice. The result is keyed
-// by the worker record's index in recs.
-func assignReviews(recs []route.Record) map[int]reviewStats {
+// by the index in recs of that record's worker (its root), and leaves out a
+// worker of an earlier period.
+func assignReviews(recs []route.Record, roots map[int]workerRoot, started func(route.Record) bool) map[int]reviewStats {
 	workers := map[branchKey][]int{}
 	for i, r := range recs {
-		if r.Kind == "worker" && r.Type != reviewerType {
+		if r.Kind == "worker" && r.Type != reviewerType && ownsBranch(recs, i, roots, started) {
 			k := branchKey{r.Project, r.Branch}
 			workers[k] = append(workers[k], i)
 		}
@@ -162,19 +274,16 @@ func assignReviews(recs []route.Record) map[int]reviewStats {
 		if best < 0 {
 			continue
 		}
+		if best = roots[best].index; best < 0 {
+			continue
+		}
 		s := out[best]
 		if r.Round > s.rounds {
 			s.rounds = r.Round
 		}
-		var d struct {
-			Verdict string
-			P1, P2  int
-		}
 		// A Detail that is not the review JSON says nothing of the
 		// findings: unread, like an Agent review.
-		if err := json.Unmarshal([]byte(r.Detail), &d); err != nil || unreadVerdicts[d.Verdict] {
-			s.unread++
-		} else {
+		if d, ok := reviewDetail(r); ok && !unreadVerdicts[d.Verdict] {
 			s.findings += d.P1 + d.P2
 			s.read++
 		}
@@ -211,10 +320,67 @@ func median(byType map[string]float64, all float64, hasAll bool, ty string) (med
 	return 0, "", false
 }
 
+// addSession adds the transcript of worker Record r, one session of w, to w:
+// its cost, compactions and pull requests add up, the peak context is the
+// highest, and w is measured and priced only if every session found is. A
+// worker's first session with no transcript leaves it unresolved; a later one
+// (qm up may log a session whose launch never ran) leaves w as it was, and
+// addSession says false so that the report notes it.
+func (rep *Report) addSession(w *Worker, in Input, t Transcript, ok, first bool) bool {
+	if !ok {
+		if first {
+			rep.UnresolvedWorkers++
+			w.Resolved, w.Measured, w.Priced = false, false, false
+		}
+		return false
+	}
+	w.Cost += t.Cost
+	w.Compactions += t.Compactions
+	w.PeakContext = max(w.PeakContext, t.PeakContext)
+	w.Measured = w.Measured && !t.Unmeasured
+	w.Priced = w.Priced && priced(t)
+	rep.UnknownModels += t.UnknownModels
+	for _, u := range t.PRURLs {
+		w.PRs++
+		pr, ok := in.PR(u)
+		if !ok {
+			rep.UnresolvedPRs++
+			continue
+		}
+		w.Described++
+		w.Lines += pr.Lines()
+		w.Files += pr.Files
+		if pr.Merged {
+			w.MergedLines += pr.Lines()
+		}
+	}
+	return true
+}
+
 // Build joins the records, transcripts and pull requests into a report.
 func Build(in Input) Report {
-	reviews := assignReviews(in.Records)
-	var rep Report
+	roots := workerRoots(in.Earlier, in.Records)
+	// Each worker transcript is looked up once: it measures the worker and
+	// tells whether a later session ever started.
+	type found struct {
+		t  Transcript
+		ok bool
+	}
+	seen := map[[2]string]found{}
+	transcript := func(r route.Record) (Transcript, bool) {
+		k := [2]string{r.ClaudeSession, r.Name}
+		f, done := seen[k]
+		if !done {
+			f.t, f.ok = in.Worker(r)
+			seen[k] = f
+		}
+		return f.t, f.ok
+	}
+	started := func(r route.Record) bool { _, ok := transcript(r); return ok }
+	reviews := assignReviews(in.Records, roots, started)
+	rep := Report{Overrides: countOverrides(in.Records, roots)}
+	at := map[int]int{} // a root's index in recs -> its place in rep.Workers
+	unstarted := 0      // later sessions of workers with no transcript
 	coord := map[string]bool{}
 	var coordOrder []string
 	noted := map[string]bool{}
@@ -235,28 +401,24 @@ func Build(in Input) Report {
 		if r.Kind != "worker" || r.Decision == nil {
 			continue
 		}
-		w := Worker{Name: r.Name, Type: r.Type, Row: r.Decision.Row, Tier: r.Decision.Tier}
-		if t, ok := in.Worker(r); ok {
-			w.Cost, w.PeakContext, w.Compactions = t.Cost, t.PeakContext, t.Compactions
-			rep.UnknownModels += t.UnknownModels
-			for _, u := range t.PRURLs {
-				w.PRs++
-				pr, ok := in.PR(u)
-				if !ok {
-					rep.UnresolvedPRs++
-					continue
-				}
-				w.Lines += pr.Lines()
-				w.Files += pr.Files
-				if pr.Merged {
-					w.MergedLines += pr.Lines()
+		if root := roots[i]; root.index != i {
+			// A later session of a worker: its own transcript adds to the
+			// worker's, unless it is one measured already or the worker is
+			// of an earlier period.
+			if k, ok := at[root.index]; ok && !root.again {
+				t, ok := transcript(r)
+				if !rep.addSession(&rep.Workers[k], in, t, ok, false) {
+					unstarted++
 				}
 			}
-		} else {
-			rep.UnresolvedWorkers++
+			continue
 		}
+		w := Worker{Name: r.Name, Type: r.Type, Row: r.Decision.Row, Tier: r.Decision.Tier,
+			Resolved: true, Measured: true, Priced: true}
+		t, ok := transcript(r)
+		rep.addSession(&w, in, t, ok, true)
 		rs := reviews[i]
-		w.Rounds, w.Findings, w.FindingsUnread = rs.rounds, rs.findings, rs.findingsUnread()
+		w.Rounds, w.Findings, w.FindingsUnknown = rs.rounds, rs.findings, rs.read == 0
 		if b := in.Baseline; b != nil && belowOpusHigh(w.Tier) && w.Type != reviewerType {
 			label := w.Row
 			if label == "" {
@@ -268,7 +430,7 @@ func Build(in Input) Report {
 			} else if float64(w.Rounds) > med {
 				w.Flag = fmt.Sprintf("flag: %s (review rounds %d, baseline median %.1f, %s)", label, w.Rounds, med, scope)
 			}
-			if w.Flag == "" && !w.FindingsUnread {
+			if w.Flag == "" && !w.FindingsUnknown {
 				if med, scope, ok := median(b.Findings, b.FindingsAll, b.HasFindings, ty); !ok {
 					note(fmt.Sprintf("no baseline for type %q: P1+P2 findings are not compared (they need decision records from before --before)", ty))
 				} else if float64(w.Findings) > med {
@@ -279,8 +441,15 @@ func Build(in Input) Report {
 		if w.Flag != "" {
 			rep.Flags = append(rep.Flags, w.Flag)
 		}
-		rep.Total += w.Cost
+		at[i] = len(rep.Workers)
 		rep.Workers = append(rep.Workers, w)
+	}
+	for _, w := range rep.Workers {
+		rep.Total += w.Cost
+	}
+	if unstarted > 0 {
+		note(fmt.Sprintf("%d later session(s) qm up started for a worker have no transcript (never run, or removed): "+
+			"their cost is not in the totals", unstarted))
 	}
 	byTier := map[route.Tier]*Row{}
 	for _, w := range rep.Workers {
@@ -293,6 +462,14 @@ func Build(in Input) Report {
 		row.Cost += w.Cost
 		row.MergedLines += w.MergedLines
 		row.Compactions += w.Compactions
+		row.PRs += w.PRs
+		row.Described += w.Described
+		if w.Resolved {
+			row.Resolved++
+		}
+		if w.Priced {
+			row.Priced++
+		}
 	}
 	for _, r := range byTier {
 		rep.Tiers = append(rep.Tiers, *r)
@@ -306,12 +483,36 @@ func Build(in Input) Report {
 	})
 	for _, id := range coordOrder {
 		if t, ok := in.Session(id); ok {
-			rep.Coordinators = append(rep.Coordinators, Coordinator{id, t.Cost, t.Compactions, t.PeakContext})
+			rep.Coordinators = append(rep.Coordinators, Coordinator{Session: id, Cost: t.Cost, Compactions: t.Compactions,
+				PeakContext: t.PeakContext, Measured: !t.Unmeasured, Priced: priced(t)})
 			rep.UnknownModels += t.UnknownModels
+		}
+	}
+	if b := in.Baseline; b != nil {
+		switch {
+		case len(b.types()) == 0:
+			note("the baseline has no sessions, so nothing is compared with it")
+		case b.untypedOnly():
+			note("the baseline sessions have no task type, so the two sides cannot be compared row by row; flags use the overall medians")
 		}
 	}
 	return rep
 }
+
+// priced says whether t's cost is a figure: not the 0 of a session with no
+// usage, or whose messages are all of unpriced models.
+func priced(t Transcript) bool { return !t.Unmeasured && (t.Cost != 0 || t.UnknownModels == 0) }
+
+// types are the task types the baseline says anything about, from its
+// sessions (every one has a compaction count) or the decision log's P1+P2.
+func (b *Baseline) types() []string {
+	types := slices.Concat(slices.Collect(maps.Keys(b.Compactions)), slices.Collect(maps.Keys(b.Findings)))
+	slices.Sort(types)
+	return slices.Compact(types)
+}
+
+// untypedOnly: the baseline has figures and none is for a task type.
+func (b *Baseline) untypedOnly() bool { return slices.Equal(b.types(), []string{untyped}) }
 
 // Median is the median of vals, 0 for none.
 func Median(vals []float64) float64 {
@@ -335,6 +536,9 @@ type BaselineInput struct {
 	Before  time.Time
 	// Sessions are the worker transcripts started before Before.
 	Sessions []BaselineSession
+	// Started says whether a worker Record's session has a transcript, so a
+	// start qm up logged that never ran takes no reviews; nil counts all.
+	Started func(route.Record) bool
 }
 
 // BaselineSession is one worker transcript. Type comes from a decision record
@@ -371,14 +575,19 @@ func ComputeBaseline(in BaselineInput) *Baseline {
 		if ty == "" {
 			ty = untyped
 		}
-		cost[ty] = append(cost[ty], s.Cost)
-		ctx[ty] = append(ctx[ty], float64(s.PeakContext))
+		// A session with no figure is no sample of 0.
+		if priced(s.Transcript) {
+			cost[ty] = append(cost[ty], s.Cost)
+			b.Total += s.Cost
+		}
+		if !s.Unmeasured {
+			ctx[ty] = append(ctx[ty], float64(s.PeakContext))
+		}
 		comp[ty] = append(comp[ty], float64(s.Compactions))
 		if s.Rounds >= 0 {
 			rounds[ty] = append(rounds[ty], float64(s.Rounds))
 			allRounds = append(allRounds, float64(s.Rounds))
 		}
-		b.Total += s.Cost
 		b.Workers++
 		b.UnknownModels += s.UnknownModels
 	}
@@ -390,11 +599,11 @@ func ComputeBaseline(in BaselineInput) *Baseline {
 			before = append(before, r)
 		}
 	}
-	rv := assignReviews(before)
+	rv := assignReviews(before, workerRoots(nil, before), in.Started) // a restored worker once
 	finds := map[string][]float64{}
 	var allFinds []float64
 	for i, r := range before {
-		if r.Kind != "worker" || r.Type == reviewerType || rv[i].findingsUnread() {
+		if r.Kind != "worker" || r.Type == reviewerType || rv[i].read == 0 {
 			continue
 		}
 		ty := r.Type
@@ -409,34 +618,56 @@ func ComputeBaseline(in BaselineInput) *Baseline {
 	return b
 }
 
+// noData stands in a table for a figure with nothing behind it.
+const noData = "n/a"
+
+// figure is s, or noData when nothing is behind it.
+func figure(known bool, s string) string {
+	if !known {
+		return noData
+	}
+	return s
+}
+
+func dollars(known bool, v float64) string { return figure(known, fmt.Sprintf("$%.2f", v)) }
+
+func count(known bool, n int) string { return figure(known, strconv.Itoa(n)) }
+
 // Write prints the report as text.
 func (rep Report) Write(w io.Writer) {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "TIER\tWORKERS\tCOST\tMERGED LINES\t$/LINE\tCOMPACTIONS")
 	for _, r := range rep.Tiers {
-		_, _ = fmt.Fprintf(tw, "%s/%s\t%d\t$%.2f\t%d\t$%.3f\t%d\n", r.Tier.Model, r.Tier.Effort, r.Workers, r.Cost, r.MergedLines, r.CostPerLine(), r.Compactions)
+		lines := r.Resolved > 0 && (r.PRs == 0 || r.Described > 0)
+		_, _ = fmt.Fprintf(tw, "%s/%s\t%d\t%s\t%s\t%s\t%s\n", r.Tier.Model, r.Tier.Effort, r.Workers, dollars(r.Priced > 0, r.Cost),
+			count(lines, r.MergedLines), figure(r.Priced > 0 && r.MergedLines > 0, fmt.Sprintf("$%.3f", r.CostPerLine())), count(r.Resolved > 0, r.Compactions))
 	}
 	_ = tw.Flush()
-	_, _ = fmt.Fprintf(w, "\nworkers: %d, API-equivalent cost $%.2f\n", len(rep.Workers), rep.Total)
+	priced := slices.ContainsFunc(rep.Workers, func(x Worker) bool { return x.Priced })
+	total := "no data"
+	if priced {
+		total = dollars(true, rep.Total)
+	}
+	_, _ = fmt.Fprintf(w, "\nworkers: %d, API-equivalent cost %s\n", len(rep.Workers), total)
 	if len(rep.Workers) > 0 {
 		_, _ = fmt.Fprintln(w, "\nWORKERS")
 		tw = tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 		_, _ = fmt.Fprintln(tw, "NAME\tTYPE\tTIER\tCOST\tPEAK CONTEXT\tCOMPACTIONS\tPRS\tFILES\tLINES\tROUNDS\tP1+P2")
 		for _, x := range rep.Workers {
-			findings := strconv.Itoa(x.Findings)
-			if x.FindingsUnread {
-				findings = "-"
-			}
-			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s/%s\t$%.2f\t%d\t%d\t%d\t%d\t%d\t%d\t%s\n", plain.Line(x.Name), plain.Line(x.Type), x.Tier.Model, x.Tier.Effort, x.Cost, x.PeakContext, x.Compactions, x.PRs, x.Files, x.Lines, x.Rounds, findings)
+			lines := x.Resolved && (x.PRs == 0 || x.Described > 0)
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s/%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n", plain.Line(x.Name), plain.Line(x.Type), x.Tier.Model, x.Tier.Effort,
+				dollars(x.Priced, x.Cost), count(x.Measured, x.PeakContext), count(x.Resolved, x.Compactions), count(x.Resolved, x.PRs),
+				count(lines, x.Files), count(lines, x.Lines), x.Rounds, count(!x.FindingsUnknown, x.Findings))
 		}
 		_ = tw.Flush()
 	}
+	rep.Overrides.write(w)
 	if len(rep.Coordinators) > 0 {
 		_, _ = fmt.Fprintln(w, "\nCOORDINATOR SESSIONS")
 		tw = tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 		_, _ = fmt.Fprintln(tw, "SESSION\tCOST\tCOMPACTIONS\tPEAK CONTEXT")
 		for _, c := range rep.Coordinators {
-			_, _ = fmt.Fprintf(tw, "%s\t$%.2f\t%d\t%d\n", plain.Line(c.Session), c.Cost, c.Compactions, c.PeakContext)
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", plain.Line(c.Session), dollars(c.Priced, c.Cost), c.Compactions, count(c.Measured, c.PeakContext))
 		}
 		_ = tw.Flush()
 	}
@@ -462,19 +693,33 @@ func (rep Report) Write(w io.Writer) {
 
 // Write prints the baseline medians per Type.
 func (b *Baseline) Write(w io.Writer) {
-	_, _ = fmt.Fprintf(w, "baseline: %d worker sessions, API-equivalent cost $%.2f\n", b.Workers, b.Total)
+	types := b.types()
+	if len(types) == 0 {
+		_, _ = fmt.Fprintln(w, "baseline: no data (no worker session before the cutoff)")
+		return
+	}
+	total := "no data"
+	if len(b.Cost) > 0 {
+		total = fmt.Sprintf("$%.2f", b.Total)
+	}
+	_, _ = fmt.Fprintf(w, "baseline: %d worker sessions, API-equivalent cost %s\n", b.Workers, total)
 	if b.UnknownModels > 0 {
 		_, _ = fmt.Fprintf(w, "baseline: %d message(s) of an unknown model are not priced\n", b.UnknownModels)
 	}
-	types := make([]string, 0, len(b.Cost))
-	for ty := range b.Cost {
-		types = append(types, ty)
-	}
-	sort.Strings(types)
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "TYPE\tMEDIAN COST\tMEDIAN PEAK CONTEXT\tMEDIAN COMPACTIONS\tMEDIAN ROUNDS\tMEDIAN P1+P2")
 	for _, ty := range types {
-		_, _ = fmt.Fprintf(tw, "%s\t$%.2f\t%.0f\t%.1f\t%.1f\t%.1f\n", ty, b.Cost[ty], b.Context[ty], b.Compactions[ty], b.Rounds[ty], b.Findings[ty])
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", ty, medianCell(b.Cost, ty, "$%.2f"), medianCell(b.Context, ty, "%.0f"),
+			medianCell(b.Compactions, ty, "%.1f"), medianCell(b.Rounds, ty, "%.1f"), medianCell(b.Findings, ty, "%.1f"))
 	}
 	_ = tw.Flush()
+}
+
+// medianCell is a Type's median as format writes it, or "no data".
+func medianCell(byType map[string]float64, ty, format string) string {
+	v, ok := byType[ty]
+	if !ok {
+		return "no data"
+	}
+	return fmt.Sprintf(format, v)
 }

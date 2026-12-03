@@ -49,14 +49,24 @@ clients and suppliers in `privacy.clients`.
   of mode 0600 in a folder of mode 0700.
 - Everything qm records is kept in plain text under
   `~/.local/state/quartermaster/`, owner-only, and stays on your machine:
-  - the decision log. It records the time, project, branch, folder, task type
-    and size, model and effort, reasons and Jev's answers of each decision, and
-    also worker names, session ids, the text you give `--why`, the launch
-    profile (plugins, MCP config path, environment, permission flag) and the
-    details of errors, which for a failed Claude review include its reply. It
-    never records the text of a brief or a review prompt;
+  - the decision log. It never holds the text of a brief or a review prompt.
+    It records the time, project, branch, folder, task type and size, model
+    and effort, reasons and Jev's answers of each decision, the table's own
+    pick when `--force` or the hint replaced it, worker names, session ids, the
+    text you give `--why`, the launch profile (plugins, MCP config path,
+    environment, permission flag), and the hooks' and checks' records. A
+    decision's reasons are fixed phrases: when the privacy helper, gitleaks or
+    Jev fails, the reason says which one, and the error's own text, which can
+    quote the brief, goes only to the terminal of the command that made the
+    decision. Records an earlier qm wrote may still quote such an error;
+    the copies `qm up` makes of them put it in the fixed words. A failed
+    review's record says where its log is. The error
+    records of the `ask-gate` hook and of the feedback check keep their
+    error's text, which can quote the question, the conversation the hook
+    read or your message;
   - review job folders (`reviews/<id>/`): the full review prompt
-    (`prompt.md`), Claude's raw reply (`reply.txt`), the findings
+    (`prompt.md`), the job's log (`log`, which holds the full text of an error
+    and of a failed review's reply), Claude's raw reply (`reply.txt`), the findings
     (`findings.json`), the change under review as qm read it from git and
     `gh` (`change.diff`, the raw patch; `commits.txt`, the commit messages;
     `files.txt`, the changed paths; `pr.md`, the open pull request's title

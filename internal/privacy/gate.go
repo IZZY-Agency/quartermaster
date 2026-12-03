@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 	"unicode"
 
 	"github.com/IZZY-Agency/quartermaster/internal/config"
@@ -282,6 +284,34 @@ func firstWord(answer string) string {
 	return strings.ToLower(words[0])
 }
 
+// waitDelay is how long a command ended by its context may keep its output
+// open (a child of it may hold it) before Run returns anyway.
+const waitDelay = time.Second
+
+// command is exec.CommandContext in a process group of its own: the end of ctx
+// kills the whole group, so no child of the helper or of gitleaks outlives the
+// judgment, and Run returns within waitDelay of it.
+//
+// The group is signalled only while the leader has not been waited for: once
+// Wait has reaped it, os.Process.Signal says ErrProcessDone and the group is
+// left alone (Go then has nothing left to end). A narrow window remains
+// between that check and the kill, in which Wait may reap the leader. It is
+// harmless: a process group id is not reused while the group has a member,
+// and a group whose leader has just been reaped with no member left would need
+// its id handed out again within that window to be another's.
+func command(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if err := cmd.Process.Signal(syscall.Signal(0)); errors.Is(err, os.ErrProcessDone) {
+			return err
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = waitDelay
+	return cmd
+}
+
 // helper runs one helper subcommand with in as JSON on stdin and decodes its
 // stdout into out. Exit 3 means the Foundation Model is unavailable.
 func (c *Checker) helper(ctx context.Context, sub string, in, out any) error {
@@ -297,7 +327,7 @@ func (c *Checker) helper(ctx context.Context, sub string, in, out any) error {
 	if err != nil {
 		return fmt.Errorf("privacy helper %s: %w", sub, err)
 	}
-	cmd := exec.CommandContext(ctx, c.o.Helper, sub)
+	cmd := command(ctx, c.o.Helper, sub)
 	cmd.Stdin = bytes.NewReader(body)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -317,7 +347,7 @@ func (c *Checker) helper(ctx context.Context, sub string, in, out any) error {
 // gitleaks returns the secrets gitleaks finds in text. It runs in a temp
 // folder so the current repository's .gitleaks.toml cannot change its rules.
 func (c *Checker) gitleaks(ctx context.Context, text string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, c.o.Gitleaks, "stdin",
+	cmd := command(ctx, c.o.Gitleaks, "stdin",
 		"--report-format", "json", "--report-path", "-", "--no-banner", "--log-level", "error", "--redact=0")
 	cmd.Dir = os.TempDir()
 	cmd.Stdin = strings.NewReader(text)

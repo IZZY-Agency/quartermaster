@@ -17,6 +17,7 @@ and release scripts are ported from sitboard's and adapted.
 | `release.sh` | Builds, verifies and publishes the GitHub release from the public repository at the tag. A dry run unless given `--go`. |
 | `tap.sh` | Writes the formula into the tap checkout from the published release, and commits. |
 | `notices.sh` | Writes or checks `THIRD_PARTY_NOTICES.md` with `internal/tools/notices` (`make notices`, `make notices-check`). |
+| `check-conflicts.sh` | Fails when a tracked text file holds a merge conflict marker (`make conflicts-check`, part of `make check`). A test fixture that needs one is listed in `conflict-markers.allow`. |
 | `*_test.sh` | The tests of these scripts; `make check` runs them. |
 
 `internal/tools/sweep` (`make sweep`) is the optional semantic sweep before a publication; see [Semantic sweep](#semantic-sweep).

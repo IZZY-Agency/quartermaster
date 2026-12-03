@@ -1,0 +1,2 @@
+{"time":"2026-11-20T10:00:00Z","kind":"worker","name":"w","claude_session":"a","decision":{"kind":"worker","tier":{"model":"opus","effort":"high"},"row":"force","table":{"row":"m","tier":{"model":"sonnet","effort":"high"}}}}
+{"time":"2026-11-22T10:00:00Z","kind":"worker","name":"w","claude_session":"a","decision":{"kind":"worker","tier":{"model":"opus","effort":"high"},"row":"force","table":{"row":"m","tier":{"model":"sonnet","effort":"high"}}}}

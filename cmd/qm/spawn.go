@@ -182,6 +182,7 @@ func spawnWorker(args []string, stdout, stderr io.Writer) error {
 		},
 	}
 	res, err := spawn.Worker(context.Background(), req, deps)
+	printErrors(stderr, "qm spawn", res.Decision)
 	if err != nil {
 		if res.Ref.ID != "" {
 			printLine(stdout, "started %s %s (%s)", res.Ref.Launcher, res.Ref.ID, res.Ref.Name)

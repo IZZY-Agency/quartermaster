@@ -308,7 +308,11 @@ func (r ReviewRunner) Run(ctx context.Context, dir string) error {
 		}
 		_, _ = fmt.Fprintf(log, "qm: Codex review failed: %v\n", err)
 		d.Codex = nil
-		d.Reasons = append(d.Reasons, "Codex failed ("+err.Error()+"): the review went to Claude")
+		why := "Codex failed"
+		if errors.Is(err, errCodexLimited) {
+			why = errCodexLimited.Error()
+		}
+		d.Reasons = append(d.Reasons, why+" (see "+jobLog(dir)+"): the review went to Claude")
 		f, err = r.runClaude(ctx, dir, job.Repo, d.Tier, string(prompt), log)
 	case d.Codex != nil:
 		d.Codex = nil
@@ -321,7 +325,6 @@ func (r ReviewRunner) Run(ctx context.Context, dir string) error {
 		err = fmt.Errorf("%w: %v", ctx.Err(), err)
 	}
 	if err != nil {
-		_, _ = fmt.Fprintf(log, "qm: review failed: %v\n", err)
 		return r.fail(dir, job, err)
 	}
 
@@ -340,11 +343,30 @@ func (r ReviewRunner) Run(ctx context.Context, dir string) error {
 	return writeStatus(dir, StatusDone)
 }
 
-// fail marks the job failed, logs an error record and returns err.
+// jobLog names the log of the job in dir, under qm's state folder, for a
+// record: a reviewer's error can quote its reply, and so the prompt, which the
+// decision log never holds.
+func jobLog(dir string) string {
+	return "reviews/" + filepath.Base(dir) + "/" + logFile
+}
+
+// fail marks the job failed, writes err to the job's log, logs an error record
+// that points there and returns err.
 func (r ReviewRunner) fail(dir string, job ReviewJob, err error) error {
+	if log, lerr := os.OpenFile(filepath.Join(dir, logFile), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600); lerr == nil {
+		_, _ = fmt.Fprintf(log, "qm: review failed: %v\n", err)
+		_ = log.Close()
+	}
+	what := "review failed"
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		what = "review ran out of time"
+	case errors.Is(err, context.Canceled):
+		what = "review was stopped"
+	}
 	rec := job.Record
 	rec.Time, rec.Kind, rec.Name = time.Now().UTC(), "error", job.ID
-	rec.Round, rec.Detail = 0, "review failed: "+err.Error()
+	rec.Round, rec.Detail = 0, what+": see "+jobLog(dir)
 	err = fmt.Errorf("review %s: %w", job.ID, err)
 	if lerr := declog.Append(rec); lerr != nil {
 		err = errors.Join(err, lerr)
@@ -365,10 +387,14 @@ var errCodexLimited = errors.New("codex usage limit reached")
 // again. notes says what was done, for the decision's reasons, and names no
 // account.
 func (r ReviewRunner) codexReview(ctx context.Context, dir, repo string, c route.CodexTier, prompt string, log io.Writer) (f Findings, notes []string, err error) {
-	note := func(format string, args ...any) {
-		n := fmt.Sprintf(format, args...)
-		_, _ = fmt.Fprintln(log, "qm: "+n)
-		notes = append(notes, n)
+	// note says said in the log, with the errors, and in notes without them: an
+	// error can quote the prompt.
+	note := func(said string, errs ...error) {
+		notes = append(notes, said)
+		for _, e := range errs {
+			said += "; " + e.Error()
+		}
+		_, _ = fmt.Fprintln(log, "qm: "+said)
 	}
 	login := limits.CodexLogin(r.Codex, r.CodexRead)
 	f, err = r.runCodex(ctx, login, filepath.Join(dir, codexLast), repo, c, prompt, log)
@@ -379,16 +405,16 @@ func (r ReviewRunner) codexReview(ctx context.Context, dir, repo string, c route
 	if !now.Differs(login) {
 		return f, nil, err
 	}
-	const switched = "Codex failed (%v) and its login was switched while it ran: "
+	const switched = "Codex failed and its login was switched while it ran: "
 	st, serr := limits.CodexFor(now, r.Codex, r.CodexRead)
 	switch {
 	case ctx.Err() != nil:
 		return f, nil, err
 	case serr != nil:
-		note(switched+"no second try, as the usage of the new login cannot be read (%v)", err, serr)
+		note(switched+"no second try, as the usage of the new login cannot be read", err, serr)
 		return f, notes, err
 	case !st.Available:
-		note(switched+"no second try, as the new login is not available (%s)", err, st.Reason)
+		note(switched+"no second try, as the new login is not available ("+st.Reason+")", err)
 		return f, notes, err
 	case !now.Current():
 		note(switched+"no second try, as it was changed again since", err)

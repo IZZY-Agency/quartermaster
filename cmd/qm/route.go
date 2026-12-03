@@ -149,12 +149,13 @@ func routeWorker(args []string, stdout, stderr io.Writer) error {
 	}
 	if *typ == "review" {
 		// A review session is routed as qm spawn worker routes it.
-		return routeReviewSession(*briefFile, in, deps, deps.attended(attended), claudeState(stderr), stdout, *asJSON, mcp.Note())
+		return routeReviewSession(*briefFile, in, deps, deps.attended(attended), claudeState(stderr), stdout, stderr, *asJSON, mcp.Note())
 	}
 	d, err := route.DecideWorker(context.Background(), in, deps.ask, deps.gate, claudeState(stderr))
 	if err != nil {
 		return routeError(err)
 	}
+	printErrors(stderr, "qm route", d)
 	d = deps.mark(d)
 	d.Attended = deps.attended(attended)
 	d.Reasons = append(d.Reasons, mcp.Note())
@@ -164,7 +165,7 @@ func routeWorker(args []string, stdout, stderr io.Writer) error {
 // routeReviewSession previews qm spawn worker --type review: the same
 // spawn.Route call, so the review table is used and the Codex tier dropped;
 // mcpNote names its MCP servers.
-func routeReviewSession(briefFile string, in route.WorkerInput, deps routingDeps, attended *bool, claude limits.ClaudeState, stdout io.Writer, asJSON bool, mcpNote string) error {
+func routeReviewSession(briefFile string, in route.WorkerInput, deps routingDeps, attended *bool, claude limits.ClaudeState, stdout, stderr io.Writer, asJSON bool, mcpNote string) error {
 	sd := spawn.Deps{
 		Ask: deps.ask, Gate: deps.gate, Claude: claude, Mark: deps.mark,
 		Codex: deps.cachedCodex,
@@ -174,6 +175,7 @@ func routeReviewSession(briefFile string, in route.WorkerInput, deps routingDeps
 	if err != nil {
 		return routeError(err)
 	}
+	printErrors(stderr, "qm route", d)
 	d.Attended = attended
 	d.Reasons = append(d.Reasons, mcpNote)
 	return printDecision(stdout, d, asJSON)
@@ -215,7 +217,16 @@ func routeReview(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return routeError(err)
 	}
+	printErrors(stderr, "qm route", d)
 	return printDecision(stdout, deps.mark(d), *asJSON)
+}
+
+// printErrors prints, for the person who ran the command, the full text of the
+// failures d gives in fixed words.
+func printErrors(stderr io.Writer, prefix string, d route.Decision) {
+	for _, e := range d.Errors {
+		printLine(stderr, "%s: %s", prefix, e)
+	}
 }
 
 // parseFlags parses args and rejects positional arguments.
@@ -310,7 +321,7 @@ func attendedFlags(fs *flag.FlagSet) func() (*bool, error) {
 func (r routingDeps) codex(read limits.CodexRead) limits.CodexState {
 	st, err := limits.Codex(codexLook, read.If(r.codexUsageRead))
 	if err != nil {
-		return limits.CodexState{Reason: "Codex usage unreadable: " + err.Error()}
+		return limits.CodexState{Reason: "Codex usage unreadable", Err: err}
 	}
 	return st
 }

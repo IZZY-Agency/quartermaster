@@ -146,6 +146,7 @@ func newReview(r reviewRequest, stdout, stderr io.Writer) error {
 	if err != nil {
 		return routeError(err)
 	}
+	printErrors(stderr, "qm spawn review", d)
 	d = deps.mark(d)
 
 	rec := route.Record{Project: in.Repo, Branch: branch, Round: in.Round, Override: strings.TrimSpace(r.why)}

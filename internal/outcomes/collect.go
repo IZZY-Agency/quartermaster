@@ -75,6 +75,9 @@ type Transcript struct {
 	// UnknownModels counts messages whose model has no price; their cost is
 	// not in Cost.
 	UnknownModels int
+	// Unmeasured: no reply carried a usage block, so Cost and PeakContext
+	// are no figure, not 0.
+	Unmeasured bool
 }
 
 type content struct {
@@ -186,6 +189,7 @@ func ParseTranscript(r io.Reader) (Transcript, error) {
 	if err := sc.Err(); err != nil {
 		return t, fmt.Errorf("read transcript: %w", err)
 	}
+	t.Unmeasured = len(order) == 0
 	for _, id := range order {
 		m := msgs[id]
 		if _, ok := rates[family(m.model)]; !ok && m.model != "<synthetic>" {

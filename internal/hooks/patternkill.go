@@ -39,8 +39,30 @@ var pidFinders = map[string]bool{"pgrep": true, "ps": true, "pidof": true}
 // what either reading of it finds counts. readParens is none of them: an
 // apostrophe in a commit message would end the substitution.
 func patternKill(cmd string) bool {
+	return anyProcess.killedBy(cmd)
+}
+
+// aim is which processes a rule keeps from being ended by a pattern.
+type aim struct {
+	// finds tells whether a simple command's output holds pids the rule minds.
+	finds func(w []string) bool
+	// ends tells whether a pkill or killall command is one the rule refuses.
+	ends func(w []string) bool
+	// probes lets a kill with signal 0, which ends nothing, through.
+	probes bool
+}
+
+// anyProcess is the worker's aim: whatever a pattern finds.
+var anyProcess = aim{
+	finds: func(w []string) bool { return pidFinders[commandName(w[0])] },
+	ends:  func([]string) bool { return true },
+}
+
+// killedBy tells whether cmd ends processes a minds, in either reading of its
+// here-documents.
+func (a aim) killedBy(cmd string) bool {
 	return slices.ContainsFunc([]reading{readDocs, readDocsInParens}, func(r reading) bool {
-		return pids{reading: r, found: map[string]bool{}}.killedBy(cmd)
+		return pids{reading: r, aim: a, found: map[string]bool{}}.killedBy(cmd)
 	})
 }
 
@@ -48,6 +70,7 @@ func patternKill(cmd string) bool {
 // reads it. found are the variables that hold some.
 type pids struct {
 	reading
+	aim   aim
 	found map[string]bool
 }
 
@@ -90,8 +113,11 @@ func (p pids) killSegment(seg []string, fed bool) bool {
 	fed = fed && viaXargs(seg)
 	switch commandName(w[0]) {
 	case "pkill", "killall":
-		return true
+		return p.aim.ends(w) || fed || slices.ContainsFunc(args, holds)
 	case "kill":
+		if p.aim.probes && signalZero(args) {
+			return false
+		}
 		return fed || slices.ContainsFunc(args, holds)
 	}
 	// A command string is judged by itself; what it is given besides are the
@@ -106,12 +132,12 @@ func (p pids) killSegment(seg []string, fed bool) bool {
 	return slices.ContainsFunc(actions, func(a []string) bool { return p.killSegment(a, false) })
 }
 
-// runsKill tells whether a command string runs kill at all.
-func (r reading) runsKill(cmd string) bool {
-	segs, _ := r.parse(cmd)
+// runsKill tells whether a command string runs a kill the rule minds at all.
+func (p pids) runsKill(cmd string) bool {
+	segs, _ := p.parse(cmd)
 	return slices.ContainsFunc(segs, func(seg []string) bool {
 		w := launchWords(seg)
-		return len(w) > 0 && commandName(w[0]) == "kill"
+		return len(w) > 0 && commandName(w[0]) == "kill" && (!p.aim.probes || !signalZero(w[1:]))
 	})
 }
 
@@ -123,7 +149,7 @@ func (p pids) findsPids(seg []string) bool {
 	if len(w) == 0 {
 		return false
 	}
-	if pidFinders[commandName(w[0])] || slices.ContainsFunc(w[1:], p.holdsFound) {
+	if p.aim.finds(w) || slices.ContainsFunc(w[1:], p.holdsFound) {
 		return true
 	}
 	cmds, _, _ := nested(w)

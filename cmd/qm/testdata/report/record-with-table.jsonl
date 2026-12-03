@@ -1,0 +1,1 @@
+{"time":"2026-11-21T10:00:00Z","kind":"worker","name":"new","decision":{"kind":"worker","tier":{"model":"opus","effort":"high"},"row":"force","table":{"row":"m","tier":{"model":"sonnet","effort":"high"}}}}

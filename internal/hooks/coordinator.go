@@ -75,13 +75,16 @@ func reviewerModel(c *call) (result, error) {
 	if err != nil {
 		return result{}, err
 	}
-	claude, err := limits.Claude()
+	claude, err := claudeLimits()
 	if err != nil {
 		// No limit state: no downshift, as without the status-line wrapper.
 		logRecord(c.in, "error", "reviewer-model", "", "Claude limits unknown: "+err.Error())
 		claude = limits.ClaudeState{}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), hookTimeout)
+	// The hook ends at c.end: the judgment gets what is left of it but a
+	// reserve, so a gate or Jev that hangs still leaves time to route on the
+	// code signal. Its reason then says the gate or Jev failed.
+	ctx, cancel := context.WithDeadline(context.Background(), c.end.Add(-hookReserve()))
 	defer cancel()
 	d, err := route.DecideReview(ctx, in, c.ask, c.gate, agentCodex, claude)
 	if err != nil {
@@ -96,8 +99,19 @@ func reviewerModel(c *call) (result, error) {
 		Round:   in.Round,
 		Detail:  agentReviewDetail,
 	}
-	if err := keepPendingReview(c.in.ToolUseID, d, rec); err != nil {
-		logRecord(c.in, "error", "reviewer-model", "", err.Error())
+	// The decision goes out even when the write is slow: past half the
+	// reserve before c.end the write is left to finish or not (the process
+	// may end first, and this review's round is then not counted).
+	kept, keep, hook, wait := make(chan struct{}), keepPending, c.in, time.Until(c.end.Add(-hookReserve()/2))
+	go func() {
+		defer close(kept)
+		if err := keep(hook.ToolUseID, d, rec); err != nil {
+			logRecord(hook, "error", "reviewer-model", "", err.Error())
+		}
+	}()
+	select {
+	case <-kept:
+	case <-time.After(wait):
 	}
 	updated := make(map[string]any, len(c.in.ToolInput)+2)
 	for k, v := range c.in.ToolInput {
@@ -127,6 +141,17 @@ type pendingReview struct {
 	Decision route.Decision `json:"decision"`
 	Record   route.Record   `json:"record"`
 }
+
+// keepPending and claudeLimits are keepPendingReview and limits.Claude; tests
+// slow them down.
+var (
+	keepPending  = keepPendingReview
+	claudeLimits = limits.Claude
+)
+
+// hookReserve is the part of the hook's time the reviewer-model rule keeps
+// after the judgment, to deliver the decision.
+func hookReserve() time.Duration { return hookTimeout / 5 }
 
 // keepPendingReview stores the review Record of an Agent call until it has
 // run, under its tool_use_id. Without an id the Record is logged at once.

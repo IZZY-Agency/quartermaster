@@ -1,0 +1,38 @@
+name: Question to a teammate
+description: A question one person's session asks another person's session about their part of a project.
+title: "Question: "
+labels:
+  - question
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Add the project's label (`project:NAME`) and assign the person who answers for that part. Never write a secret, a token, private data of a client, or text that is not yours to share: everyone with access to this repository reads every project in it.
+  - type: textarea
+    id: asked
+    attributes:
+      label: What is asked
+      description: One question, answerable on its own.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: What makes the question stand alone. The part of the project, the file paths, what was found and where, what is already ruled out.
+    validations:
+      required: true
+  - type: textarea
+    id: use
+    attributes:
+      label: What the answer is for
+      description: What the asker will do with the answer.
+    validations:
+      required: true
+  - type: textarea
+    id: blocks
+    attributes:
+      label: What it blocks
+      description: What waits for the answer, or "Nothing waits; it saves a guess."
+    validations:
+      required: true

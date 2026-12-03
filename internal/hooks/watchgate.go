@@ -32,18 +32,9 @@ func watchGate(c *call) (result, error) {
 	if c.in.HookEventName != "Stop" || c.in.StopHookActive || c.in.AgentID != "" || ProjectWorkers == nil {
 		return result{}, nil
 	}
-	// QM_PROJECT_ID when set, else the project of the session's folder, as
-	// merge-note and qm finish find it: a coordinator qm adopted has no qm
-	// environment. Either way only the session qm recorded as the project's
-	// coordinator is gated, never the folder's other sessions.
-	fromEnv := os.Getenv("QM_PROJECT_ID") != ""
-	id, err := projectIDFor(c.in.CWD)
-	if id == "" {
+	p, ok, err := coordinatedProject(c.in)
+	if !ok {
 		return result{}, err // an error is logged and lets the stop through
-	}
-	p, ok, err := up.LoadID(id)
-	if err != nil || !ok || !isProjectCoordinator(p, c.in.SessionID, fromEnv) {
-		return result{}, err
 	}
 	state, err := paths.StateDir()
 	if err != nil {
@@ -184,6 +175,24 @@ func readProjectWorkers(ctx context.Context, id string, silent time.Duration) (w
 	case <-ctx.Done():
 		return watch.Snapshot{}, ctx.Err()
 	}
+}
+
+// coordinatedProject is the project the session is the coordinator of:
+// QM_PROJECT_ID when set, else the project of the session's folder, as
+// merge-note and qm finish find it, since a coordinator qm adopted has no qm
+// environment. Either way only the session qm recorded as the project's
+// coordinator counts, never the folder's other sessions.
+func coordinatedProject(in Input) (up.Project, bool, error) {
+	fromEnv := os.Getenv("QM_PROJECT_ID") != ""
+	id, err := projectIDFor(in.CWD)
+	if id == "" {
+		return up.Project{}, false, err
+	}
+	p, ok, err := up.LoadID(id)
+	if err != nil || !ok || !isProjectCoordinator(p, in.SessionID, fromEnv) {
+		return up.Project{}, false, err
+	}
+	return p, true, nil
 }
 
 // isProjectCoordinator says whether the session is p's coordinator: the session

@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.6.2
+
+- **Questions between teammates, a trial.** A new plugin, `qm-teammate`, is
+  for a teammate who does not run qm: it needs only `gh`, no qm and no
+  hooks. Its skill `questions` asks another person's Claude Code session
+  through an issue in a private questions repository, finds the questions
+  addressed to you, answers them and closes them. `/qm-teammate:setup` sets
+  a project up: for the first person it walks through the questions
+  repository, its files and labels and the teammates, and writes the
+  `## Teammate questions` section of the project's `CLAUDE.md`, each change
+  after your go; for everyone else it checks their side and changes nothing.
+  The plugin carries the files for the questions repository.
+- **`qm watch` says why it ended.** A watch that ends writes one line on
+  stderr with the reason, and it ends, named, on SIGHUP, SIGUSR1 and SIGUSR2
+  too. A watch that ended with exit code 144 and no output had been ended by
+  a SIGTERM: 144 is Claude Code's code for a background shell killed that
+  way.
+- **A coordinator does not end qm or Claude sessions by a pattern.** The new
+  coordinator rule `qm-kill` denies a project's coordinator a kill by pattern
+  or by name of qm's processes or of Claude sessions (`pkill -f "qm watch"`,
+  `killall claude`): such a kill ended the watches of other projects. Other
+  pattern kills, and sessions that are not a coordinator, are untouched. The
+  rule has an off switch in the config, like the others.
+- **Overrides are counted.** The decision record keeps the table's own pick
+  when `--force` or the coordinator's hint replaced it, and `qm report` has
+  an OVERRIDES section: for each row, how many picks were overridden, to a
+  stronger or a weaker tier, and the most frequent target. A forced pick is
+  still judged for the record, through the same privacy gate, and never
+  changes or fails the spawn. The report prints "no data" where a side has
+  none, not 0.
+- **No error text in a decision record.** A decision's reasons are fixed
+  phrases: when the privacy helper, gitleaks or Jev fails, the reason says
+  which one, and the error's own text, which can quote the brief, goes only
+  to the terminal of the command. `qm up` rewrites the reasons of an earlier
+  version the same way when it copies a record. `SECURITY.md` lists what the
+  decision log holds.
+- **A time limit on every judgment.** A worker's or a review's judgment ends
+  after one minute, forced or not; the pick is then the one qm makes with
+  Jev off, and its reason says so. The privacy helper and gitleaks are ended
+  with their children.
+- **A restored worker counts once in `qm report`.** A worker that `qm up`
+  restored, replaced or resumed is one worker in every table: its cost,
+  compactions and pull requests are added up across its sessions, and its
+  reviews stay with it.
+
 ## 0.6.1
 
 - **MCP servers chosen per worker.** A worker started without any MCP

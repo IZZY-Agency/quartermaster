@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -476,4 +479,77 @@ func TestGateBadClientsStayLocal(t *testing.T) {
 			t.Errorf("clients %+v: result = %+v, want local", clients, res)
 		}
 	}
+}
+
+// A gate past its context leaves nothing running: a helper's child that keeps
+// the helper's output open is ended with it, and the gate returns.
+func TestGateEndsTheHelpersChildren(t *testing.T) {
+	fakes(t, true, true, nil)
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	t.Setenv("QM_TEST_PIDFILE", pidFile)
+	stuck := filepath.Join(dir, "stuck")
+	// The pid file is written whole (renamed into place) once the child runs.
+	script := "#!/bin/sh\nsleep 30 &\necho $! > \"$QM_TEST_PIDFILE.tmp\"\nmv \"$QM_TEST_PIDFILE.tmp\" \"$QM_TEST_PIDFILE\"\nsleep 30\n"
+	if err := os.WriteFile(stuck, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, o := range map[string]Options{
+		"helper":   {Helper: stuck, LocalModel: "auto"},
+		"gitleaks": {Gitleaks: stuck, LocalModel: "off"},
+	} {
+		_ = os.Remove(pidFile)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			_, err := New(o).Gate(ctx, "text")
+			done <- err
+		}()
+		pid := waitForPid(t, pidFile)
+		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+		start := time.Now()
+		cancel()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("%s: a stuck run returned no error", name)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: the gate did not return %v after its context ended", name, time.Since(start))
+		}
+		if !exits(pid, 5*time.Second) {
+			t.Errorf("%s: the child %d still runs", name, pid)
+		}
+	}
+}
+
+// waitForPid reads the pid the stuck helper writes once its child runs.
+func waitForPid(t *testing.T, file string) int {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pid
+	}
+	t.Fatal("the helper never started its child")
+	return 0
+}
+
+// exits says whether process pid has ended within d: gone, or a zombie its
+// new parent has not reaped yet.
+func exits(pid int, d time.Duration) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+		state := strings.TrimSpace(string(out))
+		if err != nil || state == "" || strings.HasPrefix(state, "Z") {
+			return true
+		}
+	}
+	return false
 }

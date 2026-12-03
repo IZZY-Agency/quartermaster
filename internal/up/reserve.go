@@ -107,7 +107,7 @@ func RecoverStarts(p *Project, recs []route.Record, d Deps) (_ []route.Record, n
 	for _, sid := range slices.Sorted(maps.Keys(p.Starting)) {
 		r := p.Starting[sid]
 		if !loggedWorker(recs, sid) && d.Log != nil {
-			if err := d.Log(r); err != nil {
+			if err := d.log(r); err != nil {
 				errs = append(errs, fmt.Errorf("worker %s: its Record (session %s) was not logged: %w", r.Name, prefix(sid), err))
 				continue
 			}

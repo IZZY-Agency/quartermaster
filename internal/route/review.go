@@ -30,7 +30,8 @@ type ReviewInput struct {
 // the Claude fallback; Decision.Codex is set only while Codex is available.
 // ask nil means Jev is off: risk is the code signal only and the gate is not
 // called. Force skips the Claude downshift. A failing gate or Jev, or a prompt the gate keeps local, also
-// leaves the code signal only (preflight F10). Only bad input is an error.
+// leaves the code signal only (preflight F10), and so does a judgment past
+// judgeLimit, which counts as Jev off. Only bad input is an error.
 func DecideReview(ctx context.Context, in ReviewInput, ask Asker, gate Gater, codex limits.CodexState, claude limits.ClaudeState) (Decision, error) {
 	if err := checkReviewInput(in); err != nil {
 		return Decision{}, err
@@ -46,21 +47,33 @@ func DecideReview(ctx context.Context, in ReviewInput, ask Asker, gate Gater, co
 		case gate == nil:
 			return Decision{}, errors.New("route: Jev is on but there is no privacy gate")
 		default:
-			res, err := gate.Gate(ctx, in.Prompt)
+			judge, gate, late, cancel := judgment(ctx, gate)
+			defer cancel()
+			var why string // why Jev judged nothing, "" when it did
+			res, err := gate.Gate(judge, in.Prompt)
 			switch {
 			case err != nil:
-				d.Reasons = append(d.Reasons, "privacy gate failed: "+err.Error())
+				why = reasonGateFailed
+				d.Errors = append(d.Errors, "privacy gate: "+err.Error())
 			case res.Local:
 				d.Local = true
-				d.Reasons = append(d.Reasons, "privacy gate kept the prompt local: "+res.Reason)
+				why = "privacy gate kept the prompt local: " + res.Reason
 			default:
-				security, dataRisk, err := askReview(ctx, ask, res.Text)
+				security, dataRisk, err := askReview(judge, ask, res.Text)
 				if err != nil {
-					d.Reasons = append(d.Reasons, "Jev failed: "+err.Error())
+					why = reasonJevFailed
+					d.Errors = append(d.Errors, "Jev: "+err.Error())
 					break
 				}
 				d.Judgments = map[string]any{"security": security, "data_risk": dataRisk}
 				risk = risk || security > policy.NoAt || dataRisk > policy.NoAt
+			}
+			// Past the limit any answer is dropped, even one that came back whole.
+			if late() {
+				d.Local, d.JevOff, d.Judgments, risk, why = false, true, nil, codeRisk, reasonLate
+			}
+			if why != "" {
+				d.Reasons = append(d.Reasons, why)
 			}
 		}
 	}
@@ -69,10 +82,15 @@ func DecideReview(ctx context.Context, in ReviewInput, ask Asker, gate Gater, co
 	row := policy.ReviewRows[d.Row]
 	d.Tier = Tier(row.Claude)
 	d.Reasons = append(d.Reasons, reviewRowReason(d.Row, in, codeRisk))
-	if in.Force == nil && claude.Known && claude.FiveHourUsed > policy.DownshiftAbove && !slices.Contains(policy.ReviewRiskRows, d.Row) {
+	// tableTier is the Claude tier without a forced one.
+	tableTier := d.Tier
+	if claude.Known && claude.FiveHourUsed > policy.DownshiftAbove && !slices.Contains(policy.ReviewRiskRows, d.Row) {
 		if lower, ok := downshift(d.Tier); ok {
-			d.Tier = lower
-			d.Reasons = append(d.Reasons, ReasonDownshift)
+			tableTier = lower
+			if in.Force == nil {
+				d.Tier = lower
+				d.Reasons = append(d.Reasons, ReasonDownshift)
+			}
 		}
 	}
 	if codex.Available {
@@ -83,9 +101,13 @@ func DecideReview(ctx context.Context, in ReviewInput, ask Asker, gate Gater, co
 			why = "unavailable"
 		}
 		d.Reasons = append(d.Reasons, "Codex off ("+why+"): the review goes to Claude")
+		if codex.Err != nil {
+			d.Errors = append(d.Errors, "Codex usage: "+codex.Err.Error())
+		}
 	}
 
 	if in.Force != nil || in.ForceCodex != nil {
+		d.Table = &TablePick{Row: d.Row, Tier: tableTier, Codex: d.Codex}
 		d.Row = "force"
 		if in.Force != nil {
 			d.Tier = *in.Force
