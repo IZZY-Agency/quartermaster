@@ -66,6 +66,10 @@ func upNote(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	ls, err := settledNote()
+	// agterm does not restore page rows: once the sessions have settled (or
+	// the wait gave up) and the note is sent, the question rows are made
+	// again.
+	defer refreshAllRows(stderr)
 	if err != nil {
 		printErr(stderr, "qm up note", err)
 		return nil

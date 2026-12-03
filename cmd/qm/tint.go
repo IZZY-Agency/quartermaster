@@ -190,7 +190,7 @@ func watchTints(id string, tints config.Tints, start time.Time) func(context.Con
 		switch r.State {
 		case watch.Stopped:
 			want = launch.AttentionTint(tints.Stopped)
-		case watch.Silent:
+		case watch.Silent, watch.LongWait:
 			want = launch.AttentionTint(tints.Silent)
 		case watch.Gone:
 			want = launch.AttentionTint(tints.Gone)

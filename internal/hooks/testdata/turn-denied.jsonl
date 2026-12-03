@@ -1,0 +1,6 @@
+{"type":"user","origin":{"kind":"human"},"promptSource":"typed","turnOrigin":"human","message":{"role":"user","content":"Add a retry to the upload client."}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"The client has no retry yet."}]}}
+{"type":"user","isMeta":true,"origin":{"kind":"peer","name":"worker-a"},"turnOrigin":"peer","message":{"role":"user","content":"A message from worker-a: the client PR is open."}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"The client has no retry yet."}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{"questions":[]}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","is_error":true,"tool_use_id":"t1","content":"PreToolUse:AskUserQuestion hook error: This question would scroll away under the workers and tasks that write to you: file it with `qm ask FILE` (qm ask -h lists the fields) and carry on with what does not depend on its answer."}]}}

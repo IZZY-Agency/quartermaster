@@ -1,0 +1,5 @@
+{"type":"user","origin":{"kind":"human"},"promptSource":"typed","turnOrigin":"human","message":{"role":"user","content":"Add a retry to the client."}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Working on it."}]}}
+{"type":"user","isSidechain":true,"origin":{"kind":"peer"},"message":{"role":"user","content":"A sub-agent task."}}
+{"type":"user","isSidechain":true,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"s1","content":"filed question zzzzzzz: from a sub-agent"}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Working on it."}]}}

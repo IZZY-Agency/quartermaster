@@ -15,6 +15,7 @@ import (
 
 	"github.com/IZZY-Agency/quartermaster/internal/claudecode"
 	"github.com/IZZY-Agency/quartermaster/internal/launch"
+	"github.com/IZZY-Agency/quartermaster/internal/questions"
 	"github.com/IZZY-Agency/quartermaster/internal/route"
 	"github.com/IZZY-Agency/quartermaster/internal/transcript"
 )
@@ -324,6 +325,10 @@ func TestUpFreshCoordinatorFromSummary(t *testing.T) {
 	fixture(t, "cold-large.jsonl", w.root, w.transcripts[coordID])
 	w.project.ClaudeArgs = []string{"--permission-mode", "acceptEdits"}
 	w.project.PastCoordinators = []string{"00000000-0000-4000-8000-0000000000c0"}
+	q, err := questions.File(w.project.ID, questions.Draft{Title: "Which retry policy?", Blocking: true}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
 	steps := w.plan(t, nil, nil)
 	outs := Apply(context.Background(), &w.project, steps, d)
 	o := outcomeOf(t, outs, "repo-coord")
@@ -338,7 +343,8 @@ func TestUpFreshCoordinatorFromSummary(t *testing.T) {
 		t.Errorf("script:\n%s", script)
 	}
 	prompt := promptOf(t, script)
-	if !strings.HasPrefix(prompt, "# Restart summary: repo (qm up, ") || !strings.Contains(prompt, "context was 310k tokens (threshold 200k)") || !strings.Contains(prompt, "Port the module.") {
+	if !strings.HasPrefix(prompt, "# Restart summary: repo (qm up, ") || !strings.Contains(prompt, "context was 310k tokens (threshold 200k)") || !strings.Contains(prompt, "Port the module.") ||
+		!strings.Contains(prompt, "- "+q.ID+" (") || !strings.Contains(prompt, ", blocking): Which retry policy?") {
 		t.Errorf("prompt is not the summary:\n%s", prompt)
 	}
 	if saved := savedProject(t, w.project); saved.Coordinator.ID != o.NewSessionID {

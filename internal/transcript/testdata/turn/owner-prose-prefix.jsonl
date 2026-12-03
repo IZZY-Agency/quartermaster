@@ -1,0 +1,4 @@
+{"type":"user","isMeta":true,"origin":{"kind":"peer","name":"worker-a"},"turnOrigin":"peer","message":{"role":"user","content":"A message from worker-a: PR 7 is open."}}
+
+{"type":"user","message":{"role":"user","content":"Another Claude session told me the build is slow; what should we do?"}}
+

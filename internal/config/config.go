@@ -140,10 +140,16 @@ type Config struct {
 	// transcript goes unwritten before it counts as silent; nil (left out)
 	// means the default, 10. CheckinMinutes is how long a watch with no event
 	// waits before it checks in with the coordinator (0: never); nil means the
-	// default, 15.
+	// default, 15. WaitingMinutes is how long a worker may wait on a task of its
+	// own before the watch reports the wait (0: no bound); nil means 60.
+	// DoneReminderMinutes is how long a worker stays stopped and reported
+	// before the watch names the command that closes it (0: never); nil means
+	// 30.
 	Watch struct {
-		SilentMinutes  *int64 `json:"silent_minutes,omitempty"`
-		CheckinMinutes *int64 `json:"checkin_minutes,omitempty"`
+		SilentMinutes       *int64 `json:"silent_minutes,omitempty"`
+		CheckinMinutes      *int64 `json:"checkin_minutes,omitempty"`
+		WaitingMinutes      *int64 `json:"waiting_minutes,omitempty"`
+		DoneReminderMinutes *int64 `json:"done_reminder_minutes,omitempty"`
 	} `json:"watch"`
 	// Codex configures the use of Codex. UsageRead is whether qm asks it for
 	// its usage (codex app-server); nil (left out) means yes.
@@ -376,6 +382,44 @@ func (c Config) CheckinInterval() (time.Duration, error) {
 		return 0, fmt.Errorf("watch.checkin_minutes is %d; it must be a whole number from 0 (no check-in) to %d", *m, int64(math.MaxInt64/int64(time.Minute)))
 	}
 	return time.Duration(*m) * time.Minute, nil
+}
+
+// WaitingThreshold is how long a worker may wait on a task of its own before a
+// watch reports the wait: watch.waiting_minutes, 60 minutes when unset, 0 for
+// no bound; an error for a negative value.
+func (c Config) WaitingThreshold() (time.Duration, error) {
+	return c.watchMinutes("waiting_minutes", c.Watch.WaitingMinutes, 60)
+}
+
+// DoneReminder is how long a worker stays stopped and reported before a watch
+// names the command that closes it: watch.done_reminder_minutes, 30 minutes
+// when unset, 0 for never; an error for a negative value.
+func (c Config) DoneReminder() (time.Duration, error) {
+	return c.watchMinutes("done_reminder_minutes", c.Watch.DoneReminderMinutes, 30)
+}
+
+// watchMinutes is a watch.* setting in whole minutes from 0 (off), def when
+// unset.
+func (c Config) watchMinutes(key string, m *int64, def int64) (time.Duration, error) {
+	switch {
+	case m == nil:
+		return time.Duration(def) * time.Minute, nil
+	case *m < 0 || *m > int64(math.MaxInt64/int64(time.Minute)):
+		return 0, fmt.Errorf("watch.%s is %d; it must be a whole number from 0 (off) to %d", key, *m, int64(math.MaxInt64/int64(time.Minute)))
+	}
+	return time.Duration(*m) * time.Minute, nil
+}
+
+// ValidateWatch checks every watch.* setting: the first one that is wrong is
+// the error. qm watch does not start with such a config, so whoever relies on
+// a running watch (the watch gate) checks the same.
+func (c Config) ValidateWatch() error {
+	for _, check := range []func() (time.Duration, error){c.SilentThreshold, c.CheckinInterval, c.WaitingThreshold, c.DoneReminder} {
+		if _, err := check(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CoordinatorTab is up.coordinator_tab: "here" or "new"; unset or empty is

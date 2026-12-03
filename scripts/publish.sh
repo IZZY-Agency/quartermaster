@@ -141,14 +141,15 @@ WHEN_PRESENT=(go.sum testdata)
 # and, for files without an extension or one file let out by name,
 # "<folder>=<exact paths below that folder>". "." is the repository root,
 # whose files are the allowlist's own names. Anything else stops the run and
-# names the file.
+# names the file. internal's .css, .js and .html are the Questions page:
+# its embedded style and script (internal/qpage/assets) and its golden file.
 KINDS=(
   ".:.md .mod .sum .yml"
   ".=Makefile LICENSE .gitignore"
   ".claude-plugin:.json"
   ".github:.yml"
   "cmd:.go .json .jsonl"
-  "internal:.go .json .jsonl .md .txt"
+  "internal:.css .go .html .js .json .jsonl .md .txt"
   "plugins:.json .md .sh"
   "scripts:.md .sh .tmpl"
   "swift:.swift"

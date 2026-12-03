@@ -194,7 +194,7 @@ func Awaited(rows []Row) []Row {
 	var out []Row
 	for _, r := range rows {
 		switch r.State {
-		case Working, Waiting, Silent:
+		case Working, Waiting, LongWait, Silent:
 			out = append(out, r)
 		}
 	}

@@ -16,6 +16,9 @@ that does not answer may not have started: check the workspace's sessions.
 | mid | started fresh | feature-m | - | 2026-11-20 08:00Z | 151k | started fresh: context 151k, handoff note |
 | zeta | resumed | feature-z | #12 | 2026-11-20 09:48Z | 92k | resumed: cache warm (last activity 12 min ago) |
 
+## Open questions to the owner
+none
+
 ## Previous coordinator's handoff note
 /state/handoff/coord.md
 

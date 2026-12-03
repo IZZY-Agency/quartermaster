@@ -1,0 +1,4 @@
+{"type":"user","origin":{"kind":"human"},"promptSource":"typed","turnOrigin":"human","message":{"role":"user","content":"Add a retry to the client."}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Working on it."}]}}
+{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued from a previous conversation."}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Working on it."}]}}

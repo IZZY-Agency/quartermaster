@@ -1,0 +1,4 @@
+{"type":"user","isMeta":true,"origin":{"kind":"peer","name":"worker-a"},"turnOrigin":"peer","message":{"role":"user","content":"A message from worker-a: PR 7 is open."}}
+
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"x"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","is_error":true,"tool_use_id":"t1","content":"Error: PreToolUse:AskUserQuestion hook error: File it with qm ask FILE."}]}}

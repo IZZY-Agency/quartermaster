@@ -389,6 +389,29 @@ func TestStatusBadSilentMinutes(t *testing.T) {
 	}
 }
 
+func TestStatusAndWatchRefuseBadWaitingAndReminderMinutes(t *testing.T) {
+	for _, key := range []string{"waiting_minutes", "done_reminder_minutes"} {
+		t.Run(key, func(t *testing.T) {
+			m := newUpMachine(t)
+			m.worker(t, m.project(t), "w")
+			liveWorker(t)
+			writeConfig(t, `{"watch":{"`+key+`":-1}}`)
+			var out, errb bytes.Buffer
+			if code := run([]string{"watch"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "watch."+key+" is -1") {
+				t.Fatalf("watch exit %d, stderr %q", code, errb.String())
+			}
+		})
+	}
+	m := newUpMachine(t)
+	m.worker(t, m.project(t), "w")
+	liveWorker(t)
+	writeConfig(t, `{"watch":{"waiting_minutes":-1}}`)
+	var out, errb bytes.Buffer
+	if code := run([]string{"status"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "Workers: watch.waiting_minutes is -1") {
+		t.Fatalf("exit %d, out:\n%s", code, out.String())
+	}
+}
+
 // blockProcs makes ps hang (after calling started) until the test ends;
 // the cleanup releases it and waits for it before the swaps are undone.
 func blockProcs(t *testing.T, started func()) {

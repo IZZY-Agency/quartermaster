@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.6.0
+
+- **The coordinator's questions to you live in a list.** A question that ended
+  a coordinator's reply scrolled away under its workers' messages. The
+  coordinator now files it with `qm ask FILE`: a title, the context, the
+  options, its own pick and the reason, and what waits for the answer.
+  `qm questions` lists the open ones, blocking first, then oldest;
+  `qm questions ID` shows one in full; `qm answer ID --choice N --note TEXT`
+  answers it from a terminal; `qm questions withdraw ID --why TEXT` withdraws
+  one that no longer matters. The ask gate's three judgments run when a
+  question is filed, so one the coordinator can decide itself is refused, and
+  a question about how something looks is refused until it links to mockups.
+  Every filing, refusal, answer and withdrawal is in the decision log, and
+  open questions are listed in the summary a new coordinator gets from
+  `qm up`.
+- **The Questions page in agterm.** While a project has an open question, a
+  `Questions` row sits under the coordinator's row with the open count, and is
+  marked as needing attention only while a blocking question is open. Its page
+  lists the questions and takes a choice and a note from the keyboard; it
+  follows the terminal's theme. `qm questions --panel` opens the same page as
+  a floating panel, for a key of your own (the README has the `keymap.conf`
+  line). `qm questions collect` takes the page's answers into the list;
+  `qm init` offers a `hooks.conf` line that runs it when an answer is sent,
+  and `qm questions rows` brings the rows up to date after agterm relaunches.
+  Question text reaches the page as data only. Without agterm nothing
+  changes: the terminal commands are the whole interface.
+- **`qm watch` waits for answers.** A watch without names also reads the
+  project's questions. An answer is an event: it is printed once, with the
+  question's title, the chosen option's text, the note and what it blocked,
+  and it ends the watch, which wakes the coordinator. Open questions keep the
+  watch running when no worker is left; a check-in counts them and names the
+  blocking ones; `qm status` has a `Questions:` line. The watch also collects
+  the page's answers. The `watch-gate` rule refuses the stop once when
+  questions are open and no watch of the whole project runs.
+- **A question asked while you are away goes to the list.** A new coordinator
+  rule, `question-list`, needs no TypeSafe key. A question the coordinator
+  asks in a turn that a worker's message or a background task's notice started
+  is denied once, or its stop blocked once, with "file it with `qm ask FILE`".
+  A question in a turn you started stays in the conversation, and a turn whose
+  origin the transcript does not tell is treated as yours. The rule has its
+  own `on`, `note` and `off`.
+- **A waiting worker is not silent.** A worker that ended its turn with a
+  background task of its own running, or a wakeup scheduled, was reported
+  silent after `watch.silent_minutes`. It now has its own bound,
+  `watch.waiting_minutes` (60; `0` for none), and is reported once, as
+  "NAME waited N min on its own task" (state `long-wait`).
+- **A reminder for workers never marked done.** `qm watch` names each worker
+  that stopped, was reported and has stayed stopped for longer than
+  `watch.done_reminder_minutes` (30; `0` for none) without being marked done,
+  with the command that closes it: with an event, in a check-in and when the
+  watch ends. It is no event and wakes nobody.
+- **The watch gate covers an adopted coordinator.** A coordinator that
+  `qm up --adopt` took over and that has not restarted was not gated. The rule
+  now finds the project from the session's folder and gates only the session
+  qm recorded as its coordinator, by its session id, until the next restart.
+
 ## 0.5.0
 
 - **A resumed coordinator gets the config's model.** `qm up` gave

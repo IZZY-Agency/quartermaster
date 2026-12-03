@@ -72,6 +72,13 @@ type Record struct {
 	HookLine    string `json:"hook_line,omitempty"`
 	HookBefore  string `json:"hook_before,omitempty"`
 	HookCreated bool   `json:"hook_created,omitempty"`
+	// MsgHooksPath, MsgHookLine, MsgHookBefore and MsgHookCreated are the
+	// same for the line that runs qm questions collect on agterm's message
+	// event.
+	MsgHooksPath   string `json:"msg_hooks_path,omitempty"`
+	MsgHookLine    string `json:"msg_hook_line,omitempty"`
+	MsgHookBefore  string `json:"msg_hook_before,omitempty"`
+	MsgHookCreated bool   `json:"msg_hook_created,omitempty"`
 }
 
 // superpowers is the plugin init offers to keep on in workers.

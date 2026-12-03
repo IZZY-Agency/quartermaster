@@ -51,7 +51,7 @@ func TestCheckinSample(t *testing.T) {
 		}
 		return "Read", "state.go"
 	})
-	want := `qm watch: check-in after 15m, not an event (nothing stopped, went silent or went away); 2 workers unfinished
+	want := `qm watch: check-in after 15m, not an event (nothing stopped, went silent, waited too long or went away); 2 workers unfinished
   NAME   STATE        AGE  LAST WRITE  CONTEXT  DOING
   alpha  working      46m  8s          95k      Bash go test -run TestWatch ./internal/…
   beta   waiting 12m  2h   9m          180k     Read state.go

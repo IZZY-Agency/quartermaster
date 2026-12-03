@@ -30,7 +30,11 @@ const (
 	// Waiting: the turn ended while something of the session's own (a
 	// background task, a scheduled wakeup) is still to wake it up.
 	Waiting State = "waiting"
-	Working State = "working"
+	// LongWait: a waiting worker that has waited for Machine.Waiting or longer
+	// on its own task. It is waiting still; the state exists so that the long
+	// wait is reported once, as an event of its own, and not as silence.
+	LongWait State = "long-wait"
+	Working  State = "working"
 	// Unknown: the process list could not be read.
 	Unknown State = "unknown"
 )
@@ -68,7 +72,10 @@ type Machine struct {
 	Now    time.Time
 	Detect error
 	Silent time.Duration
-	Live   map[string]claudecode.LiveSession
+	// Waiting is how long a worker may wait on a task of its own before it is
+	// a LongWait; 0 is no bound. A waiting worker is never silent.
+	Waiting time.Duration
+	Live    map[string]claudecode.LiveSession
 	// Files holds the live sessions a PID file names (session id to pid),
 	// the others being known from a process's arguments only. Reserved
 	// holds the session ids of the project's coordinators, whose processes
@@ -307,15 +314,24 @@ func rowOf(root string, c up.Candidate, m Machine, follow map[string]proc) Row {
 		// not visible yet (within Grace). A turn that ended with a background
 		// task in flight may be open again with no start recorded (the hooks
 		// documentation does not list a background command's end among what
-		// fires UserPromptSubmit). So waiting, like working, is measured from
-		// the last activity, and goes silent.
+		// fires UserPromptSubmit). So a waiting worker is measured from the last
+		// activity too, but goes long-wait, by its own, longer threshold, and
+		// never silent: it is told apart from a running turn that stopped
+		// writing only by the hooks' record, and that record cannot see a wake.
 		r.Since, r.HasSince = m.Now.Sub(r.Activity), !r.Activity.IsZero()
 		r.State = Working
 		if live && turn.Known && !turn.Open {
 			r.State = Waiting
 			r.WaitingAt = turn.At
 		}
-		if live && r.HasSince && r.Since >= m.Silent {
+		switch {
+		case r.State == Waiting:
+			// A wait on a task of its own is no silence; its own, longer bound
+			// counts from the later of the turn's end and the last write.
+			if waited := m.Now.Sub(r.waitFrom()); m.Waiting > 0 && waited >= m.Waiting {
+				r.State, r.Since = LongWait, waited
+			}
+		case live && r.HasSince && r.Since >= m.Silent:
 			r.State = Silent
 		}
 	}
@@ -323,6 +339,18 @@ func rowOf(root string, c up.Candidate, m Machine, follow map[string]proc) Row {
 		r.Since = 0
 	}
 	return r
+}
+
+// waitFrom is when a waiting worker's wait began: the later of its turn's end
+// and its last write.
+func (r Row) waitFrom() time.Time { return laterOf(r.Activity, r.WaitingAt) }
+
+// laterOf is the later of two times.
+func laterOf(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 // model is the worker's model/effort from its Record; "" without one.

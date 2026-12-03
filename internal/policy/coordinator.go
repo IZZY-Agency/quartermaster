@@ -25,6 +25,32 @@ var AskQuestions = map[string]Question{
 	},
 }
 
+// AskVisual is asked with AskQuestions when qm ask files a question that is
+// not marked visual and has no link, worded on 2026-12-03: at or above YesAt
+// the question is refused until mockups exist (the owner wants three before a
+// choice about looks); uncertain lets it through. For qm ask,
+// recent_conversation holds the question's own context.
+var AskVisual = map[string]Question{
+	"about_looks": {
+		Type:         "noul",
+		Instructions: "Is the choice asked in `question` about how something looks: its layout, styling, colours, typography or visual design?",
+	},
+}
+
+// Bounds of a question filed with qm ask, in bytes (MaxOptions in options).
+// A question over any of them is refused, naming the field.
+const (
+	QuestionTitleMax   = 200
+	QuestionContextMax = 4000
+	QuestionOptionMax  = 500
+	QuestionMaxOptions = 9
+	QuestionReasonMax  = 1000
+	QuestionBlocksMax  = 200
+	QuestionLinkMax    = 1000
+	QuestionIssueMax   = 200
+	QuestionNoteMax    = 2000
+)
+
 // AskTurns is how many of the latest user and assistant text turns of the
 // transcript the ask gate sends as recent_conversation.
 const AskTurns = 20

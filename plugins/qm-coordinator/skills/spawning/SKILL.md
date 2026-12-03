@@ -31,8 +31,15 @@ description: How the coordinator starts workers and reviews through qm. Use befo
    silence or disappearance wakes you once: a restarted watch lists the
    ones already reported as `(reported)`. A `waiting` worker ended its turn
    with a background task of its own running or a wakeup scheduled: leave
-   it, the watch waits on. So it does for a live worker already reported
-   silent.
+   it, the watch waits on; it is never reported silent. If the wait lasts
+   `watch.waiting_minutes` (60, 0 for no bound), the watch reports it once as
+   `NAME waited N min on its own task` (`long-wait`): look at its tab, since
+   the task may hang. So it does for a live worker already reported silent.
+   A line `NAME stopped 45m ago and is still open: ...` is a reminder (after
+   `watch.done_reminder_minutes`, 30, 0 for none), not an event, and wakes
+   nobody: run the command it names (`qm up done NAME`; `qm finish NAME` once
+   the worker's pull request is merged) when the worker's work is accepted,
+   else leave the worker, a fix round may follow.
    Every 15 minutes (`watch.checkin_minutes`, 0 for none) without an event, while a
    worker works, waits or is silent and reported, the watch also exits with
    a **check-in**: a heading that says so, then one line per unfinished
@@ -47,6 +54,15 @@ description: How the coordinator starts workers and reviews through qm. Use befo
    waits for the worker to start again (`--wait-start`, 2 minutes), then
    watches it. A running project watch needs no second one: it reports the
    worker's next stop.
+   The watch without names also waits for your open questions (`qm ask`):
+   with no worker left and a question open it keeps running and says so
+   (`waiting for the answer to N open question(s)`). After you file a
+   question, start the watch if none runs, even before any spawn. An answer
+   wakes you like a worker's event, with its text (the choice, the note,
+   what it blocked): act on it, record it on its issue, then start the watch
+   again. Withdrawing a question is no event; when it was the last thing the
+   watch waited for, the watch ends with `no worker or open question left to
+   wait for`: start it again after your next spawn or question.
 3. **Reviews only through `qm spawn review`.** Never run `codex exec` or
    `codex review` yourself: `qm spawn review --prompt FILE [--repo DIR]`.
    qm counts the round and measures the diff itself, for the branch checked
@@ -63,7 +79,8 @@ description: How the coordinator starts workers and reviews through qm. Use befo
 5. **Preview with `qm route`.** `qm route worker|review` with the same
    flags shows the pick and its reasons without starting anything.
 6. **Decide what you can.** When a hook says to decide a question yourself,
-   state the decision and the reason in one line and continue.
+   state the decision and the reason in one line and continue. What is left
+   goes to the owner as rule 10 says.
 7. **Mark finished workers.** Once you accept a worker's report as
    finished, run `qm up done NAME` with the worker's name: it marks the
    worker, so `qm up` never restores it, and closes its tab when that still
@@ -88,3 +105,25 @@ description: How the coordinator starts workers and reviews through qm. Use befo
    project's terminal sessions, yours included. When the owner asks for
    `qm down`, write the handoff note first (rule 8), then run
    `qm down --yes`.
+10. **Questions to the owner go to the list when a machine started the turn.**
+    First decide what you can (rule 6): ask only what is the owner's to
+    rule on. A question you ask in a turn the owner started (their message,
+    a slash command) stays in the conversation. In a turn a worker's message,
+    a background task's notice or a notice that a session went idle started,
+    it goes to the list, where it does not scroll away; the ask gate then
+    denies the question, or blocks your stop once, with "file it with
+    `qm ask FILE`". Write the file as JSON (`qm ask -h` lists the fields):
+    a `title` of one line; the `context` that makes the question stand on its
+    own; the `options`; your own `pick` and `pick_reason`, so the owner can
+    accept it with one key; `blocks`, what waits for the answer, and
+    `blocking: true` only when work is stopped by it (a question that
+    merely wants an answer is not blocking); `issue`, where you will record
+    the answer; and, for a question about how something looks, `visual:
+    true` and a `link` to mockups with three options side by side, made
+    first (qm refuses a visual question without one). Then carry on with
+    everything that does not depend on the answer, and do not ask it again
+    in your reply: name its id if you must mention it. Withdraw a question
+    that no longer matters with `qm questions withdraw ID --why "..."`. The
+    owner's answers show in `qm questions --all` (a later change will have the
+    watch report them); when one arrives, act on it and record it on its
+    issue. Workers do not use the list: they keep asking you, by message.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 )
 
@@ -13,6 +14,9 @@ import (
 type Agterm struct {
 	Bin string // agtermctl
 	Run Runner
+	// Socket, when set, is passed as --socket to every call: the control
+	// socket of the agterm to reach.
+	Socket string
 	// Anchor is the session qm runs in (AGTERM_SESSION_ID). With no workspace
 	// named, a new session is placed right after it, so it lands in the
 	// coordinator's workspace, not in whichever one the front window shows.
@@ -166,6 +170,9 @@ func newErr(err error) error {
 // the {"ok":...,"error":...,"result":...} envelope and returns its result. A
 // runner error, unreadable output or ok:false is an error.
 func (a Agterm) call(ctx context.Context, verb string, args ...string) (json.RawMessage, error) {
+	if a.Socket != "" && !slices.Contains(args, "--") {
+		args = append(slices.Clip(args), "--socket", a.Socket)
+	}
 	out, err := a.Run(ctx, a.Bin, args...)
 	if err != nil {
 		return nil, err

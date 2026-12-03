@@ -549,3 +549,59 @@ func TestCodexUsageRead(t *testing.T) {
 		}
 	}
 }
+
+func TestWaitingThresholdAndDoneReminder(t *testing.T) {
+	c := Defaults()
+	if d, err := c.WaitingThreshold(); err != nil || d != 60*time.Minute {
+		t.Fatalf("waiting unset: %v %v", d, err)
+	}
+	if d, err := c.DoneReminder(); err != nil || d != 30*time.Minute {
+		t.Fatalf("reminder unset: %v %v", d, err)
+	}
+	for _, key := range []string{"waiting_minutes", "done_reminder_minutes"} {
+		for _, tc := range []struct {
+			value string
+			want  time.Duration
+			bad   bool
+		}{
+			{"3", 3 * time.Minute, false},
+			{"0", 0, false}, // no bound, no reminder
+			{"-1", 0, true},
+			{"9223372036854775807", 0, true},
+		} {
+			var c Config
+			js := `{"watch":{"` + key + `":` + tc.value + `}}`
+			if err := json.Unmarshal([]byte(js), &c); err != nil {
+				t.Fatalf("%s: %v", js, err)
+			}
+			var d time.Duration
+			var err error
+			if key == "waiting_minutes" {
+				d, err = c.WaitingThreshold()
+			} else {
+				d, err = c.DoneReminder()
+			}
+			if (err != nil) != tc.bad || (!tc.bad && d != tc.want) {
+				t.Fatalf("%s: %v %v", js, d, err)
+			}
+			if got := c.ValidateWatch(); (got != nil) != tc.bad {
+				t.Fatalf("%s: ValidateWatch %v", js, got)
+			}
+		}
+	}
+}
+
+func TestValidateWatchChecksEveryWatchKey(t *testing.T) {
+	if err := Defaults().ValidateWatch(); err != nil {
+		t.Fatal(err)
+	}
+	for _, js := range []string{`{"watch":{"silent_minutes":0}}`, `{"watch":{"checkin_minutes":-1}}`} {
+		var c Config
+		if err := json.Unmarshal([]byte(js), &c); err != nil {
+			t.Fatal(err)
+		}
+		if c.ValidateWatch() == nil {
+			t.Fatalf("%s accepted", js)
+		}
+	}
+}

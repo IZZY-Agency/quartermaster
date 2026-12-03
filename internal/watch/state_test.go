@@ -74,7 +74,8 @@ func TestStates(t *testing.T) {
 		{"stopped wins over silent", machine(ended, t0.Add(-3*time.Hour)), Stopped, "12m"},
 		// The turn ended with something of its own still to wake it up.
 		{"waiting", machine(paused, t0.Add(-9*time.Minute)), Waiting, "9m"},
-		{"waiting goes silent", machine(paused, t0.Add(-10*time.Minute)), Silent, "10m"},
+		// A wait is no silence: the worker waits on a task of its own (#136).
+		{"waiting past the silent threshold is still waiting", machine(paused, t0.Add(-59*time.Minute)), Waiting, "59m"},
 		{"gone wins over waiting", func() Machine { m := machine(paused, t0); m.Live = nil; return m }(), Gone, ""},
 		// No turn record (adopted, older plugin): never stopped.
 		{"no turn working", machine(Turn{}, t0.Add(-time.Minute)), Working, "1m"},
@@ -431,5 +432,45 @@ func TestTablePadsByBytes(t *testing.T) {
 	got := Table([]Row{{Name: "é", State: Working, SessionID: "s"}}, nil, "")
 	if !strings.HasPrefix(strings.Split(got, "\n")[1], "  é    working") {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// TestLongWait: a waiting worker is bounded by its own, longer threshold
+// (Machine.Waiting, 0: none), counted from the later of its turn's end and its
+// last write; a turn that is running is silent as before.
+func TestLongWait(t *testing.T) {
+	waitingSince := func(at time.Time) Turn { return Turn{Known: true, At: at, PID: pid, Pending: true} }
+	open := Turn{Known: true, Open: true, At: t0.Add(-5 * time.Hour), PID: pid}
+	withBound := func(turn Turn, act time.Time, bound time.Duration) Machine {
+		m := machine(turn, act)
+		m.Waiting = bound
+		m.Starts = map[int]time.Time{pid: t0.Add(-12 * time.Hour)}
+		return m
+	}
+	hour := time.Hour
+	cases := []struct {
+		name  string
+		m     Machine
+		state State
+		since string
+	}{
+		{"just under the bound", withBound(waitingSince(t0.Add(-59*time.Minute)), t0.Add(-59*time.Minute), hour), Waiting, "59m"},
+		{"at the bound", withBound(waitingSince(t0.Add(-hour)), t0.Add(-hour), hour), LongWait, "1h"},
+		{"a long wait counts from the last write", withBound(waitingSince(t0.Add(-3*hour)), t0.Add(-20*time.Minute), hour), Waiting, "20m"},
+		{"a long wait counts from the turn's end", withBound(waitingSince(t0.Add(-20*time.Minute)), t0.Add(-3*hour), hour), Waiting, "3h"},
+		{"no bound", withBound(waitingSince(t0.Add(-9*hour)), t0.Add(-9*hour), 0), Waiting, "9h"},
+		{"a running turn with no write is silent", withBound(open, t0.Add(-10*time.Minute), hour), Silent, "10m"},
+		{"a running turn is silent whatever the bound", withBound(open, t0.Add(-3*hour), 0), Silent, "3h"},
+		{"no turn record is silent", withBound(Turn{}, t0.Add(-3*hour), hour), Silent, "3h"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := cand("w")
+			c.Started = t0.Add(-10 * time.Hour) // not clamping the writes
+			r := one(t, c, tc.m)
+			if r.State != tc.state || r.SinceText() != tc.since {
+				t.Fatalf("got %s %q, want %s %q", r.State, r.SinceText(), tc.state, tc.since)
+			}
+		})
 	}
 }

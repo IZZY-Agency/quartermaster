@@ -11,6 +11,7 @@ import (
 	"github.com/IZZY-Agency/quartermaster/internal/config"
 	"github.com/IZZY-Agency/quartermaster/internal/declog"
 	"github.com/IZZY-Agency/quartermaster/internal/route"
+	"github.com/IZZY-Agency/quartermaster/internal/up"
 )
 
 // mergeWorld is a qm up project with workers whose folders exist, and a
@@ -19,11 +20,12 @@ type mergeWorld struct {
 	cfg    config.Config
 	claude string
 	dir    string
+	upID   string // the project the workers record
 }
 
 func newMergeWorld(t *testing.T) *mergeWorld {
 	t.Helper()
-	w := &mergeWorld{cfg: setup(t), claude: t.TempDir(), dir: t.TempDir()}
+	w := &mergeWorld{cfg: setup(t), claude: t.TempDir(), dir: t.TempDir(), upID: "proj1"}
 	t.Setenv("CLAUDE_CONFIG_DIR", w.claude)
 	t.Setenv("QM_PROJECT_ID", "proj1")
 	return w
@@ -49,7 +51,7 @@ func (w *mergeWorld) worker(t *testing.T, name, branch string, number int, repo 
 		w.checkout(t, name, branch)
 	}
 	sid := "sess-" + name
-	err := declog.Append(route.Record{Time: time.Now().UTC(), Kind: "worker", Name: name, Branch: branch, Cwd: wt, UpProject: "proj1", ClaudeSession: sid})
+	err := declog.Append(route.Record{Time: time.Now().UTC(), Kind: "worker", Name: name, Branch: branch, Cwd: wt, UpProject: w.upID, ClaudeSession: sid})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,5 +233,28 @@ func TestMergeNoteSilentForAWorker(t *testing.T) {
 	t.Setenv("QM_ROLE", "worker")
 	if out := w.merged(t, "gh pr merge feature-x", w.dir, okResponse); out != "" {
 		t.Errorf("out %s", out)
+	}
+}
+
+func TestMergeNoteFindsTheProjectFromTheFolder(t *testing.T) {
+	w := newMergeWorld(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.upID = up.ProjectID(root)
+	w.worker(t, "w1", "feature-x", 0, "", true)
+	// No QM_PROJECT_ID, as in a coordinator qm adopted and has not restarted:
+	// the workers are told by the project of the folder.
+	p := up.Project{ID: w.upID, Root: root, Workspace: "shop", Coordinator: up.Session{ID: "coord", Name: "shop-coord"}}
+	if err := up.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QM_PROJECT_ID", "")
+	if out := w.merged(t, "gh pr merge feature-x --squash", root, okResponse); !strings.Contains(out, "qm finish w1") {
+		t.Errorf("out %s", out)
+	}
+	if out := w.merged(t, "gh pr merge feature-x --squash", t.TempDir(), okResponse); out != "" {
+		t.Errorf("a folder of no project: out %s", out)
 	}
 }

@@ -70,16 +70,25 @@ func mergeNote(c *call) (result, error) {
 // when set (a coordinator qm up started), else the one qm finish would find
 // from the folder (an adopted coordinator, or one in a linked worktree).
 func projectID(cwd string) string {
+	id, _ := projectIDFor(cwd)
+	return id
+}
+
+// projectIDFor is projectID with the error that kept it from finding the
+// folder's project (an unreadable state file), for a rule that logs it. A
+// folder of no project is no error: the id is empty.
+func projectIDFor(cwd string) (string, error) {
 	if id := os.Getenv("QM_PROJECT_ID"); id != "" {
-		return id
+		return id, nil
 	}
 	if cwd == "" {
-		return ""
+		return "", nil
 	}
-	if p, ok, err := up.ProjectFor(cwd); err == nil && ok {
-		return p.ID
+	p, ok, err := up.ProjectFor(cwd)
+	if err != nil || !ok {
+		return "", err
 	}
-	return ""
+	return p.ID, nil
 }
 
 // toolSucceeded says whether a Bash tool_response shows a command that ran

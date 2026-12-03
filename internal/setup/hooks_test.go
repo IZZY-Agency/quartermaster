@@ -109,9 +109,10 @@ func TestInitAddsAgtermHook(t *testing.T) {
 		if f.reloads != 1 || !strings.Contains(out, f.conf) || !strings.Contains(out, "qm up note") {
 			t.Errorf("reloads %d, output %s", f.reloads, out)
 		}
-		// Again: the line is there, nothing is asked and nothing written.
-		out = runInit(t, settings, "\nn\n", false)
-		if got := readFile(t, f.conf); got != want || strings.Contains(out, "Add this line?") {
+		// Again: the line is there, nothing is asked for it and nothing
+		// written (the message line, declined, is offered again).
+		out = runInit(t, settings, "\nn\nn\n", false)
+		if got := readFile(t, f.conf); got != want || strings.Count(out, "Add this line?") != 1 || strings.Contains(out, "+ "+ourLine(t)) {
 			t.Errorf("again: hooks.conf %q\n%s", got, out)
 		}
 		// The undo puts the file back as it was, byte for byte.
@@ -360,7 +361,7 @@ func TestInitOffersNoHook(t *testing.T) {
 		}, "left alone"},
 		{"no folder", func(_ *testing.T, f *fakeAgterm) { f.conf = filepath.Join(f.conf, "none", "hooks.conf") }, "left alone"},
 		{"added by hand", func(t *testing.T, f *fakeAgterm) {
-			writeFile(t, f.conf, "on app.launched qm up note --notify\n")
+			writeFile(t, f.conf, "on app.launched qm up note --notify\non message qm questions collect --hook\n")
 		}, "already"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -405,8 +406,74 @@ func TestInitHookAutoAgtermRunning(t *testing.T) {
 func TestInitHookYes(t *testing.T) {
 	settings, f := agtermEnv(t)
 	runInit(t, settings, "", true)
-	if got := readFile(t, f.conf); got != ourLine(t) {
+	if got := readFile(t, f.conf); got != ourLine(t)+msgLine(t) {
 		t.Errorf("hooks.conf %q", got)
+	}
+}
+
+// msgLine is the line init adds for agterm's message event.
+func msgLine(t *testing.T) string {
+	t.Helper()
+	exe, err := executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "on message " + launch.Quote(exe) + " questions collect --hook " + hookMark + "\n"
+}
+
+// The message line first, the launch line in a later run: the undo still
+// removes the file init created, whichever line made it.
+func TestUndoHookLinesAddedApart(t *testing.T) {
+	for _, before := range []string{"", "on notify say hi"} {
+		settings, f := agtermEnv(t)
+		if before != "" {
+			writeFile(t, f.conf, before)
+		}
+		runInit(t, settings, "\nn\nn\ny\n", false) // the launch line declined, the message line taken
+		runInit(t, settings, "\nn\ny\n", false)    // the launch line now
+		want := before
+		if before != "" {
+			want += "\n"
+		}
+		if got := readFile(t, f.conf); got != want+msgLine(t)+ourLine(t) {
+			t.Fatalf("hooks.conf %q", got)
+		}
+		out := runUndo(t, settings, "")
+		b, err := os.ReadFile(f.conf)
+		switch {
+		case before == "" && !errors.Is(err, os.ErrNotExist):
+			t.Errorf("undo left the file init created: %q, %v\n%s", b, err, out)
+		case before != "" && string(b) != before:
+			t.Errorf("after undo %q, want %q\n%s", b, before, out)
+		}
+	}
+}
+
+// Both lines added: the undo takes both out, and the file init created.
+func TestInitAddsMessageHook(t *testing.T) {
+	for _, before := range []string{"", "# mine\n"} {
+		settings, f := agtermEnv(t)
+		if before != "" {
+			writeFile(t, f.conf, before)
+		}
+		out := runInit(t, settings, "\nn\ny\ny\n", false)
+		if got := readFile(t, f.conf); got != before+ourLine(t)+msgLine(t) {
+			t.Fatalf("hooks.conf %q\n%s", got, out)
+		}
+		if !strings.Contains(out, "Questions page") || f.reloads != 2 {
+			t.Errorf("reloads %d\n%s", f.reloads, out)
+		}
+		if rec := recordT(t); rec.MsgHookLine != strings.TrimSuffix(msgLine(t), "\n") || rec.MsgHooksPath != f.conf {
+			t.Errorf("record %+v", rec)
+		}
+		out = runUndo(t, settings, "")
+		b, err := os.ReadFile(f.conf)
+		switch {
+		case before == "" && !errors.Is(err, os.ErrNotExist):
+			t.Errorf("undo left the file init created: %q, %v\n%s", b, err, out)
+		case before != "" && string(b) != before:
+			t.Errorf("after undo %q, want %q\n%s", b, before, out)
+		}
 	}
 }
 

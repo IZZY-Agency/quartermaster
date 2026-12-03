@@ -39,41 +39,48 @@ const maxTail = 64 << 20
 // hide the rest and the read stays near n bytes; when that line starts more
 // than maxTail bytes before the end, nothing is returned.
 func TailLines(path string, n int64) ([][]byte, error) {
+	lines, _, err := tailLines(path, n)
+	return lines, err
+}
+
+// tailLines is TailLines, and says when it left the last line out because it
+// is longer than n.
+func tailLines(path string, n int64) (lines [][]byte, skippedLast bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	size := fi.Size()
 	b, err := linesIn(f, max(size-n, 0), size)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(b) == 0 && size > n {
 		// No line starts in the window: the last line is longer than n.
+		skippedLast = true
 		start, err := lastLineStart(f, size)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		b = nil
 		if start > 0 {
 			if b, err = linesIn(f, max(start-n, 0), start); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 	}
-	var lines [][]byte
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	sc.Buffer(make([]byte, 0, min(64*1024, len(b)+1)), len(b)+1)
 	for sc.Scan() {
 		// Scanner reuses its buffer: keep a copy of each line.
 		lines = append(lines, bytes.Clone(sc.Bytes()))
 	}
-	return lines, sc.Err()
+	return lines, skippedLast, sc.Err()
 }
 
 // linesIn returns the bytes of f before end from the first line that

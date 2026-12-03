@@ -17,11 +17,45 @@ import (
 	"github.com/IZZY-Agency/quartermaster/internal/launch"
 )
 
-// hookEvent is agterm's event at its launch, and hookMark ends the line init
+// hookEvent is agterm's event at its launch, and hookMark ends a line init
 // adds to hooks.conf (a comment for the hook's shell).
 const (
 	hookEvent = "app.launched"
 	hookMark  = "# added by qm init"
+)
+
+// hookSpec is one line init offers to add to agterm's hooks.conf: on event,
+// this qm with args. what names it in messages, offer says what it does,
+// and slot is where the record keeps it.
+type hookSpec struct {
+	event, args, what, offer string
+	slot                     func(*Record) hookSlot
+}
+
+// hookSlot points at a Record's fields for one hook line.
+type hookSlot struct {
+	path, line, before *string
+	created            *bool
+}
+
+// launchHook says, at agterm's launch, which projects qm up restores, and
+// makes the Questions rows again; messageHook takes the answers the
+// Questions page leaves in a coordinator's mailbox.
+var (
+	launchHook = hookSpec{
+		event: hookEvent, args: " up note --notify", what: "qm up note",
+		offer: "after an agterm quit without qm down, its next launch notifies which projects qm up restores (qm up note lists them), and the Questions rows come back",
+		slot: func(r *Record) hookSlot {
+			return hookSlot{&r.HooksPath, &r.HookLine, &r.HookBefore, &r.HookCreated}
+		},
+	}
+	messageHook = hookSpec{
+		event: "message", args: " questions collect --hook", what: "qm questions collect",
+		offer: "an answer given on the Questions page reaches qm as soon as it is sent (agterm mail to the coordinator's pane; any local program can leave such mail, as it can write qm's state folder)",
+		slot: func(r *Record) hookSlot {
+			return hookSlot{&r.MsgHooksPath, &r.MsgHookLine, &r.MsgHookBefore, &r.MsgHookCreated}
+		},
+	}
 )
 
 // agtermWait bounds each agtermctl call of init.
@@ -32,20 +66,32 @@ var agtermCtl = launch.Agterm{Bin: "agtermctl", Run: launch.Exec}
 
 // hookLine is the hooks.conf line that runs this qm (exe) at agterm's
 // launch; "" when its path cannot be on one line.
-func hookLine(exe string) string {
+func hookLine(exe string) string { return launchHook.line(exe) }
+
+// line is the hooks.conf line of h that runs this qm (exe); "" when its
+// path cannot be on one line.
+func (h hookSpec) line(exe string) string {
 	if strings.ContainsAny(exe, "\r\n") {
 		return ""
 	}
-	return "on " + hookEvent + " " + launch.Quote(exe) + " up note --notify " + hookMark
+	return "on " + h.event + " " + launch.Quote(exe) + h.args + " " + hookMark
 }
 
-// offerHook offers to add the agterm hook that says, at agterm's next
-// launch, which projects an agterm quit without qm down left behind. It is
-// offered when agterm is the launcher (choice is the config's), runs, and
-// knows the event. The line is appended to hooks.conf, whose other lines are
-// not touched; one that is a symbolic link or cannot be written is left
-// alone. It returns an error only when the record of the change fails.
+// offerHook offers the launch hook, then the message hook.
 func offerHook(ctx context.Context, p prompter, choice string, rec *Record) error {
+	if err := offerSpec(ctx, p, choice, rec, launchHook); err != nil {
+		return err
+	}
+	return offerSpec(ctx, p, choice, rec, messageHook)
+}
+
+// offerSpec offers to add the agterm hook line h. It is offered when agterm
+// is the launcher (choice is the config's), runs, and knows the event. The
+// line is appended to hooks.conf, whose other lines are not touched; one
+// that is a symbolic link or cannot be written is left alone. It returns an
+// error only when the record of the change fails.
+func offerSpec(ctx context.Context, p prompter, choice string, rec *Record, h hookSpec) error {
+	slot := h.slot(rec)
 	call := func() (context.Context, context.CancelFunc) { return context.WithTimeout(ctx, agtermWait) }
 	c, cancel := call()
 	defer cancel()
@@ -63,15 +109,15 @@ func offerHook(ctx context.Context, p prompter, choice string, rec *Record) erro
 	}
 	c, cancel = call()
 	defer cancel()
-	if !agtermCtl.KnowsEvent(c, hookEvent) {
-		say(p.out, "agterm hook: not offered: this agterm does not know %s\n", hookEvent)
+	if !agtermCtl.KnowsEvent(c, h.event) {
+		say(p.out, "agterm hook: not offered: this agterm does not know %s\n", h.event)
 		return nil
 	}
 	exe, err := executable()
 	if err != nil {
 		return nil
 	}
-	line := hookLine(exe)
+	line := h.line(exe)
 	if line == "" {
 		say(p.out, "agterm hook: not offered: qm's path has a line break\n")
 		return nil
@@ -82,28 +128,28 @@ func offerHook(ctx context.Context, p prompter, choice string, rec *Record) erro
 	switch {
 	case missing:
 	case err != nil:
-		hookAlone(p, path, err.Error(), line)
+		hookAlone(p, path, err.Error(), line, h)
 		return nil
 	case fi.Mode()&fs.ModeSymlink != 0:
-		hookAlone(p, path, "it is a symbolic link", line)
+		hookAlone(p, path, "it is a symbolic link", line, h)
 		return nil
 	case !fi.Mode().IsRegular():
-		hookAlone(p, path, "it is not a plain file", line)
+		hookAlone(p, path, "it is not a plain file", line, h)
 		return nil
 	}
 	var data []byte
 	if !missing {
 		if data, err = os.ReadFile(path); err != nil {
-			hookAlone(p, path, err.Error(), line)
+			hookAlone(p, path, err.Error(), line, h)
 			return nil
 		}
 	}
-	switch old := hooked(data); {
+	switch old := h.hooked(data); {
 	case old == "":
-	case old != line && old == rec.HookLine && path == rec.HooksPath:
-		return repointHook(p, call, line, rec)
+	case old != line && old == *slot.line && path == *slot.path:
+		return repointHook(p, call, line, rec, h)
 	default:
-		say(p.out, "agterm hook: %s already runs qm up note:\n  %s\n", path, old)
+		say(p.out, "agterm hook: %s already runs %s:\n  %s\n", path, h.what, old)
 		return nil
 	}
 	// What cannot be written is not asked about.
@@ -113,27 +159,27 @@ func offerHook(ctx context.Context, p prompter, choice string, rec *Record) erro
 		err = writableHooks(path)
 	}
 	if err != nil {
-		hookAlone(p, path, err.Error(), line)
+		hookAlone(p, path, err.Error(), line, h)
 		return nil
 	}
-	say(p.out, "agterm hook: after an agterm quit without qm down, its next launch notifies which projects qm up restores (qm up note lists them). Add to %s:\n+ %s\n", path, line)
+	say(p.out, "agterm hook: %s. Add to %s:\n+ %s\n", h.offer, path, line)
 	if !p.ask("Add this line?") {
 		say(p.out, "agterm hook: not added\n")
 		return nil
 	}
 	f, created, err := openHooks(path)
 	if err != nil {
-		hookAlone(p, path, err.Error(), line)
+		hookAlone(p, path, err.Error(), line, h)
 		return nil
 	}
 	defer func() { _ = f.Close() }()
 	// Read again: the answer may have taken long.
 	if data, err = io.ReadAll(f); err != nil {
-		hookAlone(p, path, err.Error(), line)
+		hookAlone(p, path, err.Error(), line, h)
 		return nil
 	}
-	if old := hooked(data); old != "" {
-		say(p.out, "agterm hook: %s already runs qm up note:\n  %s\n", path, old)
+	if old := h.hooked(data); old != "" {
+		say(p.out, "agterm hook: %s already runs %s:\n  %s\n", path, h.what, old)
 		return nil
 	}
 	// takeBack leaves the file as it was found.
@@ -149,8 +195,8 @@ func offerHook(ctx context.Context, p prompter, choice string, rec *Record) erro
 		add, before = "\n"+add, sha(data)
 	}
 	// Recorded before the write, as the other changes are.
-	rec.HookCreated = created || rec.HookCreated && rec.HooksPath == path
-	rec.HooksPath, rec.HookLine, rec.HookBefore = path, line, before
+	*slot.created = created || *slot.created && *slot.path == path
+	*slot.path, *slot.line, *slot.before = path, line, before
 	if err := writeRecord(*rec); err != nil {
 		takeBack()
 		return err
@@ -158,38 +204,40 @@ func offerHook(ctx context.Context, p prompter, choice string, rec *Record) erro
 	if _, err := io.WriteString(f, add); err != nil {
 		takeBack()
 		say(p.out, "agterm hook: %s not written: %v\n", path, err)
-		rec.clearHook()
+		slot.clear()
 		return writeRecord(*rec)
 	}
 	say(p.out, "agterm hook: added\n")
-	return reloadHooks(call, p, rec)
+	return reloadHooks(call, p, rec, h)
 }
 
 // repointHook offers to run this qm in the line init added, which runs
 // another one (qm was installed another way since); no other line changes.
-func repointHook(p prompter, call func() (context.Context, context.CancelFunc), line string, rec *Record) error {
-	say(p.out, "agterm hook: it runs another qm than this one. Change in %s:\n- %s\n+ %s\n", rec.HooksPath, rec.HookLine, line)
+func repointHook(p prompter, call func() (context.Context, context.CancelFunc), line string, rec *Record, h hookSpec) error {
+	slot := h.slot(rec)
+	say(p.out, "agterm hook: it runs another qm than this one. Change in %s:\n- %s\n+ %s\n", *slot.path, *slot.line, line)
 	if !p.ask("Write this change?") {
 		say(p.out, "agterm hook: left as it is\n")
 		return nil
 	}
-	old := rec.HookLine
-	rec.HookLine = line
+	old := *slot.line
+	*slot.line = line
 	if err := writeRecord(*rec); err != nil {
 		return err
 	}
-	if _, err := editHook(rec.HooksPath, old, line); err != nil {
-		say(p.out, "agterm hook: %s left alone (%v)\n", rec.HooksPath, err)
-		rec.HookLine = old
+	if _, err := editHook(*slot.path, old, line); err != nil {
+		say(p.out, "agterm hook: %s left alone (%v)\n", *slot.path, err)
+		*slot.line = old
 		return writeRecord(*rec)
 	}
 	say(p.out, "agterm hook: written\n")
-	return reloadHooks(call, p, rec)
+	return reloadHooks(call, p, rec, h)
 }
 
 // reloadHooks makes agterm read the line just added. A line agterm does not
 // take is taken back.
-func reloadHooks(call func() (context.Context, context.CancelFunc), p prompter, rec *Record) error {
+func reloadHooks(call func() (context.Context, context.CancelFunc), p prompter, rec *Record, h hookSpec) error {
+	slot := h.slot(rec)
 	c, cancel := call()
 	defer cancel()
 	if err := agtermCtl.HooksReload(c); err != nil {
@@ -202,13 +250,13 @@ func reloadHooks(call func() (context.Context, context.CancelFunc), p prompter, 
 	if err != nil {
 		return nil
 	}
-	data, err := os.ReadFile(rec.HooksPath)
+	data, err := os.ReadFile(*slot.path)
 	if err != nil {
 		return nil
 	}
 	lines := strings.Split(string(data), "\n")
 	for i, l := range slices.Backward(lines) {
-		if l != rec.HookLine {
+		if l != *slot.line {
 			continue
 		}
 		why, refused := hooks.Refused[i+1]
@@ -216,36 +264,36 @@ func reloadHooks(call func() (context.Context, context.CancelFunc), p prompter, 
 			return nil
 		}
 		say(p.out, "agterm hook: agterm does not take the line (%s): taken back\n", why)
-		if !removeHook(p, *rec) {
+		if !removeHook(p, *rec, h) {
 			return nil
 		}
-		rec.clearHook()
+		slot.clear()
 		return writeRecord(*rec)
 	}
 	return nil
 }
 
 // hookAlone says hooks.conf is left alone, why, and the line to add by hand.
-func hookAlone(p prompter, path, why, line string) {
-	say(p.out, "agterm hook: %s left alone (%s). To be told, at agterm's launch, which projects qm up restores, add to it:\n  %s\n", path, why, line)
+func hookAlone(p prompter, path, why, line string, h hookSpec) {
+	say(p.out, "agterm hook: %s left alone (%s). So that %s, add to it:\n  %s\n", path, why, h.offer, line)
 }
 
-// hooked is the line of hooks.conf that runs qm up note at agterm's launch
+// hooked is the line of hooks.conf that runs h's command on h's event
 // already ("" when none does), the last one if several do.
-func hooked(conf []byte) string {
+func (h hookSpec) hooked(conf []byte) string {
 	found := ""
 	for l := range bytes.Lines(conf) {
 		f := strings.Fields(string(l))
-		if len(f) > 2 && f[0] == "on" && f[1] == hookEvent && strings.Contains(strings.Join(f, " "), " up note --notify") {
+		if len(f) > 2 && f[0] == "on" && f[1] == h.event && strings.Contains(strings.Join(f, " "), h.args) {
 			found = strings.TrimRight(string(l), "\r\n")
 		}
 	}
 	return found
 }
 
-// clearHook forgets the hook line in r.
-func (r *Record) clearHook() {
-	r.HooksPath, r.HookLine, r.HookBefore, r.HookCreated = "", "", "", false
+// clear forgets the hook line in its record.
+func (s hookSlot) clear() {
+	*s.path, *s.line, *s.before, *s.created = "", "", "", false
 }
 
 // writableDir is an error when a file cannot be made in dir.
@@ -335,23 +383,24 @@ func editHook(path, old, line string) (left []byte, err error) {
 // the line break init put before it only while the rest is what init found,
 // and the file only when init created it and nothing else is in it. agterm
 // then reads the file again. It reports whether the line is gone.
-func removeHook(p prompter, rec Record) bool {
-	path := rec.HooksPath
-	left, err := editHook(path, rec.HookLine, "")
+func removeHook(p prompter, rec Record, h hookSpec) bool {
+	slot := h.slot(&rec)
+	path := *slot.path
+	left, err := editHook(path, *slot.line, "")
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return true
-	case err == nil && len(left) == 0 && rec.HookCreated:
+	case err == nil && len(left) == 0 && *slot.created:
 		err = os.Remove(path)
 	case err == nil && len(left) == 0:
 		err = os.Truncate(path, 0)
-	case err == nil && rec.HookBefore != "":
-		if was := bytes.TrimSuffix(left, []byte("\n")); sha(was) == rec.HookBefore {
+	case err == nil && *slot.before != "":
+		if was := bytes.TrimSuffix(left, []byte("\n")); sha(was) == *slot.before {
 			err = os.Truncate(path, int64(len(was)))
 		}
 	}
 	if err != nil {
-		say(p.out, "agterm hook: %s left alone (%v); the line init added was:\n  %s\n", path, err, rec.HookLine)
+		say(p.out, "agterm hook: %s left alone (%v); the line init added was:\n  %s\n", path, err, *slot.line)
 		return errors.Is(err, errNoLine)
 	}
 	say(p.out, "agterm hook: removed from %s\n", path)

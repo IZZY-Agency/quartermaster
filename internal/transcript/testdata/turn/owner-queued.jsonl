@@ -1,0 +1,4 @@
+{"type":"user","origin":{"kind":"task-notification"},"turnOrigin":"task_notification","message":{"role":"user","content":"<task-notification></task-notification>"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Working on it."}]}}
+{"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":"Use three tries."}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Working on it."}]}}

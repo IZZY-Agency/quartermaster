@@ -1,0 +1,4 @@
+{"type":"user","origin":{"kind":"human"},"promptSource":"typed","turnOrigin":"human","message":{"role":"user","content":"Add a retry to the upload client."}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"The client has no retry yet."}]}}
+{"type":"user","isMeta":true,"origin":{"kind":"peer","name":"worker-a"},"turnOrigin":"peer","message":{"role":"user","content":"A message from worker-a: the client PR is open."}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"The client has no retry yet."}]}}

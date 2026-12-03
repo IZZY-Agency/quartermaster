@@ -7,9 +7,12 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/IZZY-Agency/quartermaster/internal/plain"
+	"github.com/IZZY-Agency/quartermaster/internal/questions"
+	"github.com/IZZY-Agency/quartermaster/internal/spawn"
 	"github.com/IZZY-Agency/quartermaster/internal/up"
 )
 
@@ -25,11 +28,14 @@ type Snapshot struct {
 }
 
 // Mark is what watches reported about one worker: the stop (its turn's
-// end, Unix nanoseconds), the silence (the activity it was measured from)
-// and the disappearance (the session id that went).
+// end, Unix nanoseconds), the silence and the long wait (the activity each
+// was measured from) and the disappearance (the session id that went).
 type Mark struct {
-	Stop   int64  `json:"stop,omitempty"`
-	Silent int64  `json:"silent,omitempty"`
+	Stop   int64 `json:"stop,omitempty"`
+	Silent int64 `json:"silent,omitempty"`
+	// Waited is the long wait that was reported: the activity the wait was
+	// measured from.
+	Waited int64  `json:"waited,omitempty"`
 	Gone   string `json:"gone,omitempty"`
 	// GoneAt is when the disappearance was claimed (Unix nanoseconds); a
 	// mark without one is older than any snapshot.
@@ -37,6 +43,9 @@ type Mark struct {
 	// Tint is the tint a watch last gave the worker's tab, in the store of the
 	// tints (Deps.Tints) only.
 	Tint TintMark `json:"tint,omitzero"`
+	// Answered is a question's answer that was reported (its answered_at, Unix
+	// nanoseconds), under the key questionKey(id).
+	Answered int64 `json:"answered,omitempty"`
 }
 
 // Marks holds the marks by worker session id (Row.SessionID).
@@ -58,6 +67,8 @@ func event(r Row) (Mark, bool) {
 		return Mark{Stop: r.StopAt.UnixNano()}, true
 	case Silent:
 		return Mark{Silent: r.Activity.UnixNano()}, true
+	case LongWait:
+		return Mark{Waited: r.waitFrom().UnixNano()}, true
 	case Gone:
 		return Mark{Gone: r.Current}, true
 	}
@@ -76,6 +87,9 @@ func (m Marks) reported(r Row) bool {
 		return got.Stop == e.Stop
 	case Silent:
 		return got.Silent == e.Silent
+	case LongWait:
+		// A claim of an older wait than the stored one is no new report.
+		return got.Waited >= e.Waited
 	}
 	return got.Gone == e.Gone
 }
@@ -89,6 +103,8 @@ func (m Marks) set(r Row, now time.Time) {
 		got.Stop = e.Stop
 	case Silent:
 		got.Silent = e.Silent
+	case LongWait:
+		got.Waited = e.Waited
 	case Gone:
 		got.Gone, got.GoneAt = e.Gone, now.UnixNano()
 	}
@@ -113,6 +129,9 @@ func (m Marks) supersede(r Row, observed time.Time) bool {
 		}
 		if got.Silent != 0 && at > got.Silent {
 			got.Silent = 0
+		}
+		if got.Waited != 0 && at > got.Waited {
+			got.Waited = 0 // a write after the wait began: it is another wait now
 		}
 	}
 	if got.Gone != "" && observed.UnixNano() > got.GoneAt {
@@ -157,6 +176,10 @@ type Options struct {
 	// before it prints a check-in of the workers still unfinished and ends
 	// (0: no check-in); the timeout caps it.
 	Checkin time.Duration
+	// DoneReminder is how long a worker must have been stopped, and reported,
+	// for the watch to name the command that closes it (0: never). It is a line
+	// of text, no event.
+	DoneReminder time.Duration
 }
 
 // Deps is what a watch reads and writes through. Snapshot, the marks and
@@ -178,6 +201,13 @@ type Deps struct {
 	// target (both may be ""); nil says nothing. It is asked at a check-in
 	// only, for the workers it lists.
 	Doing func(r Row) (tool, target string)
+	// Questions reads the project's questions (questions.List); nil reads
+	// none. A watch by name never calls it. It must give up when ctx ends.
+	Questions func(ctx context.Context) ([]questions.Question, error)
+	// Answers keeps the marks of the answers reported (Mark.Answered), apart
+	// from Marks: a watch of an older qm rewrites Marks without that field.
+	// Nil keeps them in Marks.
+	Answers MarkStore
 	// Notify sends an event line through the user's notifier.
 	Notify func(ctx context.Context, text string) error
 	Home   string
@@ -283,8 +313,25 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 	if err := w.clearLive(ctx, rows, marks, observed); err != nil {
 		return false, err
 	}
+	// The end of ctx during the reading is seen by report, which leaves the
+	// events it does not reach to the next watch.
+	qs, qPending := w.readQuestions(ctx)
 	if marks, err = w.d.Marks.Load(); err != nil {
 		marks = Marks{}
+	}
+	open := openQuestions(qs)
+	var answers []questions.Question
+	if len(qs) > 0 {
+		answered := marks
+		if w.d.Answers != nil {
+			if answered, err = w.d.Answers.Load(); err != nil {
+				answered = Marks{}
+			}
+		}
+		answers = newAnswers(qs, answered)
+	}
+	if len(open) > 0 {
+		w.waitedAnswers = true
 	}
 	labels := map[string]string{}
 	var events []Row
@@ -293,13 +340,13 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 	var stopped []Row // named workers reported stopped: waited for to start again
 	for _, r := range rows {
 		switch r.State {
-		case Working, Waiting, Silent, Unknown:
+		case Working, Waiting, LongWait, Silent, Unknown:
 			// A silent worker lives, so it can still stop, go silent again or
 			// go away after its silence was reported.
 			left++
 		}
 		switch r.State {
-		case Working, Waiting, Silent:
+		case Working, Waiting, LongWait, Silent:
 			alive++
 		}
 		_, isEvent := event(r)
@@ -316,13 +363,22 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 	}
 	if first {
 		w.print(Table(rows, labels, w.d.Home))
+		if left > 0 {
+			w.print(QuestionsLine(open))
+		}
 	}
-	if len(events) > 0 {
+	if len(events) > 0 || len(answers) > 0 {
 		claimed, err := w.report(ctx, events)
+		if err == nil {
+			var n int
+			n, err = w.reportAnswers(ctx, answers)
+			claimed += n
+		}
 		if claimed > 0 {
 			// Another watch's events are theirs; the table shows them. The
 			// timeout after a report is no news: the report is the result.
 			w.print(Table(rows, labels, w.d.Home))
+			w.print(w.reminders(rows, labels))
 			if errors.Is(err, errTimeout) {
 				err = nil
 			}
@@ -342,15 +398,41 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 		w.awaiting = true
 		return false, nil
 	}
+	if left == 0 && len(open) > 0 {
+		// An open question is waited for like a working worker; a check-in is
+		// about workers, so there is none.
+		if !w.forAnswers {
+			what := "no worker left to wait for"
+			if first {
+				what = "no worker to wait for"
+			}
+			w.print(fmt.Sprintf("qm watch: %s; waiting for %s\n", what, waitingForAnswers(open)))
+		}
+		w.forAnswers = true
+		return false, nil
+	}
+	w.forAnswers = false
+	if left == 0 && qPending {
+		// No reading of the questions yet: an open one may be there.
+		if !w.folderNoted {
+			w.folderNoted = true
+			w.print("qm watch: waiting for the question folder to be read\n")
+		}
+		return false, nil
+	}
 	if left == 0 {
 		for _, r := range stopped {
 			if _, ok := w.awaited[r.SessionID]; ok {
 				w.print(fmt.Sprintf("qm watch: %s did not start working within %v\n", plain.Text(r.Name), w.o.WaitStart))
 			}
 		}
-		if first {
+		w.print(w.reminders(rows, labels))
+		switch {
+		case first:
 			w.print("qm watch: no worker to wait for\n")
-		} else {
+		case w.waitedAnswers:
+			w.print("qm watch: no worker or open question left to wait for\n")
+		default:
 			w.print("qm watch: no worker left to wait for\n")
 		}
 		return true, nil
@@ -360,7 +442,7 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 		if left, ok := w.left(w.start); ok && left <= 0 {
 			return false, nil
 		}
-		w.print(w.checkin(rows, labels))
+		w.print(w.checkin(rows, labels) + QuestionsLine(open) + w.reminders(rows, labels))
 		return true, nil
 	}
 	return false, nil
@@ -377,7 +459,7 @@ func (w *watcher) checkin(rows []Row, labels map[string]string) string {
 	var open []Row
 	for _, r := range rows {
 		switch r.State {
-		case Working, Waiting, Silent, Unknown:
+		case Working, Waiting, LongWait, Silent, Unknown:
 			open = append(open, r)
 		}
 	}
@@ -433,6 +515,15 @@ type watcher struct {
 	awaited  map[string]int64
 	awaiting bool
 	tints    tinter
+	// qNoted: a failed reading of the questions was noted; lastQs is the last
+	// good reading; forAnswers: the last check waited for answers alone;
+	// waitedAnswers: a check of this watch saw an open question.
+	qNoted        bool
+	qKnown        bool // a reading of the questions came
+	folderNoted   bool
+	lastQs        []questions.Question
+	forAnswers    bool
+	waitedAnswers bool
 }
 
 // left is the time to the timeout; ok is false without one.
@@ -562,7 +653,7 @@ func (w *watcher) note(s string) {
 func (w *watcher) clearLive(ctx context.Context, rows []Row, marks Marks, observed time.Time) error {
 	var back []Row
 	for _, r := range rows {
-		if _, ok := marks[r.SessionID]; ok && (r.State == Working || r.State == Waiting || r.State == Silent) {
+		if _, ok := marks[r.SessionID]; ok && (r.State == Working || r.State == Waiting || r.State == LongWait || r.State == Silent) {
 			back = append(back, r)
 		}
 	}
@@ -659,6 +750,8 @@ func (w *watcher) line(r Row) string {
 		s = fmt.Sprintf("%s stopped %s ago", r.Name, Duration(r.Since))
 	case Silent:
 		return fmt.Sprintf("%s silent for %d min", r.Name, int(r.Since/time.Minute))
+	case LongWait:
+		return waitedText(r)
 	default:
 		s = r.Name + " gone"
 	}
@@ -678,6 +771,8 @@ func notice(r Row) string {
 		s = r.Name + " stopped"
 	case Silent:
 		return fmt.Sprintf("%s silent for %d min", r.Name, int(r.Since/time.Minute))
+	case LongWait:
+		return waitedText(r)
 	default:
 		s = r.Name + " gone"
 	}
@@ -685,6 +780,49 @@ func notice(r Row) string {
 		s += "; handoff note written"
 	}
 	return s
+}
+
+// waitedText is a long wait as an event's text: it is no silence, the worker
+// waits on a task of its own. r.Name is already plain.
+func waitedText(r Row) string {
+	return fmt.Sprintf("%s waited %d min on its own task", r.Name, int(r.Since/time.Minute))
+}
+
+// reminders is one line for each worker that stopped, was reported, has stayed
+// stopped for longer than Options.DoneReminder and is still among the project's
+// unfinished workers (a worker marked done is not in rows), with the command
+// that closes it. It is no event: it marks nothing and wakes nobody, and it
+// reads no network. "" when there is none.
+func (w *watcher) reminders(rows []Row, labels map[string]string) string {
+	if w.o.DoneReminder <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range rows {
+		if r.State != Stopped || labels[r.SessionID] != "reported" || r.Since <= w.o.DoneReminder {
+			continue
+		}
+		// The command is for a shell: only a name qm itself could have given, and
+		// that no other worker of the project shares (qm up done would pick the
+		// newer one), is written into it.
+		if !spawn.ValidName(r.Name) || countNamed(rows, r.Name) != 1 {
+			continue
+		}
+		name := r.Name
+		fmt.Fprintf(&b, "qm watch: %s stopped %s ago and is still open: `qm up done %s` closes it once its work is accepted (`qm finish %s` once its pull request is merged)\n", name, Duration(r.Since), name, name)
+	}
+	return b.String()
+}
+
+// countNamed is how many of rows are named name.
+func countNamed(rows []Row, name string) int {
+	n := 0
+	for _, r := range rows {
+		if r.Name == name {
+			n++
+		}
+	}
+	return n
 }
 
 func (w *watcher) print(s string) { _, _ = io.WriteString(w.d.Out, s) }

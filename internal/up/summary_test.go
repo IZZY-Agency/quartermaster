@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/IZZY-Agency/quartermaster/internal/questions"
 	"github.com/IZZY-Agency/quartermaster/internal/spawn"
 	"github.com/IZZY-Agency/quartermaster/internal/transcript"
 )
@@ -64,6 +65,7 @@ func TestSummaryNoNoteNoGit(t *testing.T) {
 		"## Previous coordinator's handoff note\nnone\n",
 		"## The owner's last messages\nnone\n",
 		"## Git\nnone\n",
+		"## Open questions to the owner\nnone\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("summary lacks %q:\n%s", want, got)
@@ -71,6 +73,32 @@ func TestSummaryNoNoteNoGit(t *testing.T) {
 	}
 	if strings.Contains(got, "- branch") || strings.Contains(got, "worktrees") {
 		t.Errorf("git rows without facts:\n%s", got)
+	}
+}
+
+func TestSummaryOpenQuestions(t *testing.T) {
+	in := summaryInput()
+	in.Questions = []questions.Question{
+		{ID: "0snx1ab", Title: "Which retry policy?", Created: now.Add(-90 * time.Minute)},
+		{ID: "0snx1ac", Title: "Ship \x1b[31mnow|later\nor not", Blocking: true, Created: now.Add(-3 * time.Minute)},
+	}
+	got := Summary(in)
+	want := "## Open questions to the owner\n" +
+		"They wait in qm's list (`qm questions`); the owner answers there, not in this tab.\n\n" +
+		"- 0snx1ac (3m, blocking): Ship [31mnow|later or not\n" +
+		"- 0snx1ab (1h): Which retry policy?\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("summary lacks %q:\n%s", want, got)
+	}
+}
+
+func TestSummaryUnreadableQuestions(t *testing.T) {
+	in := summaryInput()
+	in.QuestionsUnreadable = 2
+	got := Summary(in)
+	want := "## Open questions to the owner\n2 question file(s) could not be read, and may hold open questions: run `qm questions` to see which.\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("summary lacks %q:\n%s", want, got)
 	}
 }
 

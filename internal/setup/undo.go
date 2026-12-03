@@ -46,7 +46,20 @@ func Undo(_ context.Context, s Streams, o Options) error {
 		}
 	}
 
-	hookLeft := rec.HookLine != "" && !removeHook(p, rec)
+	// Which line init added first, and so whether it made the file or put
+	// a line break before its line, depends on the runs: with both lines in
+	// one file, the first removed carries neither, and the last one both.
+	msgRec, launchRec := rec, rec
+	if rec.MsgHookLine != "" && rec.HookLine != "" && rec.MsgHooksPath == rec.HooksPath {
+		msgRec.MsgHookCreated, msgRec.MsgHookBefore = false, ""
+		launchRec.HookCreated = rec.HookCreated || rec.MsgHookCreated
+		if launchRec.HookBefore == "" {
+			launchRec.HookBefore = rec.MsgHookBefore
+		}
+	}
+	msgLeft := rec.MsgHookLine != "" && !removeHook(p, msgRec, messageHook)
+	launchLeft := rec.HookLine != "" && !removeHook(p, launchRec, launchHook)
+	hookLeft := msgLeft || launchLeft
 
 	cfgPath, _ := config.Path()
 	for _, path := range slices.Backward(rec.Created) {
@@ -70,9 +83,19 @@ func Undo(_ context.Context, s Streams, o Options) error {
 	}
 	if hookLeft {
 		// Kept for a later undo: the line is still in hooks.conf.
-		kept := Record{
-			SettingsPath: rec.SettingsPath, Time: rec.Time,
-			HooksPath: rec.HooksPath, HookLine: rec.HookLine, HookBefore: rec.HookBefore, HookCreated: rec.HookCreated,
+		kept := Record{SettingsPath: rec.SettingsPath, Time: rec.Time}
+		// What a line that is gone owned passes to the one left.
+		if launchLeft {
+			kept.HooksPath, kept.HookLine, kept.HookBefore, kept.HookCreated = rec.HooksPath, rec.HookLine, launchRec.HookBefore, launchRec.HookCreated
+		}
+		if msgLeft {
+			kept.MsgHooksPath, kept.MsgHookLine, kept.MsgHookBefore, kept.MsgHookCreated = rec.MsgHooksPath, rec.MsgHookLine, rec.MsgHookBefore, rec.MsgHookCreated
+			if !launchLeft && rec.HooksPath == rec.MsgHooksPath {
+				kept.MsgHookCreated = rec.HookCreated || rec.MsgHookCreated
+				if kept.MsgHookBefore == "" {
+					kept.MsgHookBefore = rec.HookBefore
+				}
+			}
 		}
 		if err := writeRecord(kept); err != nil {
 			return err

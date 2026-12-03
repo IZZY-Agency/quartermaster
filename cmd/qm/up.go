@@ -48,7 +48,9 @@ const upUsage = `usage:
   note       list, from any folder, the projects whose sessions ended with no
              qm down, and the line that restores each; start nothing. With
              --notify, send their names as one agterm notification, once no
-             session is starting any more (for an agterm app.launched hook)
+             session is starting any more, and bring the Questions rows up to date
+             and make the missing ones (qm questions rows; for an agterm
+             app.launched hook)
   --adopt    first run: adopt the live Claude sessions in the project's
              folders without asking; the coordinator is the session running
              qm up, else the one session in the project root that no worker
@@ -1109,7 +1111,10 @@ var upDoneRows = func(id string, marked []string) (map[string]watch.Row, error) 
 	for _, s := range marked {
 		delete(p.Done, s)
 	}
-	snap, err := readWorkersOf(p, silent)
+	// No long-wait bound: the rows are read for what closing a tab needs, and
+	// a waiting worker and a long-waiting one are left open alike. A wrong
+	// watch.waiting_minutes must not keep a stopped tab open.
+	snap, err := readWorkersOf(p, silent, 0)
 	if err != nil {
 		return nil, err
 	}

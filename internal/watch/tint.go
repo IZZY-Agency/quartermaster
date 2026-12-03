@@ -29,6 +29,8 @@ func tintState(r Row) (st State, ok bool) {
 	switch r.State {
 	case Working, Waiting:
 		return Working, true
+	case LongWait:
+		return Silent, true // a long wait needs the owner's eye, as silence does
 	case Stopped, Silent, Gone:
 		return r.State, true
 	}
@@ -48,7 +50,7 @@ func (got TintMark) outdated(r Row, observed time.Time) bool {
 		return true
 	}
 	st, _ := tintState(r)
-	return got.State == Silent && st == Working && r.Activity.UnixNano() <= got.Activity
+	return got.State == Silent && st == Working && r.waitFrom().UnixNano() <= got.Activity
 }
 
 const (
@@ -146,7 +148,7 @@ func (w *watcher) tint(ctx context.Context, rows []Row, observed time.Time) {
 			}
 			st, _ := tintState(r)
 			t.shown[key(r)] = st
-			m[r.SessionID] = Mark{Tint: TintMark{State: st, Activity: r.Activity.UnixNano(), At: observed.UnixNano()}}
+			m[r.SessionID] = Mark{Tint: TintMark{State: st, Activity: r.waitFrom().UnixNano(), At: observed.UnixNano()}}
 			changed = true
 		}
 		return changed

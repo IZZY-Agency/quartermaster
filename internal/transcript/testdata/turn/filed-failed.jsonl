@@ -1,0 +1,4 @@
+{"type":"user","isMeta":true,"origin":{"kind":"peer","name":"worker-a"},"turnOrigin":"peer","message":{"role":"user","content":"A message from worker-a: PR 7 is open."}}
+
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"qm ask /tmp/q1.json"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","is_error":true,"tool_use_id":"t1","content":"Exit code 1\nfiled question 0bad0001: refused"}]}}

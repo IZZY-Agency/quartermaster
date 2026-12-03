@@ -13,6 +13,7 @@ import (
 
 	"github.com/IZZY-Agency/quartermaster/internal/paths"
 	"github.com/IZZY-Agency/quartermaster/internal/plain"
+	"github.com/IZZY-Agency/quartermaster/internal/questions"
 	"github.com/IZZY-Agency/quartermaster/internal/spawn"
 )
 
@@ -94,6 +95,10 @@ type SummaryInput struct {
 	OwnerMessages []string
 	Git           GitFacts
 	Now           time.Time
+	// Questions are the project's open questions to the owner (qm ask).
+	Questions []questions.Question
+	// QuestionsUnreadable counts the question files that could not be read.
+	QuestionsUnreadable int
 }
 
 // Summary is the restart summary of spec 7, the first prompt of a fresh
@@ -139,6 +144,27 @@ func Summary(in SummaryInput) string {
 			}
 			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n",
 				cell(s.Name), cell(state), cell(orDash(s.Branch)), cell(orDash(prOf(in.Git.OpenPRs, s.Branch))), last, ctxk, cell(did))
+		}
+	}
+
+	b.WriteString("\n## Open questions to the owner\n")
+	if in.QuestionsUnreadable > 0 {
+		fmt.Fprintf(&b, "%d question file(s) could not be read, and may hold open questions: run `qm questions` to see which.\n", in.QuestionsUnreadable)
+	}
+	if len(in.Questions) == 0 {
+		if in.QuestionsUnreadable == 0 {
+			b.WriteString("none\n")
+		}
+	} else {
+		qs := slices.Clone(in.Questions)
+		questions.Sort(qs)
+		b.WriteString("They wait in qm's list (`qm questions`); the owner answers there, not in this tab.\n\n")
+		for _, q := range qs {
+			blocking := ""
+			if q.Blocking {
+				blocking = ", blocking"
+			}
+			fmt.Fprintf(&b, "- %s (%s%s): %s\n", q.ID, questions.Age(in.Now.Sub(q.Created)), blocking, oneLine(q.Title))
 		}
 	}
 

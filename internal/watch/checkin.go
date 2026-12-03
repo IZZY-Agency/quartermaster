@@ -27,11 +27,11 @@ func Checkin(rows []Row, labels map[string]string, now time.Time, after time.Dur
 		noun = "worker"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "qm watch: check-in after %s, not an event (nothing stopped, went silent or went away); %d %s unfinished\n", Duration(after), len(rows), noun)
+	fmt.Fprintf(&b, "qm watch: check-in after %s, not an event (nothing stopped, went silent, waited too long or went away); %d %s unfinished\n", Duration(after), len(rows), noun)
 	lines := [][]string{{"NAME", "STATE", "AGE", "LAST WRITE", "CONTEXT", "DOING"}}
 	for _, r := range rows {
 		state := string(r.State)
-		if r.State == Waiting && !r.WaitingAt.IsZero() {
+		if (r.State == Waiting || r.State == LongWait) && !r.WaitingAt.IsZero() {
 			state += " " + Duration(max(now.Sub(r.WaitingAt), 0))
 		}
 		if l := labels[r.SessionID]; l != "" {

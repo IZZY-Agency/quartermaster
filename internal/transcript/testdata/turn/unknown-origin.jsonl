@@ -1,0 +1,4 @@
+{"type":"user","origin":{"kind":"human"},"promptSource":"typed","turnOrigin":"human","message":{"role":"user","content":"Add a retry to the client."}}
+
+{"type":"user","turnOrigin":"unknown","message":{"role":"user","content":"Look at this."}}
+

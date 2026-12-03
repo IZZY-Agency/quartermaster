@@ -13,6 +13,7 @@ import (
 	"github.com/IZZY-Agency/quartermaster/internal/claudecode"
 	"github.com/IZZY-Agency/quartermaster/internal/paths"
 	"github.com/IZZY-Agency/quartermaster/internal/policy"
+	"github.com/IZZY-Agency/quartermaster/internal/questions"
 	"github.com/IZZY-Agency/quartermaster/internal/route"
 	"github.com/IZZY-Agency/quartermaster/internal/spawn"
 	"github.com/IZZY-Agency/quartermaster/internal/transcript"
@@ -164,6 +165,15 @@ func writeSummary(p *Project, steps []Step, s Step, d Deps) (string, error) {
 	if s.Transcript != "" {
 		// Without the owner's messages the summary still serves; it says "none".
 		in.OwnerMessages, _ = transcript.OwnerMessages(s.Transcript, summaryMessages, summaryMessageLen)
+	}
+	// A question file that cannot be read is left out and counted: the
+	// summary still serves, and qm questions names the file.
+	qs, bad := questions.List(p.ID)
+	in.QuestionsUnreadable = len(bad)
+	for _, q := range qs {
+		if q.State == questions.StateOpen {
+			in.Questions = append(in.Questions, q)
+		}
 	}
 	return WriteSummary(p.ID, Summary(in))
 }

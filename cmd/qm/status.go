@@ -21,6 +21,7 @@ import (
 	"github.com/IZZY-Agency/quartermaster/internal/paths"
 	"github.com/IZZY-Agency/quartermaster/internal/plain"
 	"github.com/IZZY-Agency/quartermaster/internal/providers"
+	"github.com/IZZY-Agency/quartermaster/internal/questions"
 	"github.com/IZZY-Agency/quartermaster/internal/setup"
 	"github.com/IZZY-Agency/quartermaster/internal/watch"
 )
@@ -49,6 +50,21 @@ type statusReport struct {
 	// Workers are the unfinished workers of the working folder's project;
 	// nil outside a project or without workers.
 	Workers *workersReport `json:"workers,omitempty"`
+	// Questions counts the open questions of the working folder's project;
+	// nil outside a project or without open questions.
+	Questions *questionsReport `json:"questions,omitempty"`
+}
+
+// questionsReport is the Questions line: how many questions are open and how
+// many of them block, or why they could not be read.
+type questionsReport struct {
+	Project  string `json:"project"`
+	Open     int    `json:"open"`
+	Blocking int    `json:"blocking"`
+	// Note says some question files could not be read: the counts are of the
+	// others.
+	Note  string `json:"note,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 // workersReport is the Workers section: the project's workers and their
@@ -118,6 +134,7 @@ func buildStatus(ctx context.Context, cfg config.Config) statusReport {
 		r.Rules[n] = cfg.Rule(n)
 	}
 	r.Workers = statusWorkers(cfg)
+	r.Questions = statusQuestions()
 	if dir, err := paths.ClaudeDir(); err == nil {
 		r.AutoCompactWindow = autoCompactWindow(filepath.Join(dir, "settings.json"))
 	}
@@ -236,6 +253,49 @@ func writeStatus(w io.Writer, r statusReport) {
 		home, _ := os.UserHomeDir()
 		p("%s", watch.Table(wr.Rows, nil, home))
 	}
+
+	switch q := r.Questions; {
+	case q == nil:
+	case q.Error != "":
+		p("Questions: %s\n", plain.Text(q.Error))
+	default:
+		p("Questions: %d open, %d blocking (qm questions lists them)\n", q.Open, q.Blocking)
+		if q.Note != "" {
+			p("  note: %s\n", plain.Text(q.Note))
+		}
+	}
+}
+
+// statusQuestions builds the Questions line; nil outside a project or
+// without open questions. A folder that cannot be read is the line's error;
+// a bad file among good ones is left out, as qm questions leaves it out.
+func statusQuestions() *questionsReport {
+	p, ok, err := projectHere()
+	if err != nil || !ok {
+		return nil // the Workers section says why
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), statusWorkersBound)
+	defer cancel()
+	qs, err := (&questionReader{project: p.ID}).read(ctx)
+	if qs == nil && err != nil {
+		return &questionsReport{Project: p.ID, Error: err.Error()}
+	}
+	r := &questionsReport{Project: p.ID}
+	if err != nil {
+		r.Note = "some question files could not be read (qm questions names them)"
+	}
+	for _, q := range qs {
+		if q.State == questions.StateOpen {
+			r.Open++
+			if q.Blocking {
+				r.Blocking++
+			}
+		}
+	}
+	if r.Open == 0 && r.Note == "" {
+		return nil
+	}
+	return r
 }
 
 // statusWorkersBound bounds the Workers section: the process list and the
@@ -257,9 +317,13 @@ func statusWorkers(cfg config.Config) *workersReport {
 	if err != nil {
 		return &workersReport{Project: p.ID, Error: err.Error()}
 	}
+	waiting, err := cfg.WaitingThreshold()
+	if err != nil {
+		return &workersReport{Project: p.ID, Error: err.Error()}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), statusWorkersBound)
 	defer cancel()
-	s, err := workersSnapshot(ctx, p.ID, silent)
+	s, err := workersSnapshotWith(ctx, p.ID, silent, waiting)
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return &workersReport{Project: p.ID, Error: fmt.Sprintf("not read within %v", statusWorkersBound)}

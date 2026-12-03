@@ -257,3 +257,11 @@ func TestTabs(t *testing.T) {
 		t.Errorf("tabs %+v", got)
 	}
 }
+
+func TestLongWaitIsTintedAsSilentIs(t *testing.T) {
+	r := row("a", LongWait, t0)
+	r.Tab.ID = "tab"
+	if st, ok := tintState(r); !ok || st != Silent {
+		t.Fatalf("got %q %v", st, ok)
+	}
+}

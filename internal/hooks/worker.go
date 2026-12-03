@@ -55,7 +55,10 @@ var hookTimeout = 20 * time.Second
 type call struct {
 	in   Input
 	cfg  config.Config
-	mode string // on or note; an off rule is never called
+	mode string // on or note; an off rule is never called, unless its also switch is on
+	// also is the mode of the rule's second switch (rule.also): on, note or
+	// off.
+	also string
 	st   *State // the session's state, for stateful rules only
 	// ask and gate are Jev and the privacy gate, for usesJev and needsKey
 	// rules only; ask nil means Jev is off (no TypeSafe key).
@@ -72,6 +75,11 @@ type result struct {
 	updated map[string]any
 	// explain is what a rewrite becomes in note mode.
 	explain string
+	// mode, when set, replaces the mode the verdict is rendered in: the
+	// switch of the decision that gave it, and rule the name of its rule, for
+	// the log.
+	mode string
+	rule string
 }
 
 // rule is one hook. track, when set, runs on the session state even when
@@ -80,7 +88,11 @@ type result struct {
 // usesJev rules get Jev and the privacy gate (ask nil when there is no
 // key); needsKey rules return at once without a TypeSafe key, whether or not
 // they call Jev themselves (the feedback hooks hand the work to the analyzer).
+// also names a second switch the hook decides under (the ask gate's
+// question-list): the hook runs when either switch is on, and a verdict is
+// rendered in the mode of the switch that gave it (result.mode).
 type rule struct {
+	also        string
 	stateful    bool
 	coordinator bool
 	usesJev     bool
@@ -106,7 +118,7 @@ var rules = map[string]rule{
 	"turn-stop":  {run: turnStop},
 	// Coordinator rules (coordinator.go); reviewer-model is in both plugins.
 	"reviewer-model":   {usesJev: true, run: reviewerModel},
-	"ask-gate":         {coordinator: true, usesJev: true, needsKey: true, run: askGate},
+	"ask-gate":         {coordinator: true, usesJev: true, also: "question-list", run: askGate},
 	"feedback":         {coordinator: true, needsKey: true, run: feedback},
 	"feedback-deliver": {coordinator: true, needsKey: true, run: feedbackDeliver},
 	"merge-note":       {coordinator: true, run: mergeNote},
@@ -116,8 +128,11 @@ var rules = map[string]rule{
 // Names lists the hook names, sorted.
 func Names() []string {
 	out := make([]string, 0, len(rules))
-	for n := range rules {
+	for n, r := range rules {
 		out = append(out, n)
+		if r.also != "" {
+			out = append(out, r.also)
+		}
 	}
 	sort.Strings(out)
 	return out
@@ -181,14 +196,15 @@ func handle(name string, r rule, in Input, cfg config.Config) ([]byte, error) {
 	if r.coordinator && os.Getenv("QM_ROLE") != "" {
 		return nil, nil
 	}
-	mode := cfg.Rule(name)
-	if mode != "on" && mode != "note" {
-		mode = "off"
+	mode := ruleMode(cfg, name)
+	also := "off"
+	if r.also != "" {
+		also = ruleMode(cfg, r.also)
 	}
-	if mode == "off" && r.track == nil {
+	if mode == "off" && also == "off" && r.track == nil {
 		return nil, nil
 	}
-	c := &call{in: in, cfg: cfg, mode: mode}
+	c := &call{in: in, cfg: cfg, mode: mode, also: also}
 	if r.usesJev || r.needsKey {
 		if c.ask, c.gate = jev(cfg); c.ask == nil && r.needsKey {
 			return nil, nil
@@ -201,7 +217,7 @@ func handle(name string, r rule, in Input, cfg config.Config) ([]byte, error) {
 			if r.track != nil {
 				r.track(s, in)
 			}
-			if mode == "off" {
+			if mode == "off" && also == "off" {
 				return nil
 			}
 			c.st = s
@@ -221,13 +237,28 @@ func handle(name string, r rule, in Input, cfg config.Config) ([]byte, error) {
 			logRecord(in, "error", name, "", nerr.Error())
 		}
 	}
+	if res.mode != "" {
+		mode = res.mode
+	}
 	if in.HookEventName == "Stop" && mode == "note" && res.deny != "" {
 		// Any Stop output makes Claude continue, so a note would act as a
 		// block: note mode lets the stop through and only logs it.
-		logRecord(in, "guard", name, "stop-allowed", res.deny)
+		logName := name
+		if res.rule != "" {
+			logName = res.rule
+		}
+		logRecord(in, "guard", logName, "stop-allowed", res.deny)
 		return nil, nil
 	}
 	return render(in, mode, res)
+}
+
+// ruleMode is a rule's switch as the hooks read it: on, note or off.
+func ruleMode(cfg config.Config, name string) string {
+	if m := cfg.Rule(name); m == "on" || m == "note" {
+		return m
+	}
+	return "off"
 }
 
 // render turns a verdict into hook output; note mode turns a deny or a

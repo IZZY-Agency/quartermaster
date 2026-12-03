@@ -22,6 +22,7 @@ import (
 	"github.com/IZZY-Agency/quartermaster/internal/hooks"
 	"github.com/IZZY-Agency/quartermaster/internal/outcomes"
 	"github.com/IZZY-Agency/quartermaster/internal/paths"
+	"github.com/IZZY-Agency/quartermaster/internal/questions"
 	"github.com/IZZY-Agency/quartermaster/internal/spawn"
 	"github.com/IZZY-Agency/quartermaster/internal/transcript"
 	"github.com/IZZY-Agency/quartermaster/internal/up"
@@ -31,21 +32,44 @@ import (
 const watchUsage = `usage:
   qm watch [--silent DURATION] [--timeout DURATION] [--interval DURATION] [--wait-start DURATION] [--checkin DURATION] [NAME...]
 
-Waits until a worker of this project stops, goes silent or goes away, prints
-why and exits 0. Run it in the background: its exit wakes the coordinator.
+Waits until a worker of this project stops, goes silent, waits too long or
+goes away, or one of its questions is answered, prints why and exits 0. Run it in the background: its exit wakes
+the coordinator.
 A worker that ended its turn while a background task of its own runs, or a
-wakeup is scheduled, is waiting: that is no event, and the watch goes on.
+wakeup is scheduled, is waiting: it is never silent, and the watch goes on.
+After watch.waiting_minutes (60, 0: no bound) the wait is reported once, as
+"NAME waited N min on its own task" (state long-wait); look at the worker's
+tab, the task may hang.
 With names it watches those workers, else every unfinished worker. Each stop,
-silence and disappearance is reported once: a worker already stopped, silent
-or gone at the start is reported at once, unless an earlier watch reported it,
-and then it is listed as (reported), and only a silent one is waited for: it
-can still stop. A watch prints and exits only for the events it reported
-itself.
-When no event comes for the check-in time while a worker works, waits or is
-silent and reported, it prints a check-in instead (one line per unfinished
-worker: state, age, time since its last write, context, its last tool call)
-and exits 0. A check-in is no event and marks nothing; read it, then start
-the watch again.
+silence, long wait and disappearance is reported once: a worker already
+stopped, silent, long-waiting or gone at the start is reported at once, unless
+an earlier watch reported it, and then it is listed as (reported); only a
+silent or long-wait one is waited for, since it can still stop. A watch prints
+and exits only for the events it reported itself.
+When no event comes for the check-in time while a worker works, waits
+(long-wait too) or is silent and reported, it prints a check-in instead (one
+line per unfinished worker: state, age, time since its last write, context,
+its last tool call) and exits 0. A check-in is no event and marks nothing; read
+it, then start the watch again.
+Without names it also waits for the project's open questions (qm ask): an
+open question counts like a working worker. When one is answered in the store
+(qm answer) it prints the answer and exits 0: the question's id and
+title, the chosen option's number and text, the note, what it blocked and its
+issue; the notifier gets the id alone. Each answer is reported once, the same
+way as a stop; one given while no watch ran is reported by the next watch. A
+withdrawn question is no event; when it was the last thing to wait for, the
+watch ends with "no worker or open question left to wait for".
+With open questions and no unfinished worker the watch says it waits for
+their answers and has no check-in (a check-in is about workers); with
+workers, the start and a check-in add one line that counts the open questions
+and names the blocking ones. A watch with names waits for no question.
+A worker that stopped, was reported and has stayed stopped for longer than
+watch.done_reminder_minutes (30, 0: none) without being marked done is named
+in one more line, with the command that closes it (qm up done NAME; qm finish
+NAME once its pull request is merged), with an event, in a check-in, and when
+the watch ends with "no worker left to wait for". It is no event: it wakes
+nobody and marks nothing; run the command when the worker's work is accepted,
+else leave the worker.
 
   --silent DURATION    silence threshold (default: watch.silent_minutes, 10m)
   --timeout DURATION   give up after this long, exit 0 (default: none)
@@ -68,7 +92,7 @@ var (
 var errNoProject = errors.New("no project here")
 
 func init() {
-	commands["watch"] = command{"wait until a worker of this project stops: qm watch [NAME...]", runWatch}
+	commands["watch"] = command{"wait until a worker of this project stops or a question is answered: qm watch [NAME...]", runWatch}
 }
 
 // runWatch runs qm watch. Exit 0 on an event, a timeout or nothing to wait
@@ -130,7 +154,11 @@ func watchExit(err error, sig int, stderr io.Writer) int {
 
 type watchFlags struct {
 	silent, timeout, interval, waitStart, checkin time.Duration
-	names                                         []string
+	// doneReminder is watch.done_reminder_minutes: a setting of the config only.
+	doneReminder time.Duration
+	// waiting is watch.waiting_minutes, also a setting of the config only.
+	waiting time.Duration
+	names   []string
 }
 
 // parseWatch reads flags and names in any order.
@@ -143,7 +171,20 @@ func parseWatch(args []string, cfg config.Config) (watchFlags, error) {
 	if err != nil {
 		return watchFlags{}, err
 	}
-	f := watchFlags{silent: silent, interval: 15 * time.Second, waitStart: 2 * time.Minute, checkin: checkin}
+	// Every watch.* setting must be right, the long-wait bound too (readWorkers
+	// reads it): qm watch does not start with a wrong one.
+	if err := cfg.ValidateWatch(); err != nil {
+		return watchFlags{}, err
+	}
+	reminder, err := cfg.DoneReminder()
+	if err != nil {
+		return watchFlags{}, err
+	}
+	waiting, err := cfg.WaitingThreshold()
+	if err != nil {
+		return watchFlags{}, err
+	}
+	f := watchFlags{waiting: waiting, silent: silent, interval: 15 * time.Second, waitStart: 2 * time.Minute, checkin: checkin, doneReminder: reminder}
 	fl := flag.NewFlagSet("watch", flag.ContinueOnError)
 	fl.SetOutput(io.Discard)
 	fl.DurationVar(&f.silent, "silent", f.silent, "")
@@ -203,20 +244,28 @@ func watchMain(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if err != nil {
 		printLine(stderr, "qm watch: note: %s", tintNotes("", err)[0])
 	}
-	return watch.Run(ctx, watch.Options{Names: f.names, Prefixes: up.Prefixes(cfg, p), Timeout: f.timeout, Start: start, Interval: f.interval, WaitStart: f.waitStart, Checkin: f.checkin}, watch.Deps{
-		Snapshot: func(ctx context.Context) (watch.Snapshot, error) { return workersSnapshot(ctx, p.ID, f.silent) },
-		Now:      watchNow,
-		Sleep:    watchSleep,
-		Marks:    fileMarks{path: marksPath(p.ID)},
+	var readQuestions func(context.Context) ([]questions.Question, error)
+	if len(f.names) == 0 {
+		readQuestions = (&questionReader{project: p.ID, up: &p}).read
+	}
+	return watch.Run(ctx, watch.Options{Names: f.names, Prefixes: up.Prefixes(cfg, p), Timeout: f.timeout, Start: start, Interval: f.interval, WaitStart: f.waitStart, Checkin: f.checkin, DoneReminder: f.doneReminder}, watch.Deps{
+		Snapshot: func(ctx context.Context) (watch.Snapshot, error) {
+			return workersSnapshotWith(ctx, p.ID, f.silent, f.waiting)
+		},
+		Now:   watchNow,
+		Sleep: watchSleep,
+		Marks: fileMarks{path: marksPath(p.ID)},
 		Notify: func(ctx context.Context, text string) error {
 			return hooks.NotifyContext(ctx, cfg, "qm watch", text)
 		},
-		Doing: watchDoing,
-		Tint:  watchTints(p.ID, tints, start),
-		Tints: fileMarks{path: tintMarksPath(p.ID)},
-		Home:  home,
-		Out:   stdout,
-		Err:   stderr,
+		Doing:     watchDoing,
+		Questions: readQuestions,
+		Answers:   fileMarks{path: answerMarksPath(p.ID)},
+		Tint:      watchTints(p.ID, tints, start),
+		Tints:     fileMarks{path: tintMarksPath(p.ID)},
+		Home:      home,
+		Out:       stdout,
+		Err:       stderr,
 	})
 }
 
@@ -267,17 +316,33 @@ func projectHere() (up.Project, bool, error) {
 	return up.ProjectFor(wd)
 }
 
-// workersSnapshot reads the project's workers and their states now, or
-// gives up when ctx ends. The project is read again each time, so a worker
-// marked done or replaced since leaves.
+// workersSnapshot is the watch gate's reading of the project's workers
+// (hooks.ProjectWorkers, whose signature has no waiting bound): the long-wait
+// bound is read from the config.
 func workersSnapshot(ctx context.Context, id string, silent time.Duration) (watch.Snapshot, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return watch.Snapshot{}, err
+	}
+	waiting, err := cfg.WaitingThreshold()
+	if err != nil {
+		return watch.Snapshot{}, err
+	}
+	return workersSnapshotWith(ctx, id, silent, waiting)
+}
+
+// workersSnapshotWith reads the project's workers and their states now, or
+// gives up when ctx ends. The project is read again each time, so a worker
+// marked done or replaced since leaves. A watch fixes both thresholds when it
+// starts, as it does its other settings.
+func workersSnapshotWith(ctx context.Context, id string, silent, waiting time.Duration) (watch.Snapshot, error) {
 	type result struct {
 		s   watch.Snapshot
 		err error
 	}
 	done := make(chan result, 1)
 	go func() {
-		s, err := readWorkers(id, silent)
+		s, err := readWorkers(id, silent, waiting)
 		done <- result{s, err}
 	}()
 	select {
@@ -288,10 +353,10 @@ func workersSnapshot(ctx context.Context, id string, silent time.Duration) (watc
 	}
 }
 
-// readWorkers is workersSnapshot's work. The process list is read only
+// readWorkers is workersSnapshotWith's work. The process list is read only
 // when the project has a worker to show; a failed one makes every state
 // unknown, with the reason as the snapshot's note.
-func readWorkers(id string, silent time.Duration) (watch.Snapshot, error) {
+func readWorkers(id string, silent, waiting time.Duration) (watch.Snapshot, error) {
 	p, ok, err := up.LoadID(id)
 	if err != nil {
 		return watch.Snapshot{}, err
@@ -299,11 +364,11 @@ func readWorkers(id string, silent time.Duration) (watch.Snapshot, error) {
 	if !ok {
 		return watch.Snapshot{}, errNoProject
 	}
-	return readWorkersOf(p, silent)
+	return readWorkersOf(p, silent, waiting)
 }
 
 // readWorkersOf is readWorkers for project p as it is given.
-func readWorkersOf(p up.Project, silent time.Duration) (watch.Snapshot, error) {
+func readWorkersOf(p up.Project, silent, waiting time.Duration) (watch.Snapshot, error) {
 	// With the workers a qm spawn worker that stopped left reserved: they may
 	// run. One still being started is shown once it is logged.
 	starting, err := spawn.ListStarting()
@@ -335,6 +400,7 @@ func readWorkersOf(p up.Project, silent time.Duration) (watch.Snapshot, error) {
 	m := watch.Machine{
 		Now:      watchNow(),
 		Silent:   silent,
+		Waiting:  waiting,
 		Reserved: append([]string{p.Coordinator.ID}, p.PastCoordinators...),
 		Starts:   map[int]time.Time{},
 		Turn:     hookTurn,

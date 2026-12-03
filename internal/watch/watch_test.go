@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/IZZY-Agency/quartermaster/internal/questions"
 )
 
 // memStore is a mark store in memory; onUpdate runs inside each Update,
@@ -47,11 +49,17 @@ type fake struct {
 	now      time.Time
 	store    memStore
 	tints    memStore
+	answers  memStore
 	tinting  bool
 	notified []string
 	notifyFn func(string) error
 	snapFn   func(context.Context) error
 	doing    func(Row) (string, string)
+	// qs are the question folder's readings in order (the last one repeats);
+	// nil reads no questions. qerr, when set, fails every reading.
+	qs       [][]questions.Question
+	qcall    int
+	qerr     error
 	out, err bytes.Buffer
 }
 
@@ -81,10 +89,12 @@ func (f *fake) deps() Deps {
 			}
 			return nil
 		},
-		Doing: f.doing,
-		Home:  "/hd/me",
-		Out:   &f.out,
-		Err:   &f.err,
+		Doing:     f.doing,
+		Questions: f.questions(),
+		Answers:   &f.answers,
+		Home:      "/hd/me",
+		Out:       &f.out,
+		Err:       &f.err,
 	}
 }
 

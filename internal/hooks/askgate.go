@@ -3,30 +3,41 @@ package hooks
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"os"
+	"regexp"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
+	"github.com/IZZY-Agency/quartermaster/internal/askgate"
 	"github.com/IZZY-Agency/quartermaster/internal/policy"
-	"github.com/IZZY-Agency/quartermaster/internal/privacy"
 	"github.com/IZZY-Agency/quartermaster/internal/transcript"
-	"github.com/IZZY-Agency/quartermaster/internal/typesafe"
+	"github.com/IZZY-Agency/quartermaster/internal/up"
 )
 
 // askGateReason is what the coordinator reads when a question is denied or a
 // stop is blocked.
-const askGateReason = "Decide this yourself, state the decision and the reason in one line, and continue."
+const askGateReason = askgate.Reason
+
+// questionListReason is what the coordinator reads when a question asked in a
+// turn the owner did not start is denied (a stop is blocked): it goes to the
+// list, where it does not scroll away. A denial of it is found in the
+// transcript by this text, so it names the turn's earlier denial.
+const questionListReason = "This question would scroll away under the workers and tasks that write to you: file it with `qm ask FILE` (qm ask -h lists the fields) and carry on with what does not depend on its answer."
 
 // askTranscriptTail is how much of the transcript's end the ask gate reads
 // for the recent conversation.
 const askTranscriptTail = 4 << 20
 
-// askGate stops the coordinator from asking the user what it can decide
-// itself (design 5.7): an AskUserQuestion call, or a reply whose last line is
-// a question. Jev judges the question over the recent conversation, both
-// through the privacy gate first; a question that is answerable from context,
-// cheap to undo and not a product ruling is denied (a stop is blocked).
+// askGate decides where a question to the user goes: an AskUserQuestion call,
+// or a reply whose last line is a question. First it stops the coordinator
+// from asking what it can decide itself (design 5.7): Jev judges the question
+// over the recent conversation, both through the privacy gate first, and a
+// question that is answerable from context, cheap to undo and not a product
+// ruling is denied (a stop is blocked). A question Jev lets through, or that
+// no one judges (Jev is off, or the ask-gate switch is), is then denied once
+// when the turn was started by something other than the owner: it goes to the
+// question list (qm ask), which does not scroll away. The two decisions have
+// their own switches: ask-gate and question-list.
 func askGate(c *call) (result, error) {
 	if c.in.AgentID != "" {
 		return result{}, nil
@@ -41,52 +52,102 @@ func askGate(c *call) (result, error) {
 	if strings.TrimSpace(question) == "" {
 		return result{}, nil
 	}
-	question = keepStart(question, policy.AskQuestionChars)
+	// advisory is a refusal of Jev that its switch (note) only says: the list,
+	// when on, still decides.
+	var advisory result
+	if c.mode != "off" && c.ask != nil {
+		deny, err := judgeQuestion(c, keepStart(question, policy.AskQuestionChars))
+		if err != nil {
+			return result{}, err
+		}
+		if deny {
+			advisory = result{deny: askGateReason, mode: c.mode, rule: "ask-gate"}
+			if c.mode == "on" || c.also != "on" {
+				return advisory, nil
+			}
+		}
+	}
+	if c.also == "off" || c.in.TranscriptPath == "" {
+		return advisory, nil
+	}
+	listed, err := questionList(c)
+	if err != nil {
+		return result{}, err
+	}
+	if listed.deny != "" && (c.also == "on" || advisory.deny == "") {
+		return listed, nil
+	}
+	return advisory, nil
+}
+
+// judgeQuestion asks Jev, through the privacy gate, whether the question
+// should be denied.
+func judgeQuestion(c *call, question string) (bool, error) {
 	conv := ""
 	if c.in.TranscriptPath != "" {
 		var err error
 		if conv, err = recentConversation(c.in.TranscriptPath); err != nil {
-			return result{}, err
+			return false, err
 		}
 	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), hookTimeout)
 	defer cancel()
-	// Both texts go through the gate at once; the gate bounds the helper
-	// processes they share.
-	fields := []string{policy.AskConversationField, policy.AskQuestionField}
-	texts := []string{conv, question}
-	gated := make([]privacy.Result, len(texts))
-	errs := make([]error, len(texts))
-	var wg sync.WaitGroup
-	for i := range texts {
-		wg.Go(func() { gated[i], errs[i] = c.gate.Gate(ctx, texts[i]) })
+	v, err := askgate.Judge(ctx, c.ask, c.gate, conv, question, nil)
+	if err != nil {
+		return false, err
 	}
-	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
-		return result{}, err
-	}
-	state := map[string]any{}
-	for i, g := range gated {
-		if g.Local {
-			return result{}, nil
-		}
-		state[fields[i]] = g.Text
-	}
-	qs := make(map[string]typesafe.Question, len(policy.AskQuestions))
-	for id, q := range policy.AskQuestions {
-		qs[id] = typesafe.Question(q)
-	}
-	a, err := c.ask.Ask(ctx, state, qs)
+	return v.Deny(), nil
+}
+
+// questionList sends a question to the list when the turn it is asked in was
+// started by something other than the owner: another session's message, a
+// background task's notice. An origin the transcript does not tell is let
+// through, and so are a question already filed (a stop whose reply names an id
+// qm ask printed in this turn) and a call this gate already denied in this
+// turn.
+func questionList(c *call) (result, error) {
+	turn, err := transcript.CurrentTurn(c.in.TranscriptPath, questionListReason)
 	if err != nil {
 		return result{}, err
 	}
-	if a["answerable_from_context"].Noul >= policy.YesAt &&
-		a["cheap_to_undo"].Noul >= policy.YesAt &&
-		a["product_ruling"].Noul <= policy.NoAt {
-		return result{deny: askGateReason}, nil
+	if turn.Origin != transcript.OriginMachine {
+		return result{}, nil
 	}
-	return result{}, nil
+	if c.in.HookEventName == "Stop" {
+		for _, id := range turn.Filed {
+			if namesID(c.in.LastAssistantMessage, id) {
+				return result{}, nil
+			}
+		}
+	} else if turn.Marked {
+		return result{}, nil
+	}
+	// qm ask refuses outside a qm up project: the sentence would send the
+	// coordinator to a command that fails.
+	if ok, err := inProject(c.in.CWD); err != nil || !ok {
+		return result{}, err
+	}
+	return result{deny: questionListReason, mode: c.also, rule: "question-list"}, nil
+}
+
+// inProject says whether qm ask finds a qm up project from cwd: the way
+// qm up done does, QM_PROJECT_ID first, else the folder's project.
+func inProject(cwd string) (bool, error) {
+	if id := os.Getenv("QM_PROJECT_ID"); id != "" {
+		_, ok, err := up.LoadID(id)
+		return ok, err
+	}
+	if cwd == "" {
+		return false, nil
+	}
+	_, ok, err := up.ProjectFor(cwd)
+	return ok, err
+}
+
+// namesID reports whether msg holds the question id as a word of its own: an
+// id is made of lowercase letters, digits and dashes.
+func namesID(msg, id string) bool {
+	return regexp.MustCompile(`(^|[^a-z0-9-])` + regexp.QuoteMeta(id) + `($|[^a-z0-9-])`).MatchString(msg)
 }
 
 // askedQuestions is the text of an AskUserQuestion call: each question with

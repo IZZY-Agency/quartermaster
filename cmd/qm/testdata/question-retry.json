@@ -1,0 +1,17 @@
+{
+  "title": "Which retry policy?",
+  "context": "The importer retries failed calls.",
+  "options": [
+    {
+      "text": "three tries"
+    },
+    {
+      "text": "five tries"
+    }
+  ],
+  "pick": 1,
+  "pick_reason": "cheaper",
+  "blocks": "worker importer",
+  "blocking": true,
+  "issue": "#1"
+}

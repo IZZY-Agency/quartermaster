@@ -224,7 +224,7 @@ func TestWatchShowsAStoppedSpawn(t *testing.T) {
 		return []claudecode.Proc{{PID: 501, Cmd: "claude -n w2 --session-id " + upFreshID}}, nil
 	})
 	names := func() (out []string) {
-		snap, err := readWorkers(p.ID, time.Minute)
+		snap, err := readWorkers(p.ID, time.Minute, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
