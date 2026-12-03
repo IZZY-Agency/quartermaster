@@ -1,0 +1,1 @@
+{"mcpServers": {"tracker": {"type": "http", "url": "https://tracker.example.com/mcp", "headers": {"X-Fixture-Header": "fixture-header-value"}}, "design": {"command": "npx", "args": ["-y", "design-mcp"], "env": {"DESIGN_FIXTURE_ENV": "fixture-env-value"}}}}

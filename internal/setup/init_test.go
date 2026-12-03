@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/IZZY-Agency/quartermaster/internal/providers"
 )
@@ -782,5 +783,42 @@ func TestUndoKeepsEarlierSettingsWithContent(t *testing.T) {
 	}
 	if _, err := os.Stat(second); !os.IsNotExist(err) {
 		t.Errorf("second settings, emptied by undo, not removed: %v", err)
+	}
+}
+
+// qm init writes the config under the lock qm mcp takes, and re-reads it
+// there: a change qm mcp made while init waited is kept, and init's own
+// changes land on top of it.
+func TestInitWaitsForTheConfigLock(t *testing.T) {
+	settings := env(t)
+	unlock, err := lockConfig(configPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		var out bytes.Buffer
+		done <- Init(context.Background(), Streams{In: strings.NewReader("typed-key-value\nn\n"), Out: &out}, Options{SettingsPath: settings})
+	}()
+	select {
+	case err := <-done:
+		unlock()
+		t.Fatalf("init finished while the lock was held: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	writeFile(t, configPath(t), `{"mcp":{"tracker":{"connector":"https://t.example.com/mcp"}}}`)
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	m := configMap(t)
+	if cat, _ := m["mcp"].(map[string]any); cat["tracker"] == nil {
+		t.Errorf("init dropped the entry written while it waited: %v", m)
+	}
+	if m["typesafe_api_key"] != "typed-key-value" || m["launcher"] != "auto" {
+		t.Errorf("init's own changes are missing: %v", m)
+	}
+	if rec := recordT(t); slices.Contains(rec.Created, configPath(t)) {
+		t.Errorf("init recorded as created a config it found there: %v", rec.Created)
 	}
 }

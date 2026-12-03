@@ -11,7 +11,7 @@ func TestResumeScriptMatchesLaunch(t *testing.T) {
 	hermetic(t)
 	spawnerPath = func() string { return "/opt/homebrew/bin:/usr/bin" }
 	p, _ := profileFor(t, "opus", "high", []string{"--permission-mode", "acceptEdits"})
-	p.MCPConfig = "/cfg/mcp.json"
+	p.MCP = []route.MCPServer{{Config: "/cfg/mcp.json"}}
 	p.Env["QM_PROJECT_ID"] = "try-00000000"
 	p.Env["QM_WORKSPACE"] = "try"
 	tier := route.Tier{Model: "opus", Effort: "high"}

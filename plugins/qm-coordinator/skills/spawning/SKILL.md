@@ -8,7 +8,7 @@ description: How the coordinator starts workers and reviews through qm. Use befo
 1. **Workers only through `qm spawn worker`.** Never start a worker with
    `agtermctl session new`, tmux or a raw `claude` command; the launch gate
    denies them. Write the brief to a file, then run:
-   `qm spawn worker --brief FILE --type TYPE --size S|M|L --hint MODEL/EFFORT --name NAME --cwd DIR`
+   `qm spawn worker --brief FILE --type TYPE --size S|M|L --hint MODEL/EFFORT --name NAME --cwd DIR [--mcp SERVER[,SERVER]]`
    - NAME is the task part only (`db-sync`): qm adds the project prefix
      itself (`ut-db-sync`), keeps a name that already has it, and
      `qm watch`, `qm finish` and `qm up done` take either form.
@@ -18,6 +18,14 @@ description: How the coordinator starts workers and reviews through qm. Use befo
      area; L: several areas or systems.
    - Always pass `--hint`, your own pick (for example `opus/high`): qm uses
      it when the brief must stay on this machine or Jev is off.
+   - `--mcp`: name the MCP servers the brief needs (names from
+     `qm mcp list`; a worker has none by default). The spawn refuses when the
+     brief shows a need you did not name: add `--mcp SERVER`, or
+     `--without-mcp SERVER` when this worker does not need it.
+   - Pass `--attended` only when the owner asked for a session they will
+     work in themselves; a worker you start to get a task done is quiet in
+     agterm by default (no status glyph, count or banner on its row), and
+     `--quiet` keeps it so when the config's `worker.quiet` is `false`.
 2. **Watch the workers with `qm watch`.** Keep one `qm watch` per project
    running in the background (Bash with `run_in_background`); start it
    after your first spawn and do not start a second one while it runs. Do

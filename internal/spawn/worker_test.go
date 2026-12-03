@@ -218,7 +218,7 @@ func profileFor(t *testing.T, model, effort string, perm []string) (route.Profil
 	t.Helper()
 	repo := repoWith(t, "README.md")
 	d := route.Decision{Kind: "worker", Tier: route.Tier{Model: model, Effort: effort}}
-	return BuildProfile(d, repo, config.Defaults(), nil, perm, "/plugins/qm-worker")
+	return BuildProfile(d, repo, config.Defaults(), nil, perm, "/plugins/qm-worker", MCPPlan{})
 }
 
 func TestScriptSonnet(t *testing.T) {
@@ -250,7 +250,7 @@ func TestScriptSonnet(t *testing.T) {
 func TestScriptQuotesAndPath(t *testing.T) {
 	hermetic(t)
 	p, _ := profileFor(t, "sonnet", "low", nil)
-	p.MCPConfig = "/cfg/mcp servers.json"
+	p.MCP = []route.MCPServer{{Config: "/cfg/mcp servers.json"}}
 	old := spawnerPath
 	t.Cleanup(func() { spawnerPath = old })
 	spawnerPath = func() string { return "/opt/homebrew/bin:/usr/bin" }
@@ -317,7 +317,7 @@ func TestSettingsDisablesCoordinator(t *testing.T) {
 		"qm-coordinator@quartermaster":        true,
 	}
 	d := route.Decision{Kind: "worker", Tier: route.Tier{Model: "sonnet", Effort: "medium"}}
-	p, _ := BuildProfile(d, repo, cfg, user, nil, "/plugins/qm-worker")
+	p, _ := BuildProfile(d, repo, cfg, user, nil, "/plugins/qm-worker", MCPPlan{})
 	got := settingsOf(t, LaunchScript(p, d.Tier, "task-a", "", "/w", "/b.md", ""))
 	want := map[string]bool{
 		"superpowers@claude-plugins-official": true,
@@ -335,7 +335,7 @@ func TestSettingsDisablesCoordinator(t *testing.T) {
 	}
 
 	// With nothing enabled by the user, the coordinator is still switched off.
-	p, _ = BuildProfile(d, repo, config.Defaults(), nil, nil, "/plugins/qm-worker")
+	p, _ = BuildProfile(d, repo, config.Defaults(), nil, nil, "/plugins/qm-worker", MCPPlan{})
 	if got := settingsOf(t, LaunchScript(p, d.Tier, "task-a", "", "/w", "/b.md", "")); len(got) != 1 || got["qm-coordinator@quartermaster"] {
 		t.Errorf("enabledPlugins = %v, want only the coordinator, off", got)
 	}
@@ -364,7 +364,7 @@ func TestLSPByMajority(t *testing.T) {
 	installPlugins(t, claudeDir, "gopls-lsp@claude-plugins-official", "typescript-lsp@claude-plugins-official")
 	repo := repoWith(t, "a.go", "b.go", "cmd/c.go", "web/app.ts", "README.md")
 	d := route.Decision{Kind: "worker", Tier: route.Tier{Model: "sonnet", Effort: "medium"}}
-	p, _ := BuildProfile(d, repo, config.Defaults(), nil, nil, "/plugins/qm-worker")
+	p, _ := BuildProfile(d, repo, config.Defaults(), nil, nil, "/plugins/qm-worker", MCPPlan{})
 	// Turned on through enabledPlugins; no --plugin-dir for it.
 	if want := []string{"/plugins/qm-worker"}; !slices.Equal(p.PluginDirs, want) {
 		t.Errorf("plugin dirs = %q, want %q", p.PluginDirs, want)
@@ -377,7 +377,7 @@ func TestLSPByMajority(t *testing.T) {
 		t.Errorf("script does not turn gopls-lsp on:\n%s", s)
 	}
 	// Already on in the user's settings: still on, once.
-	p, _ = BuildProfile(d, repo, config.Defaults(), map[string]bool{"gopls-lsp@claude-plugins-official": true}, nil, "/plugins/qm-worker")
+	p, _ = BuildProfile(d, repo, config.Defaults(), map[string]bool{"gopls-lsp@claude-plugins-official": true}, nil, "/plugins/qm-worker", MCPPlan{})
 	if n := strings.Count(strings.Join(p.PluginsOn, " "), "gopls-lsp"); n != 1 {
 		t.Errorf("plugins on %q: want gopls-lsp once", p.PluginsOn)
 	}
@@ -390,7 +390,7 @@ func TestLSPMissingNotLoaded(t *testing.T) {
 	installPlugins(t, claudeDir, "pyright-lsp@claude-plugins-official")
 	repo := repoWith(t, "a.go", "b.go", "c.py")
 	d := route.Decision{Kind: "worker", Tier: route.Tier{Model: "sonnet", Effort: "medium"}}
-	p, notes := BuildProfile(d, repo, config.Defaults(), nil, nil, "/plugins/qm-worker")
+	p, notes := BuildProfile(d, repo, config.Defaults(), nil, nil, "/plugins/qm-worker", MCPPlan{})
 	if !slices.Equal(p.PluginDirs, []string{"/plugins/qm-worker"}) || p.Env["QM_LSP"] != "" || slices.ContainsFunc(p.PluginsOn, func(k string) bool { return strings.Contains(k, "-lsp") }) {
 		t.Errorf("profile %+v loads an LSP plugin that is not installed", p)
 	}
@@ -871,7 +871,7 @@ func TestDroppedWorkerPluginNoted(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.Worker.Plugins = []string{"superpowers", "ghost"}
 	d := route.Decision{Kind: "worker", Tier: route.Tier{Model: "sonnet", Effort: "medium"}}
-	_, notes := BuildProfile(d, repo, cfg, map[string]bool{"superpowers@claude-plugins-official": true}, nil, "/plugins/qm-worker")
+	_, notes := BuildProfile(d, repo, cfg, map[string]bool{"superpowers@claude-plugins-official": true}, nil, "/plugins/qm-worker", MCPPlan{})
 	ghost := func(n string) bool { return strings.Contains(n, "worker plugin ghost not loaded") }
 	if !slices.ContainsFunc(notes, ghost) || slices.ContainsFunc(notes, func(n string) bool { return strings.Contains(n, "superpowers") }) {
 		t.Errorf("notes = %q, want ghost noted and superpowers not", notes)
@@ -887,7 +887,7 @@ func TestLSPPluginNotSwitchedOff(t *testing.T) {
 	// On or off in the user's settings, an installed LSP plugin is on in the
 	// worker, through enabledPlugins only.
 	for _, user := range []bool{true, false} {
-		p, _ := BuildProfile(d, repo, config.Defaults(), map[string]bool{"gopls-lsp@claude-plugins-official": user}, nil, "/plugins/qm-worker")
+		p, _ := BuildProfile(d, repo, config.Defaults(), map[string]bool{"gopls-lsp@claude-plugins-official": user}, nil, "/plugins/qm-worker", MCPPlan{})
 		s := settingsOf(t, LaunchScript(p, d.Tier, "task-a", "", "/w", "/b.md", ""))
 		if !s["gopls-lsp@claude-plugins-official"] || len(p.PluginDirs) != 1 || p.Env["QM_LSP"] != "go" {
 			t.Errorf("user %v: settings %v, dirs %q, env %v: want gopls on, no --plugin-dir, QM_LSP=go", user, s, p.PluginDirs, p.Env)
@@ -972,7 +972,7 @@ func TestClaudeAiPluginsSwitchedOff(t *testing.T) {
 	repo := repoWith(t, "README.md")
 	d := route.Decision{Kind: "worker", Tier: route.Tier{Model: "sonnet", Effort: "medium"}}
 
-	p, _ := BuildProfile(d, repo, config.Defaults(), nil, nil, "/plugins/qm-worker")
+	p, _ := BuildProfile(d, repo, config.Defaults(), nil, nil, "/plugins/qm-worker", MCPPlan{})
 	s := LaunchScript(p, d.Tier, "task-a", "", "/w", "/b.md", "")
 	if doc := settingsDoc(t, s); doc["syncClaudeAiPlugins"] != false {
 		t.Errorf("settings %v: want syncClaudeAiPlugins false", doc)
@@ -987,7 +987,7 @@ func TestClaudeAiPluginsSwitchedOff(t *testing.T) {
 	// A worker plugin that comes from the sync keeps the sync on.
 	cfg := config.Defaults()
 	cfg.Worker.Plugins = []string{"synced-one"}
-	p, notes := BuildProfile(d, repo, cfg, nil, nil, "/plugins/qm-worker")
+	p, notes := BuildProfile(d, repo, cfg, nil, nil, "/plugins/qm-worker", MCPPlan{})
 	s = LaunchScript(p, d.Tier, "task-a", "", "/w", "/b.md", "")
 	if _, set := settingsDoc(t, s)["syncClaudeAiPlugins"]; set || !p.KeepClaudeAiPlugins {
 		t.Errorf("sync switched off although a worker plugin needs it:\n%s", s)
@@ -1002,7 +1002,7 @@ func TestClaudeAiPluginsSwitchedOff(t *testing.T) {
 
 	// The same plugin also enabled in the local settings loads without the
 	// sync: the sync goes off.
-	p, _ = BuildProfile(d, repo, cfg, map[string]bool{"synced-one@example-market": true}, nil, "/plugins/qm-worker")
+	p, _ = BuildProfile(d, repo, cfg, map[string]bool{"synced-one@example-market": true}, nil, "/plugins/qm-worker", MCPPlan{})
 	s = LaunchScript(p, d.Tier, "task-a", "", "/w", "/b.md", "")
 	if doc := settingsDoc(t, s); doc["syncClaudeAiPlugins"] != false || p.KeepClaudeAiPlugins || !settingsOf(t, s)["synced-one@example-market"] {
 		t.Errorf("settings %v: want synced-one on and the sync off", doc)

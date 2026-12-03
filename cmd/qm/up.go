@@ -494,14 +494,17 @@ var upLog = declog.Append
 func upDeps(l launch.Launcher, running, exe string, cfg config.Config) up.Deps {
 	d := up.Deps{
 		Launcher: l, Exe: exe, Running: running, Coordinator: cfg.Up.ClaudeArgs, Log: upLog,
-		MCPConfigs: slices.Collect(maps.Values(cfg.ProjectMCP)),
-		Now:        func() time.Time { return time.Now().UTC() },
-		Self:       selfSessions(),
-		Pin:        upAgtermPin,
-		Trusted:    trusted,
-		Run:        upRun,
-		Live:       upLive,
-		Sleep:      upSleep,
+		MCPRestore: func(prof route.Profile, cwd string) (route.Profile, string) {
+			return spawn.RestoreMCP(cfg, prof, cwd)
+		},
+		WorkersQuiet: cfg.WorkerQuiet(),
+		Now:          func() time.Time { return time.Now().UTC() },
+		Self:         selfSessions(),
+		Pin:          upAgtermPin,
+		Trusted:      trusted,
+		Run:          upRun,
+		Live:         upLive,
+		Sleep:        upSleep,
 		// A worker's permission is capped at the running coordinator's own
 		// flags, read off its process right before the worker starts.
 		CoordinatorArgs: upCoordinatorArgs,
@@ -932,6 +935,9 @@ func upRestore(p *up.Project, recs []route.Record, o upOptions, d up.Deps, pickE
 					printed = true
 				}
 				_, _ = fmt.Fprintln(stdout, launch.Command(out.Script))
+				// What the script starts without (a dropped MCP server), said
+				// before anyone runs it.
+				warn(stderr, out)
 			}
 		}
 		for _, out := range outs {

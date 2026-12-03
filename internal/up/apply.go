@@ -45,14 +45,20 @@ type Deps struct {
 	// to be used.
 	Model      CoordinatorModel
 	ModelCheck func() string
-	// MCPConfigs are the config's project_mcp files: a restored worker
-	// keeps its recorded MCP config only when it is one of them.
-	MCPConfigs []string
-	Log        func(route.Record) error
-	Now        func() time.Time
-	Self       []string
-	Trusted    func(dir string) (bool, error)
-	Run        DirRunner
+	// MCPRestore is the restore rule of a worker's recorded MCP servers, for
+	// its folder cwd (spawn.RestoreMCP over the config): its profile with the
+	// servers it keeps, their allowlist and the Claude Code folder a
+	// connector worker is bound to, and a warning naming what it dropped.
+	// nil keeps none.
+	MCPRestore func(prof route.Profile, cwd string) (route.Profile, string)
+	// WorkersQuiet is the config's worker.quiet: whether a restored worker
+	// whose Record has no choice (from before it existed) is quiet.
+	WorkersQuiet bool
+	Log          func(route.Record) error
+	Now          func() time.Time
+	Self         []string
+	Trusted      func(dir string) (bool, error)
+	Run          DirRunner
 	// Stale is the reuse and stale-shell plan shown before asking
 	// (PlanStale); nil makes Apply list the workspace itself.
 	Stale *StalePlan
@@ -571,7 +577,10 @@ func start(ctx context.Context, p *Project, steps []Step, s Step, d Deps, sp *St
 	var (
 		script string
 		newRec *route.Record
-		err    error
+		// resumeRec is the Record of a resume that stamped the identity of a
+		// recorded MCP file: logged as the session's newest.
+		resumeRec *route.Record
+		err       error
 	)
 	// The plugin folder and qm's folder come from one look.
 	inst := spawn.Locate(d.Exe, d.Running)
@@ -631,12 +640,16 @@ func start(ctx context.Context, p *Project, steps []Step, s Step, d Deps, sp *St
 			break
 		}
 		var prof route.Profile
-		if prof, o.warn, err = workerProfile(p, s, inst, capArgs, d.MCPConfigs); err != nil {
+		if prof, o.warn, err = workerProfile(p, s, inst, capArgs, d.MCPRestore); err != nil {
 			break
 		}
+		attended := s.Record.Decision.IsAttended(d.WorkersQuiet)
+		prof.Quiet = spawn.QuietIn(d.Launcher, attended)
+		prof.Launch = inst.Launcher()
 		tier, qmDir := s.Record.Decision.Tier, inst.Bin
 		if s.Action == Resume {
 			script = spawn.ResumeScript(prof, tier, s.Name, sid, s.Cwd, qmDir)
+			resumeRec = stampedRecord(s.Record, prof)
 			break
 		}
 		var note string
@@ -655,6 +668,14 @@ func start(ctx context.Context, p *Project, steps []Step, s Step, d Deps, sp *St
 		old := s.Record
 		dec := *old.Decision
 		dec.Profile = &prof
+		dec.Attended = &attended // as it was started, whatever the config says later
+		// Its MCP reason says the servers it starts with, not the old ones.
+		dec.Reasons = slices.Clone(dec.Reasons)
+		for i, r := range dec.Reasons {
+			if strings.HasPrefix(r, spawn.MCPNotePrefix) {
+				dec.Reasons[i] = spawn.MCPNote(prof.MCP, prof.MCPAllow)
+			}
+		}
 		newRec = &route.Record{
 			Kind: "worker", Project: old.Project, Branch: s.Branch, Name: s.Name,
 			Type: old.Type, Size: old.Size, Decision: &dec,
@@ -752,6 +773,13 @@ func start(ctx context.Context, p *Project, steps []Step, s Step, d Deps, sp *St
 	switch {
 	case s.Role == RoleCoordinator && withdraw == nil: // else reserved already
 		p.takeCoordinator(s, sid, fresh)
+	case resumeRec != nil:
+		resumeRec.Time = now
+		if d.Log != nil {
+			if err := d.Log(*resumeRec); err != nil {
+				problems = append(problems, "its worker Record with the MCP identity was not logged: "+err.Error())
+			}
+		}
 	case newRec != nil:
 		newRec.Time = now
 		newRec.Detail = o.Ref.Launcher + " " + o.Ref.ID
@@ -1009,4 +1037,42 @@ func logUp(d Deps, p *Project, s Step, id string, now time.Time, o *Outcome) {
 	if err := d.Log(r); err != nil {
 		o.Ref.Warning = strings.Join(append(nonEmpty(o.Ref.Warning), "qm up Record not logged: "+err.Error()), "; ")
 	}
+}
+
+// stampedRecord is the worker Record old again, newest, with the identity of
+// each recorded MCP file that had none of the current version (a Record from
+// before it, or one qm up stamped only in the script) as prof, restored for
+// today, has it: the next restore then compares with that identity and not
+// by path alone. nil when nothing was stamped. A server the restore dropped
+// stays as recorded.
+func stampedRecord(old *route.Record, prof route.Profile) *route.Record {
+	if old == nil || old.Decision == nil || old.Decision.Profile == nil {
+		return nil
+	}
+	mcp := slices.Clone(old.Decision.Profile.MCP)
+	changed := false
+	for i, r := range mcp {
+		if r.Config == "" || spawn.RevCurrent(r.Rev) {
+			continue
+		}
+		j := slices.IndexFunc(prof.MCP, func(k route.MCPServer) bool {
+			return k.Name == r.Name && k.Config != "" && spawn.RevCurrent(k.Rev)
+		})
+		if j >= 0 {
+			mcp[i], changed = prof.MCP[j], true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	rec := *old
+	dec := *old.Decision
+	p := *old.Decision.Profile
+	p.MCP = mcp
+	dec.Profile = &p
+	rec.Decision = &dec
+	// The Records that replaced a session stay as they were: this one only
+	// restates the session's profile.
+	rec.Replaces = ""
+	return &rec
 }

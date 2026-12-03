@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // LaunchSpec is one session to start: its name, working folder, the launch
@@ -191,6 +192,7 @@ func ownGroup(ctx context.Context) context.Context {
 // command's standard error.
 func Exec(ctx context.Context, bin string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.WaitDelay = execWaitDelay
 	if ctx.Value(ownGroupKey{}) != nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
@@ -209,6 +211,10 @@ func Exec(ctx context.Context, bin string, args ...string) ([]byte, error) {
 	}
 	return stdout.Bytes(), nil
 }
+
+// execWaitDelay is how long Exec waits, once its command was killed or
+// exited, for output a child of it still holds open.
+const execWaitDelay = 500 * time.Millisecond
 
 // Pick returns the launcher for choice (agterm, tmux, or auto; "" is auto).
 // Auto picks agterm when AGTERM_SESSION_ID is set, else tmux when TMUX is

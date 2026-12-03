@@ -274,9 +274,10 @@ for stray in NOTES.md tools/gen.go .github/dependabot.yml .claude-plugin/extra.j
   [[ "$(state "$t")" == "$before" ]] && ok "the unaccounted $stray left nothing in the target" || bad "the unaccounted $stray touched the target" ""
 done
 # Kept back on purpose, in any case: docs/, .claude/, .codex/, CLAUDE.md,
-# AGENTS.md (the stand-in tracks them), .env* and keys.
+# AGENTS.md (the stand-in tracks them), DESIGN.md, .env* and keys.
 p="$(make_private p1d-kept)"; t="$(make_target p1d-kept)"
 mkdir -p "$p/.codex"; echo '{}' > "$p/.codex/config.json"; echo 'X=1' > "$p/.env.local"; echo 'k' > "$p/deploy.KEY"
+echo '# Design' > "$p/DESIGN.md"
 git -C "$p" add -f .env.local deploy.KEY; commit_all "$p"
 expect "files kept back on purpose do not stop the run" 0 "staged only" rehearse "$p/scripts/publish.sh" "$t"
 

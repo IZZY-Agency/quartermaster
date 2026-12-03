@@ -48,6 +48,12 @@ type WorkerRequest struct {
 	Force       *route.Tier
 	ForceWhy    string
 	DryRun      bool // route and build the script; launch and log nothing
+	// MCP are the catalogue servers the worker gets (--mcp) and the ones it
+	// does not need although its brief matches them (--without-mcp).
+	MCP MCPRequest
+	// Attended: true (--attended) starts a worker the owner tends, false
+	// (--quiet) a quiet one; nil follows the config (worker.quiet).
+	Attended *bool
 }
 
 // Deps is what Worker needs from outside the request.
@@ -147,6 +153,15 @@ func Worker(ctx context.Context, req WorkerRequest, deps Deps) (Result, error) {
 	if top, b, err := reviewin.Repo(req.Cwd); err == nil {
 		repo, branch = top, b
 	}
+	brief, err := readBrief(req.Brief)
+	if err != nil {
+		return res, fmt.Errorf("%w: %w", ErrInput, err)
+	}
+	// Before routing: a refused spawn asks Jev nothing.
+	mcp, err := PlanMCP(deps.Config, repo, req.Cwd, brief, req.MCP)
+	if err != nil {
+		return res, err
+	}
 	d, round, err := Route(ctx, req, repo, deps)
 	if err != nil {
 		return res, err
@@ -162,17 +177,25 @@ func Worker(ctx context.Context, req WorkerRequest, deps Deps) (Result, error) {
 		return res, err
 	}
 	qmDir := inst.Bin
-	enabled, err := EnabledPlugins(repo)
+	enabled, err := EnabledPlugins(req.Cwd, repo)
 	if err != nil {
 		return res, err
 	}
-	p, notes := BuildProfile(d, repo, deps.Config, enabled, perm, workerDir)
+	p, notes := BuildProfile(d, repo, deps.Config, enabled, perm, workerDir, mcp)
 	if req.UpProject != "" {
 		p.Env["QM_PROJECT_ID"] = req.UpProject
 		if req.UpWorkspace != "" {
 			p.Env["QM_WORKSPACE"] = req.UpWorkspace
 		}
 	}
+	attended := req.Attended
+	if attended == nil {
+		a := !deps.Config.WorkerQuiet()
+		attended = &a
+	}
+	d.Attended = attended
+	p.Quiet = QuietIn(l, *attended)
+	p.Launch = inst.Launcher()
 	d.Profile = &p
 	d.Reasons = append(append(d.Reasons, notes...), why)
 	res.Decision = d
@@ -180,10 +203,6 @@ func Worker(ctx context.Context, req WorkerRequest, deps Deps) (Result, error) {
 		return res, err
 	}
 	res.Tint, res.TintNote = workerTint(l, deps.Config)
-	brief, err := readBrief(req.Brief)
-	if err != nil {
-		return res, fmt.Errorf("%w: %w", ErrInput, err)
-	}
 	if res.BriefPath, err = BriefPath(res.SessionID); err != nil {
 		return res, err
 	}
@@ -255,6 +274,16 @@ func workerTint(l launch.Launcher, cfg config.Config) (launch.Tint, string) {
 		return launch.Tint{}, note
 	}
 	return launch.WorkerTint(tints.Worker), note
+}
+
+// QuietIn says whether a worker launched by l is started quiet: one nobody
+// attends, in agterm (any launcher but tmux, as for its tint); with tmux or no
+// launcher nothing changes.
+func QuietIn(l launch.Launcher, attended bool) bool {
+	if _, tmux := l.(launch.Tmux); attended || l == nil || tmux {
+		return false
+	}
+	return true
 }
 
 // checkTrust returns ErrUntrusted when trusted says Claude Code has not

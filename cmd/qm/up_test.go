@@ -38,6 +38,8 @@ type upAgterm struct {
 	idle map[string]bool
 	// fg are the foreground argv of the sessions, by id.
 	fg map[string][]string
+	// split lists the tabs split into several panes.
+	split map[string]bool
 	// showNew lists the sessions session new opens, as agterm does.
 	showNew bool
 	// tint is the tint of each tab, "COLOR ON" as session tint was told;
@@ -151,6 +153,9 @@ func (f *upAgterm) run(_ context.Context, _ string, args ...string) ([]byte, err
 			}
 			if fg, ok := f.fg[id]; ok {
 				entry["foreground"] = fg
+			}
+			if f.split[id] {
+				entry["split"] = true
 			}
 			if color, on, ok := strings.Cut(f.tint[id], " "); ok {
 				entry["tint"], entry["tintOn"] = color, strings.Split(on, ",")
@@ -394,6 +399,32 @@ func TestUpAsksOnATerminal(t *testing.T) {
 	}
 	if len(m.term.acted()) != 0 {
 		t.Errorf("started after no: %v", m.term.calls)
+	}
+}
+
+// Without a launcher, a worker's script is printed with its warning: one
+// that starts without a recorded MCP server says so before it is run.
+func TestUpNoLauncherPrintsWorkerWarnings(t *testing.T) {
+	m := newUpMachine(t)
+	p := m.project(t)
+	m.worker(t, p, "w1")
+	recs, err := declog.Read(time.Time{})
+	if err != nil || len(recs) == 0 {
+		t.Fatalf("records %v, %v", recs, err)
+	}
+	r := recs[len(recs)-1]
+	r.Time = r.Time.Add(time.Minute)
+	r.Decision.Profile.MCP = []route.MCPServer{{Name: "gone", Config: filepath.Join(m.root, "gone.json")}}
+	if err := declog.Append(r); err != nil {
+		t.Fatal(err)
+	}
+	swap(t, &upPick, func(string) (launch.Launcher, error) { return nil, launch.ErrNoLauncher })
+	var out, errb bytes.Buffer
+	if code := run([]string{"up", "--yes"}, &out, &errb); code != 1 {
+		t.Fatalf("exit %d, want 1; stderr %q", code, errb.String())
+	}
+	if want := "qm up: warning: w1: its recorded MCP server gone is not a project_mcp or mcp catalogue file of the config: started without it"; !strings.Contains(errb.String(), want) {
+		t.Errorf("stderr lacks %q:\n%s", want, errb.String())
 	}
 }
 

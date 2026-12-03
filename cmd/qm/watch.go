@@ -20,6 +20,7 @@ import (
 	"github.com/IZZY-Agency/quartermaster/internal/config"
 	"github.com/IZZY-Agency/quartermaster/internal/declog"
 	"github.com/IZZY-Agency/quartermaster/internal/hooks"
+	"github.com/IZZY-Agency/quartermaster/internal/launch"
 	"github.com/IZZY-Agency/quartermaster/internal/outcomes"
 	"github.com/IZZY-Agency/quartermaster/internal/paths"
 	"github.com/IZZY-Agency/quartermaster/internal/questions"
@@ -248,7 +249,7 @@ func watchMain(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if len(f.names) == 0 {
 		readQuestions = (&questionReader{project: p.ID, up: &p}).read
 	}
-	return watch.Run(ctx, watch.Options{Names: f.names, Prefixes: up.Prefixes(cfg, p), Timeout: f.timeout, Start: start, Interval: f.interval, WaitStart: f.waitStart, Checkin: f.checkin, DoneReminder: f.doneReminder}, watch.Deps{
+	return watch.Run(ctx, watch.Options{Names: f.names, Prefixes: up.Prefixes(cfg, p), Timeout: f.timeout, Start: start, Interval: f.interval, WaitStart: f.waitStart, Checkin: f.checkin, DoneReminder: f.doneReminder, WorkersQuiet: cfg.WorkerQuiet()}, watch.Deps{
 		Snapshot: func(ctx context.Context) (watch.Snapshot, error) {
 			return workersSnapshotWith(ctx, p.ID, f.silent, f.waiting)
 		},
@@ -263,6 +264,7 @@ func watchMain(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		Answers:   fileMarks{path: answerMarksPath(p.ID)},
 		Tint:      watchTints(p.ID, tints, start),
 		Tints:     fileMarks{path: tintMarksPath(p.ID)},
+		Seen:      watchSeen,
 		Home:      home,
 		Out:       stdout,
 		Err:       stderr,
@@ -581,4 +583,30 @@ func watchDoing(r watch.Row) (tool, target string) {
 		return "", ""
 	}
 	return t.Name, t.Target
+}
+
+// watchSeen clears the unseen count of the tabs of rows, quiet workers', in
+// agterm: only a tab that still runs the worker (its foreground is the
+// worker's claude) and is not split into panes, whose count is the whole
+// tab's. agterm's tabs are read once; a failure clears nothing, or leaves the
+// rest, until ctx ends.
+func watchSeen(ctx context.Context, rows []watch.Row) {
+	tabs, err := upAgtermCtl.Tabs(ctx)
+	if err != nil {
+		return
+	}
+	byID := map[string]launch.SessionRef{}
+	for _, t := range tabs {
+		byID[t.ID] = t
+	}
+	for _, r := range rows {
+		t, ok := byID[r.Tab.ID]
+		if !ok || t.Split || ctx.Err() != nil {
+			continue
+		}
+		if _, claude := claudecode.ClaudeArgs(t.Foreground); !claude || up.RunsOther(t, []string{r.SessionID, r.Current}, r.Cwd, true) {
+			continue
+		}
+		_ = upAgtermCtl.Seen(ctx, r.Tab.ID)
+	}
 }

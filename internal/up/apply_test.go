@@ -260,6 +260,47 @@ func TestUpResumesWarmWorker(t *testing.T) {
 	}
 }
 
+// A fresh worker started in place of another is recorded with the MCP
+// servers it was restored with: the old Record's MCP reason is said again
+// for them, its other reasons kept.
+func TestUpFreshRecordNamesRestoredMCP(t *testing.T) {
+	var logged []route.Record
+	f := &fakeAgterm{ws: "repo"}
+	d := upDeps(t, f, &logged)
+	d.MCPRestore = func(prof route.Profile, _ string) (route.Profile, string) {
+		prof.MCP, prof.MCPAllow = prof.MCP[1:], nil
+		return prof, "its recorded connector mail is not a connector of the config's mcp catalogue: started without it"
+	}
+	w := newWorld(t)
+	start := now.Add(-4 * time.Hour)
+	old := profiled(w, largeID, "w-large", "large", start)
+	reasons := []string{"row: feature M", "MCP servers: mail (connector), tracker; started with an allowlist of them, without --strict-mcp-config", "jev: on"}
+	old.Decision.Reasons = slices.Clone(reasons)
+	old.Decision.Profile.MCP = []route.MCPServer{{Name: "mail", Connector: "https://mail.example.com/mcp"}, {Name: "tracker", Config: "/cfg/tracker.json"}}
+	w.note(t, "w-large", start.Add(time.Hour))
+	steps := w.plan(t, []route.Record{old}, []claudecode.Proc{{PID: 301, Cmd: "claude -n repo-coord"}})
+	outs := Apply(context.Background(), &w.project, steps, d)
+	if o := outcomeOf(t, outs, "w-large"); o.Err != nil || o.Step.Action != Fresh {
+		t.Fatalf("outcome = %+v", o)
+	}
+	var nr *route.Record
+	for i := range logged {
+		if logged[i].Kind == "worker" {
+			nr = &logged[i]
+		}
+	}
+	if nr == nil {
+		t.Fatal("no new worker Record")
+	}
+	want := []string{"row: feature M", "MCP servers: tracker", "jev: on"}
+	if !slices.Equal(nr.Decision.Reasons, want) {
+		t.Errorf("new Record's reasons = %q, want %q", nr.Decision.Reasons, want)
+	}
+	if !slices.Equal(old.Decision.Reasons, reasons) {
+		t.Errorf("the old Record's reasons changed: %q", old.Decision.Reasons)
+	}
+}
+
 func TestUpFreshWorkerFromNote(t *testing.T) {
 	var logged []route.Record
 	f := &fakeAgterm{ws: "repo"}

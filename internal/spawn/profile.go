@@ -52,6 +52,9 @@ var lspPlugins = []struct {
 // resolved (Bin and Plugin are then empty); Tried lists the plugin paths looked
 // at.
 type Install struct {
+	// Exe is the running executable's path, in Bin: the file qm mcp-launch
+	// runs from, whatever the file is called.
+	Exe         string
 	Bin, Plugin string
 	Tried       []string
 	Err         error
@@ -85,6 +88,7 @@ func Locate(invoked, running string) Install {
 	dir := filepath.Dir(running)
 	up := filepath.Dir(dir)
 	in.Bin = dir
+	in.Exe = running
 	in.Tried = []string{
 		filepath.Join(up, "share", "quartermaster", "plugins", "qm-worker"),
 		filepath.Join(up, "plugins", "qm-worker"),
@@ -99,10 +103,24 @@ func Locate(invoked, running string) Install {
 	if in.Plugin != "" {
 		if opt := stable(invoked, running, in.Plugin); opt != "" {
 			in.Bin = filepath.Join(opt, "bin")
+			in.Exe = filepath.Join(in.Bin, filepath.Base(running))
 			in.Plugin = filepath.Join(opt, "share", "quartermaster", "plugins", "qm-worker")
 		}
 	}
 	return in
+}
+
+// Launcher is what the launch line of a worker with MCP servers carries of
+// this install: its executable, and the config file of this environment
+// (absolute; "" when it cannot be told).
+func (in Install) Launcher() route.Launcher {
+	l := route.Launcher{Exe: in.Exe}
+	if path, err := config.Path(); err == nil {
+		if abs, err := filepath.Abs(path); err == nil {
+			l.Config = abs
+		}
+	}
+	return l
 }
 
 // PluginDir is the qm-worker plugin folder: QM_WORKER_PLUGIN when set, else
@@ -199,21 +217,35 @@ func isDir(p string) bool {
 }
 
 // EnabledPlugins reads enabledPlugins from the Claude Code settings a
-// session in repo starts with: the user's settings.json, then the
-// repository's .claude/settings.json and .claude/settings.local.json, a later
-// file overriding an earlier one. It maps a plugin key to whether it is on
-// (true, or a list of versions). A missing file adds nothing.
-func EnabledPlugins(repo string) (map[string]bool, error) {
+// session in cwd, of repository repo, starts with: the user's settings.json,
+// then the shared .claude/settings.json of the working folder, then the
+// local .claude/settings.local.json where Claude Code reads it
+// (settingsScopes), a later file overriding an earlier one. The repository
+// top's shared file is read first as well, so that a plugin it names is
+// switched off too. It maps a plugin key to whether it is on (true, or a
+// list of versions). A missing file adds nothing; a file that is not
+// regular is an error.
+func EnabledPlugins(cwd, repo string) (map[string]bool, error) {
 	dir, err := paths.ClaudeDir()
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]bool{}
-	for _, path := range []string{
-		filepath.Join(dir, "settings.json"),
-		filepath.Join(repo, ".claude", "settings.json"),
-		filepath.Join(repo, ".claude", "settings.local.json"),
-	} {
+	files := []string{filepath.Join(dir, "settings.json")}
+	sc := settingsScopes(cwd, repo)
+	// The repository's shared file too: a plugin it enables is only switched
+	// off for a worker in a sub-folder, which never loads it.
+	var shared []string
+	if repo != "" {
+		shared = spellingsOf(repo)
+	}
+	for _, d := range append(shared, sc.shared...) {
+		files = append(files, filepath.Join(d, ".claude", "settings.json"))
+	}
+	for _, d := range sc.local {
+		files = append(files, filepath.Join(d, ".claude", "settings.local.json"))
+	}
+	for _, path := range slices.Compact(files) {
 		if err := readEnabled(path, out); err != nil {
 			return nil, err
 		}
@@ -223,7 +255,7 @@ func EnabledPlugins(repo string) (map[string]bool, error) {
 
 // readEnabled adds the enabledPlugins of the settings file at path to out.
 func readEnabled(path string, out map[string]bool) error {
-	b, err := os.ReadFile(path)
+	b, err := config.ReadRegular(path, config.MaxReadFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -393,16 +425,17 @@ func autocompact(cfg config.Config, model string) int {
 // brings in, switched off except the config's worker.plugins and
 // project_plugins[repo]; claude.ai sync itself switched off unless a kept
 // plugin comes only from it (not enabled locally); the coordinator plugin
-// off; the project's MCP config; and perm, the coordinator's permission
-// flags. notes say what was left out and why.
-func BuildProfile(d route.Decision, repo string, cfg config.Config, enabled map[string]bool, perm []string, workerDir string) (route.Profile, []string) {
-	var notes []string
+// off; the MCP servers of mcp (PlanMCP), named in the first note; and perm,
+// the coordinator's permission flags. notes say what was left out and why.
+func BuildProfile(d route.Decision, repo string, cfg config.Config, enabled map[string]bool, perm []string, workerDir string, mcp MCPPlan) (route.Profile, []string) {
+	notes := []string{mcp.Note()}
 	n := autocompact(cfg, d.Tier.Model)
 	p := route.Profile{
 		Autocompact: n,
 		PluginsOn:   []string{"qm-worker"},
 		PluginDirs:  []string{workerDir},
-		MCPConfig:   cfg.ProjectMCP[repo],
+		MCP:         mcp.Servers,
+		MCPAllow:    mcp.Allow,
 		Env: map[string]string{
 			"QM_ROLE":                "worker",
 			"QM_AUTOCOMPACT":         strconv.Itoa(n),
@@ -410,6 +443,10 @@ func BuildProfile(d route.Decision, repo string, cfg config.Config, enabled map[
 			readTokensEnv:            fileReadMaxTokens,
 		},
 		Permission: perm,
+	}
+	if len(mcp.Allow) > 0 {
+		// The folder the connector guard checked, which the launch binds.
+		p.Env[claudeConfigEnv] = mcp.ConfigDir
 	}
 
 	keep := append(slices.Clone(cfg.Worker.Plugins), cfg.ProjectPlugins[repo]...)
@@ -511,7 +548,7 @@ func LaunchScript(p route.Profile, t route.Tier, name, sessionID, cwd, briefPath
 
 // launchScript is LaunchScript for a brief that may not be copied yet.
 func launchScript(p route.Profile, t route.Tier, name, sessionID, cwd string, brief briefFile, qmDir string) string {
-	w := claudeLine(p, t, name, brief)
+	w := claudeLine(p, t, name, brief, qmDir)
 	if sessionID != "" {
 		w = append(w, "--session-id", sessionID)
 	}
@@ -525,7 +562,7 @@ func launchScript(p route.Profile, t route.Tier, name, sessionID, cwd string, br
 // prompt, which points to it.
 func ResumeScript(p route.Profile, t route.Tier, name, sessionID, cwd, qmDir string) string {
 	b := briefOf(sessionID)
-	return script(cwd, qmDir, append(claudeLine(p, t, name, briefFile{b, b}), "--resume", sessionID), "")
+	return script(cwd, qmDir, append(claudeLine(p, t, name, briefFile{b, b}, qmDir), "--resume", sessionID), "")
 }
 
 // PlainResumeScript is the /bin/sh script that resumes a hand-started
@@ -546,11 +583,43 @@ func PlainResumeScript(args []string, env map[string]string, name, sessionID, cw
 	return script(cwd, qmDir, w, "")
 }
 
+// quietEnv keeps a quiet worker's row unpainted: agterm's status hooks for
+// Claude Code hand their status to the program AGTERM_STATUS_WRAPPER names, here
+// true, which does nothing. AGTERM_SESSION_ID stays, since the worker's own qm
+// (its launcher, qm up's adoption of its tab) and agtermctl read it. An
+// agterm whose hooks no longer read the variable paints the row as before.
+const quietEnv = "AGTERM_STATUS_WRAPPER=true"
+
+// notifChannelKey and notifChannelOff are the Claude Code setting a quiet
+// worker's --settings carries, which turns its terminal notifications off.
+// The launch guard takes the key with this value only.
+const (
+	notifChannelKey = "preferredNotifChannel"
+	notifChannelOff = "notifications_disabled"
+)
+
 // claudeLine is a worker's command, unquoted: exec env with the worker's
 // variables, then claude on tier t with the profile's flags, named name, its
-// task in the file brief (no path for none).
-func claudeLine(p route.Profile, t route.Tier, name string, brief briefFile) []string {
-	w := []string{"exec", "env", "QM_ROLE=worker", "QM_SESSION_NAME=" + name}
+// task in the file brief (no path for none). A worker whose profile names a
+// Claude Code folder (a connector worker's, the one its guard checked, kept
+// when a restore drops the connector) is bound to it: the profile's
+// CLAUDE_CONFIG_DIR, or the variable unset when that is "", so the
+// terminal's own cannot point it to other settings. qmDir is the folder of
+// the qm that runs qm mcp-launch for a worker with MCP servers ("" for
+// PATH's); p.Launch names its executable and config file when it knows them.
+func claudeLine(p route.Profile, t route.Tier, name string, brief briefFile, qmDir string) []string {
+	w := []string{"exec", "env"}
+	if _, bound := p.Env[claudeConfigEnv]; bound || len(p.MCPAllow) > 0 {
+		if d := p.Env[claudeConfigEnv]; d != "" {
+			w = append(w, claudeConfigEnv+"="+d)
+		} else {
+			w = append(w, "-u", claudeConfigEnv)
+		}
+	}
+	w = append(w, "QM_ROLE=worker", "QM_SESSION_NAME="+name)
+	if p.Quiet {
+		w = append(w, quietEnv)
+	}
 	env := p.Env
 	if brief.path != "" {
 		w = append(w, BriefEnv+"="+brief.path)
@@ -561,15 +630,24 @@ func claudeLine(p route.Profile, t route.Tier, name string, brief briefFile) []s
 			w = append(w, k+"="+v)
 		}
 	}
+	if len(p.MCP) > 0 {
+		// The servers checked again, just before claude starts (GuardLaunch).
+		w = append(w, launchWords(p.MCP, qmDir, p.Launch)...)
+	}
 	w = append(w, "claude")
 	w = append(w, p.Permission...)
 	model := policy.ModelIDs[t.Model]
 	if model == "" {
 		model = t.Model
 	}
-	w = append(w, "--model", model, "--effort", t.Effort, "--autocompact", strconv.Itoa(p.Autocompact), "--strict-mcp-config")
-	if p.MCPConfig != "" {
-		w = append(w, "--mcp-config", p.MCPConfig)
+	w = append(w, "--model", model, "--effort", t.Effort, "--autocompact", strconv.Itoa(p.Autocompact))
+	// A worker given an account connector starts with an allowlist instead
+	// (settingsJSON): the strict flag would drop the connector.
+	if len(p.MCPAllow) == 0 {
+		w = append(w, "--strict-mcp-config")
+	}
+	for _, f := range mcpFiles(p.MCP) {
+		w = append(w, "--mcp-config", f)
 	}
 	w = append(w, "--settings", settingsJSON(p, brief.path))
 	for _, d := range p.PluginDirs {
@@ -668,7 +746,8 @@ func script(cwd, qmDir string, w []string, prompt string) string {
 // settingsJSON is the --settings value: enabledPlugins with the profile's
 // marketplace plugins on and the rest of the user's plugins off, and
 // claude.ai plugin sync off unless the profile keeps it, and the file brief
-// ("" for none) readable without asking.
+// ("" for none) readable without asking; for a worker given a connector, its
+// allowlist (allowedMcpServers).
 func settingsJSON(p route.Profile, brief string) string {
 	enabled := map[string]bool{}
 	for _, k := range p.PluginsOn {
@@ -680,8 +759,14 @@ func settingsJSON(p route.Profile, brief string) string {
 		enabled[k] = false
 	}
 	s := map[string]any{"enabledPlugins": enabled}
+	if len(p.MCPAllow) > 0 {
+		s["allowedMcpServers"] = p.MCPAllow
+	}
 	if !p.KeepClaudeAiPlugins {
 		s["syncClaudeAiPlugins"] = false
+	}
+	if p.Quiet {
+		s[notifChannelKey] = notifChannelOff
 	}
 	if rules := readRules(brief); len(rules) > 0 {
 		s["permissions"] = map[string]any{"allow": rules}

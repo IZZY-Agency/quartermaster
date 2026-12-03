@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.6.1
+
+- **MCP servers chosen per worker.** A worker started without any MCP
+  server unless the config named one file for the whole repository
+  (`project_mcp`). Now the config has a catalogue, `mcp`, of named servers,
+  and `qm spawn worker --mcp NAME[,NAME]` gives a worker the ones its task
+  needs; the default is still none. `qm mcp add NAME` writes an entry from an
+  address (`--url`), a file (`--file`) or a server of your Claude Code config
+  (`--from-claude`, which keeps its login), with the texts that show a brief
+  needs it (`--match`); `qm mcp list` and `qm mcp remove NAME` do the rest.
+  A spawn whose brief matches a server that was not named is refused and
+  says so, with the two ways on: `--mcp NAME`, or `--without-mcp NAME`. The
+  spawn's decision line names the worker's servers, the choice is kept in
+  the decision record, and `qm up` restores a worker with its servers only
+  while each is still the entry it was given. A server's tool definitions
+  load on demand, so a server adds little to a worker's start.
+- **Account connectors too.** A server of the claude.ai account (a mailbox,
+  a drive) cannot be given through a file. `qm mcp add NAME --connector
+  ADDRESS` adds one by its exact address; a worker given one starts with an
+  allowlist that names exactly its servers. qm refuses that spawn when
+  anything it can read could widen the allowlist or put another server under
+  the same name or address (another settings file's allowlist, a managed
+  policy, a definition in the project), and when it cannot tell. Every worker
+  with a server is checked again by `qm mcp-launch` just before Claude Code
+  starts. The README says what remains outside qm's reach.
+- **Workers are quiet in agterm.** The row of a worker `qm spawn worker`
+  starts no longer shows a status glyph, a red count or a banner: you do not
+  tend it, the coordinator does. The tint `qm watch` gives a worker's row
+  stays, and so do the coordinator's own row and the Questions row. A worker
+  you asked for and will work in yourself is started `--attended` and
+  behaves like any session you tend; the coordinator decides at spawn, the
+  choice is kept, and `qm up` restores it. `worker.quiet` (`true`) is the
+  default for workers without a flag, and `--quiet` forces it.
+- **One lock for the config.** `qm init`, `qm init --undo` and `qm mcp` write
+  the config under one lock, so none overwrites another's change.
+
 ## 0.6.0
 
 - **The coordinator's questions to you live in a list.** A question that ended

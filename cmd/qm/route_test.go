@@ -176,7 +176,7 @@ func TestRouteWorkerText(t *testing.T) {
 	if code := run([]string{"route", "worker", "--brief", brief, "--type", "docs", "--size", "S", "--repo", t.TempDir()}, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errOut.String())
 	}
-	want := "sonnet/low (row s-light): " + route.ReasonJevOff + "; row s-light: type docs, size S\n"
+	want := "sonnet/low (row s-light): " + route.ReasonJevOff + "; row s-light: type docs, size S; MCP servers: none\n"
 	if out.String() != want {
 		t.Errorf("got %q, want %q", out.String(), want)
 	}

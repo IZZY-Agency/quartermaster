@@ -280,7 +280,7 @@ done
 # tracked file that is neither stops the run, so a new top-level folder or
 # file is never dropped from the export without anyone deciding it.
 KEPT_BACK=(
-  "docs/*" ".claude/*" ".codex/*" "claude.md" "agents.md"
+  "docs/*" ".claude/*" ".codex/*" "claude.md" "agents.md" "design.md"
   ".env*" "*.pem" "*.key" "*.p12" "*.pfx"
 )
 kept_back() {

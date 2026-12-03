@@ -68,11 +68,12 @@ func HandoffPath(projectID, name string) (string, error) {
 // workerProfile is the logged launch profile of a worker step, re-resolved
 // for today (spec 5.5): the qm-worker plugin folder found again, and no
 // other plugin folder (BuildProfile writes that one only, so another in the
-// Record is not qm's); the MCP config only when it is one of mcpConfigs, the
-// config's project_mcp files, else none, with a warning; the permission
+// Record is not qm's); the recorded MCP servers that mcp, the restore rule,
+// keeps (none without one), with their allowlist and a connector worker's
+// Claude Code folder, and a warning for the rest; the permission
 // flags capped at the coordinator's current ones (coordinator: its claude
 // arguments, coordinatorCap); and the project tie in the environment.
-func workerProfile(p *Project, s Step, inst spawn.Install, coordinator, mcpConfigs []string) (prof route.Profile, warning string, err error) {
+func workerProfile(p *Project, s Step, inst spawn.Install, coordinator []string, mcp func(route.Profile, string) (route.Profile, string)) (prof route.Profile, warning string, err error) {
 	if !hasProfile(s.Record) {
 		return route.Profile{}, "", fmt.Errorf("%s: no launch profile in its Record", s.Name)
 	}
@@ -85,9 +86,19 @@ func workerProfile(p *Project, s Step, inst spawn.Install, coordinator, mcpConfi
 		return route.Profile{}, "", err
 	}
 	prof.PluginDirs = []string{dir}
-	if prof.MCPConfig != "" && !slices.Contains(mcpConfigs, prof.MCPConfig) {
-		prof.MCPConfig = ""
-		warning = "its recorded MCP config is not a project_mcp file of the config: started without MCP servers"
+	switch {
+	case len(prof.MCP) == 0:
+		prof.MCPAllow = nil
+	case mcp == nil:
+		prof.MCP, prof.MCPAllow = nil, nil
+		warning = "its recorded MCP servers were not checked against the config: started without MCP servers"
+	default:
+		prof.MCP = slices.Clone(prof.MCP)
+		prof, warning = mcp(prof, s.Cwd)
+	}
+	if prof.MCPUnread > 0 {
+		unread := fmt.Sprintf("%d of its recorded MCP servers could not be read: started without them", prof.MCPUnread)
+		warning = strings.Join(slices.DeleteFunc([]string{unread, warning}, func(w string) bool { return w == "" }), "; ")
 	}
 	// Never raised: the weaker of the worker's own flags and the
 	// coordinator's, as for a hand-started worker; not started when the two

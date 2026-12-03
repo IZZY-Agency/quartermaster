@@ -184,13 +184,175 @@ than an hour counts as unknown, and nothing is shifted.
 
 **Launch profile.** `qm spawn worker` starts the worker with `--model` and
 `--effort` from the decision; `--autocompact` set to 250,000 tokens for Sonnet
-and 400,000 for Opus and Fable (`worker_window`); only the MCP servers in the
-config file `project_mcp` names for the repository (default none); plugins limited to `qm-worker`,
+and 400,000 for Opus and Fable (`worker_window`); `--strict-mcp-config`
+with one `--mcp-config` per file it is given: the repository's `project_mcp`
+file and the servers named with `--mcp` (default none; a worker given an
+account connector starts with an allowlist instead; see
+[MCP servers for a worker](#mcp-servers-for-a-worker)); plugins limited to `qm-worker`,
 the official LSP plugin for the repository's main language when it is installed,
 and the ones you list; Bash output capped at 20,000 characters and file reads
 at 12,000 tokens; and the coordinator's own permission flag (bypass for bypass,
 the same `--permission-mode` for a mode, nothing for nothing, never a stronger
-one). The decision is appended to the decision log.
+one). In agterm a worker is quiet by default (`worker.quiet`): its row gets no status glyph from agterm's
+status hooks (the line sets `AGTERM_STATUS_WRAPPER=true`, which those hooks
+hand their status to; `AGTERM_SESSION_ID` stays, so qm and `agtermctl` in the
+worker still find its session) and Claude Code sends it no terminal
+notification (`preferredNotifChannel` off in its `--settings`), so neither the
+red count nor a banner; `qm watch` clears any count left on its row at each
+look, while the tab still runs the worker and is not split. The coordinator
+does the tending: the tint `qm watch` gives the row
+stays, and so do the coordinator's own row and the Questions row.
+`--attended` starts a worker the way any session you tend runs (for a session
+you will work in yourself); `--quiet` forces quiet when `worker.quiet` is
+`false`. The choice is kept in the decision, and `qm up` restores the worker
+the same way. With tmux, or no launcher, nothing changes.
+one). The decision line names the worker's MCP servers, or says it has none.
+The decision is appended to the decision log.
+
+### MCP servers for a worker
+
+A worker starts lean: every MCP server adds its tool names and instructions to
+the start of every turn, so a worker gets only the servers its task needs,
+chosen at spawn. The config's `mcp` catalogue names the servers a worker can
+be given, each with the file that defines it and the texts that show a brief
+needs it; `qm mcp` edits it, so you never write the JSON by hand:
+
+```sh
+qm mcp add tracker --url https://tracker.example.com/mcp --match tracker --match "issue #"
+qm mcp add design --from-claude design --match mock-up   # one server of your Claude Code config
+qm mcp list                                               # files, the servers in them, patterns
+qm spawn worker --brief brief.md --type fix --size S --hint sonnet/medium --name close-ticket --cwd . --mcp tracker
+```
+
+The last line's decision ends `MCP servers: tracker`. `--mcp` takes
+`NAME[,NAME]` and can be repeated; an unknown name is refused with the
+catalogue's names. Before routing, qm matches the brief (plain text, case
+ignored, on this machine) against every entry's patterns: a match for a server
+not named with `--mcp` refuses the spawn with one sentence naming the server
+and the pattern, and the two ways on, `--mcp NAME` or `--without-mcp NAME` when
+this worker does not need it. Nothing is stored, so the same command gets the
+same answer. `qm route worker` takes the same flags. A server file that cannot
+be read is said when a worker asks for that server. The repository's
+`project_mcp` file, when there is one, goes to every worker of it, and is read
+at each spawn (a relative path is the repository's). A server Claude Code
+cannot load from a file (a stdio one with no command, a remote one with no
+`url`, another `type`) is refused by its name, never quoted. `qm up` restores a
+worker with the servers it was started with only while each file is still the
+`project_mcp` file of the worker's own repository or a catalogue file of the
+config and still defines the servers the worker was given (their names,
+transports and addresses, recorded at the spawn; a header, an environment value
+or an address's query may change), and a connector while the catalogue still
+names its address (compared with case, a default port and a final `/` ignored).
+It says which it left out, also when it prints the scripts for you to run. A
+worker recorded before qm kept that is restored by the file's path alone, and
+bound from then on; an entry of its record qm cannot read is left out, and
+said, the rest of the worker kept. A worker with MCP servers starts through
+`qm mcp-launch` (its launch line runs the qm executable that spawned it, and
+names the config file it read, so the catalogue is the spawn's whatever
+environment the terminal starts the line in): just before
+`claude`, it checks again that each server is still the entry it was given and
+that the line holds only what qm writes, and refuses the launch otherwise, in
+the worker's tab, so a script `qm up` printed and run later is checked too.
+qm does not hand Claude Code a private copy of a file it checked: a file
+changed in the instant between that check and Claude Code reading it is
+loaded as it is then, as copies would put a definition's secrets in one more
+place.
+
+Files `qm mcp add --url` and `--from-claude` write go to
+`~/.config/quartermaster/mcp/`, mode 0600, as a definition may hold a header
+with a secret. qm writes there only while the config folder and its `mcp`
+folder are real folders of yours that no one else can write, not links (a
+folder above them, a linked `~/.config`, may be a link); it refuses otherwise.
+`qm mcp add` creates each file new, at most 1 MiB, refusing a file already
+there (one left from an earlier entry: delete it first), and keeps next to it
+a record of what it wrote: its bytes' hash and the file itself (its inode and
+time). `qm mcp remove` deletes a file only while that record matches it: a
+file put there by hand, edited since, or replaced by a copy is kept and said,
+as is one that another entry or a `project_mcp` reaches by any spelling (a
+path relative to its repository, a link) or names in a way qm cannot resolve.
+It sets the file aside before it saves the config and puts it back when the
+save fails, never over a file put at its path meanwhile (it keeps both and
+says so). A remove that was interrupted is finished by the next `qm mcp remove
+NAME` (or `qm mcp add NAME`) of the same name; `qm mcp list` shows the
+set-aside file and that command. Every change
+backs up the config first, and `qm mcp` commands, `qm init` and `qm init
+--undo` run at once wait for each other, so none loses another's change (undo
+keeps a config that changed while it ran). `qm mcp list` shows a file's
+servers by name, never its headers or environment, reads a relative
+`project_mcp` against its repository, and shows an address only as its
+scheme, host and path (`?…` for a query); it fails, after listing every entry
+it can read, on a config with an invalid entry, naming each. A wrong
+call (a name, source or flag) exits 2, and its message never repeats an
+argument that may hold a token (nor ever the value of `--from-claude` or
+`--file`); `--url` writes its server under the entry's name, so a name Claude
+Code reserves for a built-in server (`workspace`, say) is refused; a refusal on the config's state (a name
+already taken, or not in the catalogue) exits 1. Claude Code finds a login it stored for a remote
+server by the server's name, so for a server you already use, `--from-claude`
+(which keeps its name) gives the worker that login; a server written with
+`--url` under another name asks the worker to log in again, and `qm mcp add`
+says so when that server is one `--from-claude` would take.
+
+**Account connectors.** A claude.ai connector is in no file and
+`--strict-mcp-config` drops it, so `qm mcp add mail --connector
+https://mail.example.com/mcp` names it by its exact address: a path other than
+`/`, and no `*`, query or user part, as Claude Code matches an address with no
+path, or with a `*`, against other servers too; and a path no URL normaliser
+rewrites (no `.` or `..` segment, no empty one, no `%`-escape), as Claude Code
+normalises an address before it matches it. A worker given one starts
+without the strict flag and with an allowlist (`allowedMcpServers`) of exactly
+its servers: the connectors and its files' remote servers by exact address,
+its files' stdio servers by name, never by command, whose arguments may hold a
+secret. A file server whose address has no path, a `*`, a query or a user part,
+or a stdio server whose name has other than letters, digits, `-` and `_`,
+cannot be named that way, and the connector is refused. The decision line says
+which way the worker starts, and a connector worker is bound to the Claude Code
+folder qm checked: `CLAUDE_CONFIG_DIR` as qm sees it (an absolute path), or
+unset when qm has none. Its allowlist is in its launch line, never in the
+decision log, so keep a secret in a header, not in a server's address: an
+address goes to Claude Code in the launch line and stays in qm's decision log,
+and qm cannot tell a credential in its path from the path itself, so a server
+whose address holds one should not be given to a worker this way.
+
+Before such a spawn, when `qm up` restores one, and again at its launch (its
+launch line runs `qm mcp-launch`, which checks once more in the environment
+`claude` starts with, its home folder included, and then starts it; a script
+`qm up` prints for you checks the same way when you run it), qm refuses the
+connector, naming the file and the two ways on (fix that file, or spawn
+without the connector), when it finds:
+
+- an `allowedMcpServers` entry, which Claude Code merges into the worker's
+  list, in the user's `settings.json`, the `.claude/settings.json` of the
+  worker's folder (Claude Code reads the shared file from there only), a
+  `.claude/settings.local.json` of the worker's folder, the repository's top
+  or the main checkout's root (where a worktree's local settings live), the
+  managed settings file and its `managed-settings.d` folder, an MDM profile, or
+  the cached server-managed settings;
+- servers that load without any allowlist (`managedMcpServers`,
+  `managed-mcp.json`), `allowManagedMcpServersOnly`, which drops the worker's
+  list, or a `policyHelper`, whose settings cannot be read ahead;
+- another server, in your user or local scope (`~/.claude.json`) or a
+  `.mcp.json` from the worker's folder up to the repository's top, at the
+  address of one of the worker's servers (compared as Claude Code reads an
+  address: case, a default port, escapes of plain characters and dot segments
+  do not hide it) or with the name of one of its stdio servers, which the
+  allowlist would let in too, unless it is the very same definition under the
+  same name (as `--from-claude` copies it); and an address with a `${VAR}`,
+  which Claude Code expands and qm cannot, unless its host is written out and
+  is none of the worker's;
+- a settings, state or server file that is not a regular file (a FIFO would
+  stop the spawn), or anything it cannot read or does not understand.
+
+qm also refuses a connector on WSL, where Claude Code can take managed settings
+and policy from Windows, which qm does not read. What it cannot see: your
+account's other connectors and a kept plugin's servers when one has the same
+address as a worker's server (or, for a plugin's stdio server, the same name);
+server-managed settings newer than their cached copy; and any settings or
+server file changed after the session has started, which Claude Code reloads
+on its own. Claude Code also lets some servers past every allowlist, with or
+without the strict flag: built-in ones such as the `ide` server of a running
+VS Code or JetBrains IDE and Claude in Chrome in a terminal session, a Claude
+Tag session's Slack tools, and in-process `sdk` servers such as those a Claude
+Code mod registers.
 
 ### Reviews
 
@@ -424,12 +586,14 @@ worker, without permission prompts.
 | `privacy.local_model` | `"auto"` | `auto`, `required` or `off`; see [Privacy](#privacy) |
 | `worker.plugins` | `[]` | plugins kept on in every worker, as `name@marketplace` (all others are switched off) |
 | `project_plugins` | `{}` | extra plugins to keep per repository: `{"<repo>": ["name@marketplace"]}`, keyed by the repository's absolute path (its git top level) |
-| `project_mcp` | `{}` | an MCP config file for a repository's workers: `{"<repo>": "<path to a .mcp.json>"}`; without one, workers get no MCP servers |
+| `project_mcp` | `{}` | the repository's default MCP servers, a file every worker of it gets: `{"<repo>": "<path to a .mcp.json>"}`, keyed by the repository's absolute path (its git top level); a relative file path is the repository's; without one, a worker gets only the servers named with `--mcp` |
+| `mcp` | `{}` | the catalogue of MCP servers a worker can be given with `--mcp NAME`: `{"NAME": {"config": "<absolute path to a .mcp.json>", "match": ["TEXT", ...]}}`, or `"connector": "<exact address>"` instead of `config` for a claude.ai account connector; NAME is lower-case letters, digits and hyphens; a pattern has 3 to 200 characters. Edit it with `qm mcp`; see [MCP servers for a worker](#mcp-servers-for-a-worker) |
 | `rules` | `{}` | a rule's switch, `on`, `note` or `off`; see [The plugins' rules](#the-plugins-rules) |
 | `read_budget` | `8` | exploration reads a worker may do in one phase |
 | `worker.name_prefix` | `"auto"` | what `qm spawn worker` puts in front of `--name`, as `PREFIX-NAME`, so a worker's tab, `qm status` line and notifications show its project: `auto` is the project's workspace name (the one `qm up` uses for `<workspace>-coord`; before the project has one, the main repository folder's base name; a worker in a linked worktree belongs to the main repository's project), `""` is no prefix. A name that already is the prefix or starts with `PREFIX-` is kept. `qm finish`, `qm up done` and `qm watch` take the bare name as well as the full one, and refuse a bare name that two workers answer to, listing both. A prefix that is not a valid name is skipped with a note |
 | `project_name_prefix` | `{}` | a short prefix per repository, over `worker.name_prefix`: `{"<repo>": "ut"}`, keyed by the repository's absolute path (its main worktree's); `""` turns the prefix off for that repository; an unusable one is an error naming the key |
 | `worker.handoff_percent` | `85` | the share of its compact window at which a worker is told to finish its step, write a handoff note and report; a whole number from 1 to 99 (another value is shown by `qm status` and the default is used). Lower means shorter, cheaper sessions and more handoffs |
+| `worker.quiet` | `true` | whether a worker `qm spawn worker` starts in agterm is quiet (no status glyph, count or banner on its row; see [Launch profile](#workers)) unless it is spawned `--attended`; `false` makes every worker attended unless it is spawned `--quiet`. A worker recorded before the choice existed follows it when `qm up` restores it |
 | `worker_window` | `{"sonnet": 250000, "opus": 400000, "fable": 400000}` | each worker model's auto-compact window, in tokens |
 | `typesafe_api_key` | unset | the TypeSafe key; the `TYPESAFE_API_KEY` environment variable wins, and `qm init` never stores a key it read from there |
 | `launcher` | `"auto"` | `auto`, `agterm` or `tmux` |
@@ -1109,9 +1273,10 @@ interface.
 | `qm init [--yes] [--undo] [--marketplace PATH\|OWNER/REPO]` | set up qm, or put back what it changed |
 | `qm status [--json]` | what is on and off and why: providers, rules, compact windows, Claude limits, Codex, and the project's workers |
 | `qm route worker\|review ...` | print the decision a spawn would make; writes no log |
-| `qm spawn worker ...` | route, launch a worker and log it (`--dry-run` launches nothing) |
+| `qm spawn worker ...` | route, launch a worker and log it (`--dry-run` launches nothing); `--mcp NAME` gives it a catalogue MCP server |
 | `qm spawn review ...` | route, run a review and return structured findings |
 | `qm report [--since DAY] [--baseline [--before DAY] [--project TEXT]]` | what workers cost and how their reviews went, by tier and by worker; with `--baseline`, flags rows that did worse than your earlier sessions |
+| `qm mcp list`, `qm mcp add NAME (--url URL\|--file FILE\|--from-claude SERVER\|--connector ADDRESS) [--match TEXT]...`, `qm mcp remove NAME` | the catalogue of MCP servers workers can be given; see [MCP servers for a worker](#mcp-servers-for-a-worker) |
 | `qm statusline [-- COMMAND]` | record Claude's usage limits from the status line, then run your own status-line command |
 | `qm up`, `qm up done [--keep-open] NAME`, `qm up note [--notify]`, `qm down`, `qm finish [--dry-run] NAME` | see [Projects](#projects-qm-up-and-qm-down) |
 | `qm watch [--silent D] [--timeout D] [--interval D] [--wait-start D] [--checkin D] [NAME...]` | wait until a worker of this project stops, goes silent or goes away; see [Watching workers](#watching-workers-qm-watch) |

@@ -104,11 +104,22 @@ type Config struct {
 		// "" is nothing; project_name_prefix overrides it per project. Read it
 		// with NamePrefixMode.
 		NamePrefix *string `json:"name_prefix,omitempty"`
+		// Quiet is whether a worker qm spawn worker starts in agterm is quiet
+		// (its row not painted by agterm's status hooks, no terminal
+		// notification, its count cleared by qm watch) unless it is spawned
+		// --attended; false makes every worker attended unless spawned
+		// --quiet. nil (left out) means quiet. Read it with WorkerQuiet.
+		Quiet *bool `json:"quiet,omitempty"`
 	} `json:"worker"`
 	// Rules maps a rule name to on|note|off; a rule not listed is on.
 	Rules          map[string]string   `json:"rules"`
 	ProjectPlugins map[string][]string `json:"project_plugins"`
-	ProjectMCP     map[string]string   `json:"project_mcp"`
+	// ProjectMCP maps a repository's folder to the MCP config file every
+	// worker of it gets.
+	ProjectMCP map[string]string `json:"project_mcp"`
+	// MCP is the catalogue of MCP servers a worker can be given by name
+	// (qm spawn worker --mcp NAME): see MCPServer.
+	MCP map[string]MCPServer `json:"mcp"`
 	// ProjectNamePrefix maps a repository's folder to the prefix of its
 	// workers' names ("" for none), over worker.name_prefix.
 	ProjectNamePrefix map[string]string `json:"project_name_prefix"`
@@ -172,6 +183,9 @@ type Config struct {
 // CodexUsageRead is codex.usage_read: on unless it is false.
 func (c Config) CodexUsageRead() bool { return c.Codex.UsageRead == nil || *c.Codex.UsageRead }
 
+// WorkerQuiet is worker.quiet: on unless it is false.
+func (c Config) WorkerQuiet() bool { return c.Worker.Quiet == nil || *c.Worker.Quiet }
+
 // Defaults is the config used when there is no file; a file overrides only
 // the fields it sets.
 func Defaults() Config {
@@ -182,6 +196,7 @@ func Defaults() Config {
 	c.Rules = map[string]string{}
 	c.ProjectPlugins = map[string][]string{}
 	c.ProjectMCP = map[string]string{}
+	c.MCP = map[string]MCPServer{}
 	c.ProjectNamePrefix = map[string]string{}
 	c.ReadBudget = 8
 	c.WorkerWindow = map[string]int{"sonnet": 250000, "opus": 400000, "fable": 400000}
@@ -207,12 +222,18 @@ func Path() (string, error) {
 // so a caller that runs on after the error (the hooks) still redacts every
 // client name and keeps the local-model setting.
 func Load() (Config, error) {
-	c := Defaults()
 	path, err := Path()
 	if err != nil {
-		return c, fmt.Errorf("load config: %w", err)
+		return Defaults(), fmt.Errorf("load config: %w", err)
 	}
-	b, err := os.ReadFile(path)
+	return LoadFrom(path)
+}
+
+// LoadFrom is Load for the config file at path, not the one of this
+// environment.
+func LoadFrom(path string) (Config, error) {
+	c := Defaults()
+	b, err := ReadRegular(path, MaxReadFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return c, nil
 	}
@@ -228,6 +249,9 @@ func Load() (Config, error) {
 		if err := p.Check(); err != nil {
 			bad = append(bad, fmt.Errorf("privacy.clients[%d]: %w", i, err))
 		}
+	}
+	if err := c.CheckMCP(); err != nil {
+		bad = append(bad, err)
 	}
 	if len(bad) > 0 {
 		return c, fmt.Errorf("config %s: %w", path, errors.Join(bad...))
@@ -253,6 +277,9 @@ func fillNil(c *Config) {
 	}
 	if c.ProjectMCP == nil {
 		c.ProjectMCP = d.ProjectMCP
+	}
+	if c.MCP == nil {
+		c.MCP = d.MCP
 	}
 	if c.ProjectNamePrefix == nil {
 		c.ProjectNamePrefix = d.ProjectNamePrefix

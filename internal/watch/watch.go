@@ -180,6 +180,9 @@ type Options struct {
 	// for the watch to name the command that closes it (0: never). It is a line
 	// of text, no event.
 	DoneReminder time.Duration
+	// WorkersQuiet is the config's worker.quiet: whether a worker whose
+	// Record has no choice is quiet (its row's count cleared, Seen).
+	WorkersQuiet bool
 }
 
 // Deps is what a watch reads and writes through. Snapshot, the marks and
@@ -197,6 +200,9 @@ type Deps struct {
 	// Tints keeps what was tinted (Mark.Tint), apart from Marks: its lock is
 	// held while a watch tints, and a report must not wait for that.
 	Tints MarkStore
+	// Seen clears the unseen count of the agterm rows of quiet workers, at
+	// each look but the last (nil: never), until ctx ends; it fails silently.
+	Seen func(ctx context.Context, rows []Row)
 	// Doing says what a worker is doing now, as a tool's name and a short
 	// target (both may be ""); nil says nothing. It is asked at a check-in
 	// only, for the workers it lists.
@@ -290,6 +296,9 @@ func Run(ctx context.Context, o Options, d Deps) error {
 		cancel()
 		if err == nil {
 			w.tint(ctx, rows, observed) // after the report, so it delays none
+			if !done {
+				w.seen(ctx, rows, start) // the last look ends the watch at once
+			}
 		}
 		if err != nil {
 			return w.end(ctx, err)

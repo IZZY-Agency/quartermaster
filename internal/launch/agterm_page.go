@@ -172,6 +172,19 @@ func (a Agterm) Status(ctx context.Context, id, status string) error {
 	return a.simple(ctx, "session status", "session", "status", status, "--target", id, "--json")
 }
 
+// Seen runs: agtermctl session seen --target ID --json, which clears the
+// session's unseen-notification count without moving the selection or focus.
+func (a Agterm) Seen(ctx context.Context, id string) error {
+	return a.simple(ctx, "session seen", "session", "seen", "--target", id, "--json")
+}
+
+// Tabs lists the sessions of every open agterm window (of the frontmost alone
+// when the window list cannot be read).
+func (a Agterm) Tabs(ctx context.Context) ([]SessionRef, error) {
+	refs, _, err := a.allSessions(ctx)
+	return refs, err
+}
+
 // NotifySession runs: agtermctl notify BODY --title TITLE --target ID
 // --json; a click on the banner shows that session.
 func (a Agterm) NotifySession(ctx context.Context, id, title, body string) error {

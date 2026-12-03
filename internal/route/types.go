@@ -4,6 +4,7 @@ package route
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/IZZY-Agency/quartermaster/internal/privacy"
@@ -24,20 +25,125 @@ type CodexTier struct {
 	Effort string `json:"effort"`
 }
 
+// MCPServer is an MCP server a worker is launched with. Name is its
+// catalogue name ("" for the repository's project_mcp file); Config is the
+// file that defines it, or Connector the address pattern of an account
+// connector. Rev, for a file, is the identity of the servers it defined when
+// the worker was given it (a hash of their names, transports and endpoints,
+// never of a header or an environment value): a restore keeps the file only
+// while it still defines those servers. A Record logged before it has none,
+// and is restored by the file's path alone.
+type MCPServer struct {
+	Name      string `json:"name,omitempty"`
+	Config    string `json:"config,omitempty"`
+	Connector string `json:"connector,omitempty"`
+	Rev       string `json:"rev,omitempty"`
+}
+
+// Label is how the server is named to the coordinator: its catalogue name,
+// "project_mcp" for the repository's file, a connector marked as one.
+func (s MCPServer) Label() string {
+	name := s.Name
+	if name == "" {
+		name = "project_mcp"
+	}
+	if s.Connector != "" {
+		name += " (connector)"
+	}
+	return name
+}
+
+// MCPAllow is one allowedMcpServers entry of a worker's settings: a remote
+// server by its exact address (ServerURL), or a stdio server by its name
+// (ServerName), never by its command and arguments, which may hold a secret.
+type MCPAllow struct {
+	ServerURL  string `json:"serverUrl,omitempty"`
+	ServerName string `json:"serverName,omitempty"`
+}
+
 // Profile is how a worker session is launched. PluginsOn are the plugins on
 // in the session; PluginsOff the user's plugins switched off for it.
 type Profile struct {
-	Autocompact int               `json:"autocompact"`
-	PluginsOn   []string          `json:"plugins_on,omitempty"`
-	PluginsOff  []string          `json:"plugins_off,omitempty"`
-	PluginDirs  []string          `json:"plugin_dirs,omitempty"`
-	MCPConfig   string            `json:"mcp_config,omitempty"`
-	Env         map[string]string `json:"env,omitempty"`
+	Autocompact int      `json:"autocompact"`
+	PluginsOn   []string `json:"plugins_on,omitempty"`
+	PluginsOff  []string `json:"plugins_off,omitempty"`
+	PluginDirs  []string `json:"plugin_dirs,omitempty"`
+	// MCP are the worker's MCP servers, the repository's project_mcp file
+	// first. A Record logged before the catalogue held one file as the
+	// string mcp_config; it loads as that one server (UnmarshalJSON).
+	MCP []MCPServer `json:"mcp,omitempty"`
+	// MCPUnread counts the recorded mcp entries that did not load (a value
+	// of the wrong kind): dropped, so the rest of the Record still loads,
+	// and said at a restore. Never written.
+	MCPUnread int `json:"-"`
+	// MCPAllow, set only for a worker given an account connector, is the
+	// allowlist it starts with instead of --strict-mcp-config: the connectors'
+	// addresses and the servers of its files. It is never written to a
+	// Record: a restore makes it again from MCP and the config of the day.
+	MCPAllow []MCPAllow `json:"-"`
+	// Env is the worker's environment; for a connector worker it holds
+	// CLAUDE_CONFIG_DIR, the Claude Code folder the guard checked ("" for
+	// none set), which its launch line binds.
+	Env map[string]string `json:"env,omitempty"`
 	// Permission holds the permission flags copied from the coordinator.
 	Permission []string `json:"permission,omitempty"`
 	// KeepClaudeAiPlugins leaves claude.ai plugin sync on: a plugin the
 	// session needs comes from it. False switches the sync off.
 	KeepClaudeAiPlugins bool `json:"keep_claude_ai_plugins,omitempty"`
+	// Quiet starts the worker quiet in agterm: its row is not painted by
+	// agterm's status hooks and Claude Code sends no terminal notification.
+	// It is decided for each launch (an unattended worker in agterm) and not
+	// recorded; Decision.Attended is the recorded choice.
+	Quiet bool `json:"-"`
+	// Launch is what a launch line of the day says: never written to a
+	// Record, set by whoever builds the line.
+	Launch Launcher `json:"-"`
+}
+
+// Launcher is what the launch line of a worker with MCP servers needs from
+// the qm that makes it: Exe, the path of the running qm executable (it runs
+// qm mcp-launch; "" for the qm in the line's folder, or PATH's), and
+// Config, the absolute path of the config file it read, which mcp-launch
+// reads again whatever environment the terminal starts the line in ("" for
+// the config of that environment).
+type Launcher struct {
+	Exe, Config string
+}
+
+// UnmarshalJSON reads a Profile, and the one file of an old Record's
+// mcp_config as its only server when it has no mcp list. The mcp list is
+// read entry by entry: one of the wrong kind is dropped and counted
+// (MCPUnread), never the whole Record.
+func (p *Profile) UnmarshalJSON(b []byte) error {
+	type plain Profile
+	var v struct {
+		plain
+		MCP       json.RawMessage `json:"mcp"`
+		MCPConfig string          `json:"mcp_config"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*p = Profile(v.plain)
+	p.MCP, p.MCPUnread = nil, 0
+	if len(v.MCP) > 0 && string(v.MCP) != "null" {
+		var entries []json.RawMessage
+		if json.Unmarshal(v.MCP, &entries) != nil {
+			p.MCPUnread = 1
+		}
+		for _, e := range entries {
+			var s MCPServer
+			if json.Unmarshal(e, &s) != nil {
+				p.MCPUnread++
+				continue
+			}
+			p.MCP = append(p.MCP, s)
+		}
+	}
+	if len(p.MCP) == 0 && p.MCPUnread == 0 && v.MCPConfig != "" {
+		p.MCP = []MCPServer{{Config: v.MCPConfig}}
+	}
+	return nil
 }
 
 // Decision is what route picked and why. Kind: worker|review.
@@ -51,6 +157,20 @@ type Decision struct {
 	JevOff    bool           `json:"jev_off,omitempty"`
 	Judgments map[string]any `json:"judgments,omitempty"`
 	Profile   *Profile       `json:"profile,omitempty"`
+	// Attended, for a worker, says whether the owner tends it in its tab
+	// (qm spawn worker --attended) or the coordinator does (quiet in agterm).
+	// nil, in a Record from before the choice existed, follows the config's
+	// default (worker.quiet).
+	Attended *bool `json:"attended,omitempty"`
+}
+
+// IsAttended is d.Attended, or, when the decision records none, the config's
+// default: attended when workers are not quiet (quietDefault false).
+func (d Decision) IsAttended(quietDefault bool) bool {
+	if d.Attended != nil {
+		return *d.Attended
+	}
+	return !quietDefault
 }
 
 // Record is one line of the decision log. Kind: worker|review|guard|error.

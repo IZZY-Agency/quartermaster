@@ -35,8 +35,10 @@ const (
 var codexLook = exec.LookPath
 
 const routeUsage = `usage:
-  qm route worker --brief FILE --type T --size S|M|L [--hint m/e] [--force m/e --why TEXT] [--repo DIR] [--json]
+  qm route worker --brief FILE --type T --size S|M|L [--hint m/e] [--force m/e --why TEXT] [--mcp NAME[,NAME]] [--without-mcp NAME[,NAME]] [--attended|--quiet] [--repo DIR] [--json]
   qm route review --prompt FILE [--round N] [--base REF] [--diff A..B] [--repo DIR] [--json]
+
+--mcp and --without-mcp take ` + mcpFlagHelp + `.
 `
 
 // workerTypes are the values of qm route worker --type (design 5.3).
@@ -92,7 +94,13 @@ func routeWorker(args []string, stdout, stderr io.Writer) error {
 	why := fs.String("why", "", "why the tier is forced")
 	repo := fs.String("repo", ".", "the repository the worker works in")
 	asJSON := fs.Bool("json", false, "print the decision as JSON")
+	attendedFlag := attendedFlags(fs)
+	mcpReq := mcpFlags(fs)
 	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	attended, err := attendedFlag()
+	if err != nil {
 		return err
 	}
 	switch {
@@ -106,7 +114,6 @@ func routeWorker(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("%w: --why goes with --force", errUsage)
 	}
 	in := route.WorkerInput{Type: *typ, Size: *size, ForceWhy: strings.TrimSpace(*why)}
-	var err error
 	if in.Hint, err = parseTier("--hint", *hint); err != nil {
 		return err
 	}
@@ -121,6 +128,20 @@ func routeWorker(args []string, stdout, stderr io.Writer) error {
 	if in.Repo, err = workerRepo(*repo); err != nil {
 		return err
 	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	// As qm spawn worker does, before routing: for the folder asked, which
+	// may be below the repository's top.
+	cwd, err := filepath.Abs(*repo)
+	if err != nil {
+		return err
+	}
+	mcp, err := planMCP(cfg, in.Repo, cwd, brief, *mcpReq)
+	if err != nil {
+		return err
+	}
 
 	deps, err := routeDeps()
 	if err != nil {
@@ -128,18 +149,22 @@ func routeWorker(args []string, stdout, stderr io.Writer) error {
 	}
 	if *typ == "review" {
 		// A review session is routed as qm spawn worker routes it.
-		return routeReviewSession(*briefFile, in, deps, claudeState(stderr), stdout, *asJSON)
+		return routeReviewSession(*briefFile, in, deps, deps.attended(attended), claudeState(stderr), stdout, *asJSON, mcp.Note())
 	}
 	d, err := route.DecideWorker(context.Background(), in, deps.ask, deps.gate, claudeState(stderr))
 	if err != nil {
 		return routeError(err)
 	}
-	return printDecision(stdout, deps.mark(d), *asJSON)
+	d = deps.mark(d)
+	d.Attended = deps.attended(attended)
+	d.Reasons = append(d.Reasons, mcp.Note())
+	return printDecision(stdout, d, *asJSON)
 }
 
 // routeReviewSession previews qm spawn worker --type review: the same
-// spawn.Route call, so the review table is used and the Codex tier dropped.
-func routeReviewSession(briefFile string, in route.WorkerInput, deps routingDeps, claude limits.ClaudeState, stdout io.Writer, asJSON bool) error {
+// spawn.Route call, so the review table is used and the Codex tier dropped;
+// mcpNote names its MCP servers.
+func routeReviewSession(briefFile string, in route.WorkerInput, deps routingDeps, attended *bool, claude limits.ClaudeState, stdout io.Writer, asJSON bool, mcpNote string) error {
 	sd := spawn.Deps{
 		Ask: deps.ask, Gate: deps.gate, Claude: claude, Mark: deps.mark,
 		Codex: deps.cachedCodex,
@@ -149,6 +174,8 @@ func routeReviewSession(briefFile string, in route.WorkerInput, deps routingDeps
 	if err != nil {
 		return routeError(err)
 	}
+	d.Attended = attended
+	d.Reasons = append(d.Reasons, mcpNote)
 	return printDecision(stdout, d, asJSON)
 }
 
@@ -246,6 +273,36 @@ type routingDeps struct {
 	// codexUsageRead is codex.usage_read: whether Codex may be asked for its
 	// usage.
 	codexUsageRead bool
+	// workerQuiet is worker.quiet: whether a worker is quiet unless it is
+	// spawned --attended.
+	workerQuiet bool
+}
+
+// attended is the attended choice of a worker: flag (--attended true,
+// --quiet false), else the config's default.
+func (d routingDeps) attended(flag *bool) *bool {
+	if flag != nil {
+		return flag
+	}
+	a := !d.workerQuiet
+	return &a
+}
+
+// attendedFlags adds --attended and --quiet to fs; the function it returns,
+// called after the parse, is the choice: true for --attended, false for
+// --quiet, nil for neither (the config's default), a usage error for both.
+func attendedFlags(fs *flag.FlagSet) func() (*bool, error) {
+	attended := fs.Bool("attended", false, "the owner tends this worker in its tab: agterm's status glyph, count and banners stay on")
+	quiet := fs.Bool("quiet", false, "a quiet worker in agterm, whatever worker.quiet says")
+	return func() (*bool, error) {
+		switch {
+		case *attended && *quiet:
+			return nil, fmt.Errorf("%w: --attended and --quiet exclude each other", errUsage)
+		case *attended, *quiet:
+			return attended, nil
+		}
+		return nil, nil
+	}
 }
 
 // codex is the Codex state a review is routed with; one that cannot be read
@@ -287,12 +344,12 @@ func routeDeps() (routingDeps, error) {
 	})
 	if p := os.Getenv(fakeJevEnv); p != "" {
 		ask, err := loadFakeJev(p)
-		return routingDeps{ask: ask, gate: gate, fake: true, codexUsageRead: cfg.CodexUsageRead()}, err
+		return routingDeps{ask: ask, gate: gate, fake: true, codexUsageRead: cfg.CodexUsageRead(), workerQuiet: cfg.WorkerQuiet()}, err
 	}
 	if c := typesafe.New(cfg.Key()); c != nil {
-		return routingDeps{ask: c, gate: gate, codexUsageRead: cfg.CodexUsageRead()}, nil
+		return routingDeps{ask: c, gate: gate, codexUsageRead: cfg.CodexUsageRead(), workerQuiet: cfg.WorkerQuiet()}, nil
 	}
-	return routingDeps{gate: gate, codexUsageRead: cfg.CodexUsageRead()}, nil
+	return routingDeps{gate: gate, codexUsageRead: cfg.CodexUsageRead(), workerQuiet: cfg.WorkerQuiet()}, nil
 }
 
 // claudeState is the Claude limit state; one that cannot be read is
@@ -327,7 +384,11 @@ func decisionLine(d route.Decision) string {
 	if d.Codex != nil {
 		tier += ", Codex " + d.Codex.Model + "/" + d.Codex.Effort
 	}
-	return plain.Line(fmt.Sprintf("%s (row %s): %s", tier, d.Row, strings.Join(d.Reasons, "; ")))
+	row := d.Row
+	if d.Attended != nil && *d.Attended {
+		row += ", attended"
+	}
+	return plain.Line(fmt.Sprintf("%s (row %s): %s", tier, row, strings.Join(d.Reasons, "; ")))
 }
 
 // fakeJev answers every request from a fixture: question id to answer.

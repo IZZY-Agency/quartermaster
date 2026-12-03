@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/IZZY-Agency/quartermaster/internal/config"
 	"github.com/IZZY-Agency/quartermaster/internal/gitcmd"
 )
 
@@ -106,7 +107,7 @@ func ReadTrust(claudeJSON string) (Trust, error) {
 var errEmpty = errors.New("empty file")
 
 func readTrust(claudeJSON string) (Trust, error) {
-	b, err := os.ReadFile(claudeJSON)
+	b, err := config.ReadRegular(claudeJSON, config.MaxReadFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Trust{}, nil
 	}

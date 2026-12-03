@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -30,6 +31,15 @@ func Undo(_ context.Context, s Streams, o Options) error {
 	rec, err := readRecord()
 	if err != nil {
 		return err
+	}
+	cfgPath, _ := config.Path()
+	// A config init created that cannot be read now is checked before undo
+	// changes anything: undo stops, its record kept for a retry. Only a
+	// missing config counts as removed already.
+	if slices.Contains(rec.Created, cfgPath) {
+		if _, err := readConfigOnce(cfgPath); err != nil {
+			return err
+		}
 	}
 	p := prompter{in: bufio.NewReader(s.In), out: s.Out, yes: o.Yes, term: terminalOf(s.In)}
 	// The settings file init worked on, wherever Claude Code's folder is now.
@@ -61,7 +71,6 @@ func Undo(_ context.Context, s Streams, o Options) error {
 	launchLeft := rec.HookLine != "" && !removeHook(p, launchRec, launchHook)
 	hookLeft := msgLeft || launchLeft
 
-	cfgPath, _ := config.Path()
 	for _, path := range slices.Backward(rec.Created) {
 		// Every created file but the config is a Claude Code settings file
 		// (an earlier init may have run with another CLAUDE_CONFIG_DIR):
@@ -70,9 +79,25 @@ func Undo(_ context.Context, s Streams, o Options) error {
 			say(s.Out, "Kept: %s (init created it; it now holds other settings)\n", path)
 			continue
 		}
-		if rec.ConfigSHA256 != "" && editedSince(path, rec.ConfigSHA256) &&
+		var seen []byte
+		if path == cfgPath {
+			if seen, err = readConfigOnce(path); err != nil {
+				return err
+			}
+			if seen == nil {
+				continue // gone already
+			}
+		}
+		// Only the config has a hash, checked on the bytes read above.
+		if path == cfgPath && rec.ConfigSHA256 != "" && configEdited(seen, rec.ConfigSHA256) &&
 			!p.askOverEdit(path+" was edited since qm init. Remove it anyway?") {
 			say(s.Out, "Kept: %s\n", path)
+			continue
+		}
+		if path == cfgPath {
+			if err := removeConfig(s, path, seen); err != nil {
+				return err
+			}
 			continue
 		}
 		if err := os.Remove(path); err == nil {
@@ -112,6 +137,49 @@ func Undo(_ context.Context, s Streams, o Options) error {
 	if log, err := declog.Path(); err == nil {
 		say(s.Out, "The decision log is kept: %s\n", log)
 	}
+	return nil
+}
+
+// readConfigOnce is the config at path as undo reads it: a regular file,
+// read bounded; nil, with no error, when it is gone. Any other error says
+// undo stopped and kept its record, so qm init --undo can run again.
+func readConfigOnce(path string) ([]byte, error) {
+	b, err := config.ReadRegular(path, config.MaxReadFile)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("the config %s cannot be read (%w), so qm init --undo stopped and kept its record: fix it, then run qm init --undo again", path, err)
+	case b == nil:
+		return []byte{}, nil
+	}
+	return b, nil
+}
+
+// removeConfig removes the config at path under the lock qm mcp and qm
+// init take for their change of it, and only while it still holds seen, what
+// undo checked (and the user confirmed): a config a qm mcp command changed
+// since is kept, and undo says so.
+func removeConfig(s Streams, path string, seen []byte) error {
+	unlock, err := lockConfig(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	now, err := readConfigOnce(path)
+	switch {
+	case err != nil:
+		return err
+	case now == nil:
+		return nil
+	case !bytes.Equal(now, seen):
+		say(s.Out, "Kept: %s (it changed while qm init --undo ran)\n", path)
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	say(s.Out, "Removed: %s\n", path)
 	return nil
 }
 
@@ -189,15 +257,10 @@ func removeBackup(p prompter, path string) error {
 	return nil
 }
 
-// editedSince reports whether the file at path exists and no longer has the
-// hash init recorded. Only the config has one; any other path is not edited.
-func editedSince(path, hash string) bool {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	cfg, err := config.Path()
-	return err == nil && path == cfg && sha(b) != hash
+// configEdited reports whether seen, the config as undo read it, no longer
+// has the hash init recorded.
+func configEdited(seen []byte, hash string) bool {
+	return sha(seen) != hash
 }
 
 // emptySettings reports whether the settings file is missing or holds an

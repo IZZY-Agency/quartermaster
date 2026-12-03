@@ -116,11 +116,19 @@ func Init(ctx context.Context, s Streams, o Options) error {
 	}
 	rec.SettingsPath = settingsPath
 
-	cfgMap, existed, err := readConfigMap(cfgPath)
+	cfgMap, _, err := readConfigMap(cfgPath)
 	if err != nil {
 		return err
 	}
-	changed := mergeMissing(cfgMap, defaultsMap())
+	mergeMissing(cfgMap, defaultsMap())
+	// edits are init's changes to the config beyond the missing defaults:
+	// made to cfgMap now, and again to the config as it is when written,
+	// under the lock, so that a change qm mcp made meanwhile is kept.
+	var edits []func(map[string]any)
+	edit := func(f func(map[string]any)) {
+		f(cfgMap)
+		edits = append(edits, f)
+	}
 	cfg, err := asConfig(cfgMap)
 	if err != nil {
 		return err
@@ -131,11 +139,15 @@ func Init(ctx context.Context, s Streams, o Options) error {
 	WriteStatuses(s.Out, statuses)
 
 	if askKey(p, cfg, cfgMap) {
-		changed = true
+		key := cfgMap["typesafe_api_key"]
+		edits = append(edits, func(m map[string]any) { m["typesafe_api_key"] = key })
 	}
 	if on(statuses, "local_model") && cfg.Privacy.LocalModel == "auto" {
-		sub(cfgMap, "privacy")["local_model"] = "required"
-		changed = true
+		edit(func(m map[string]any) {
+			if p := sub(m, "privacy"); p["local_model"] == nil || p["local_model"] == "auto" {
+				p["local_model"] = "required"
+			}
+		})
 		say(s.Out, "privacy.local_model: required (the local model is available; if it goes missing, text that needs it stays on this machine)\n")
 	}
 
@@ -145,30 +157,20 @@ func Init(ctx context.Context, s Streams, o Options) error {
 	}
 	if enabledPlugin(settings, superpowers) && !slices.Contains(cfg.Worker.Plugins, superpowers) &&
 		p.ask("You have "+superpowers+" enabled. Keep it on in workers?") {
-		w := sub(cfgMap, "worker")
-		list, _ := w["plugins"].([]any)
-		w["plugins"] = append(list, superpowers)
-		changed = true
+		edit(func(m map[string]any) {
+			w := sub(m, "worker")
+			list, _ := w["plugins"].([]any)
+			if !slices.Contains(list, any(superpowers)) {
+				w["plugins"] = append(list, superpowers)
+			}
+		})
 	}
 
-	if !existed || changed {
-		if !existed {
-			// Recorded first, so a failure later still leaves it to the undo.
-			rec.Created = appendNew(rec.Created, cfgPath)
-			if err := writeRecord(rec); err != nil {
-				return err
-			}
-		}
-		data, err := writeConfig(cfgPath, cfgMap)
-		if err != nil {
-			return err
-		}
-		if slices.Contains(rec.Created, cfgPath) {
-			rec.ConfigSHA256 = sha(data)
-			if err := writeRecord(rec); err != nil {
-				return err
-			}
-		}
+	wrote, err := writeInitConfig(cfgPath, edits, &rec)
+	if err != nil {
+		return err
+	}
+	if wrote {
 		say(s.Out, "Config written: %s\n", cfgPath)
 	} else {
 		say(s.Out, "Config kept: %s (nothing missing)\n", cfgPath)
@@ -199,6 +201,48 @@ func Init(ctx context.Context, s Streams, o Options) error {
 	}
 	say(s.Out, "\nInside Claude Code, run:\n  /plugin marketplace add %s\n  %s\nqm-worker needs no install: qm spawn worker loads it.\n", marketplace(o.Marketplace), pluginInstall)
 	return nil
+}
+
+// writeInitConfig writes init's config under the lock qm mcp takes too
+// (lockConfig): it reads the config again there, adds the missing defaults
+// and applies edits, so a change another qm command made since init first
+// read it is kept. It reports whether it wrote the file; a config it created
+// goes into rec.
+func writeInitConfig(cfgPath string, edits []func(map[string]any), rec *Record) (bool, error) {
+	unlock, err := lockConfig(cfgPath)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	m, existed, err := readConfigMap(cfgPath)
+	if err != nil {
+		return false, err
+	}
+	changed := mergeMissing(m, defaultsMap())
+	for _, e := range edits {
+		e(m)
+	}
+	if existed && !changed && len(edits) == 0 {
+		return false, nil
+	}
+	if !existed {
+		// Recorded first, so a failure later still leaves it to the undo.
+		rec.Created = appendNew(rec.Created, cfgPath)
+		if err := writeRecord(*rec); err != nil {
+			return false, err
+		}
+	}
+	data, err := writeConfig(cfgPath, m)
+	if err != nil {
+		return false, err
+	}
+	if slices.Contains(rec.Created, cfgPath) {
+		rec.ConfigSHA256 = sha(data)
+		if err := writeRecord(*rec); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // askKey asks for the TypeSafe key unless one is set; a typed key goes into

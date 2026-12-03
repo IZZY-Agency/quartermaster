@@ -22,9 +22,11 @@ import (
 )
 
 const spawnUsage = `usage:
-  qm spawn worker --brief FILE --type T --size S|M|L --hint m/e --name NAME --cwd DIR [--workspace ID] [--launcher agterm|tmux] [--force m/e --why TEXT] [--dry-run]
+  qm spawn worker --brief FILE --type T --size S|M|L --hint m/e --name NAME --cwd DIR [--mcp NAME[,NAME]] [--without-mcp NAME[,NAME]] [--workspace ID] [--launcher agterm|tmux] [--force m/e --why TEXT] [--attended|--quiet] [--dry-run]
   qm spawn review --prompt FILE [--round N] [--base REF] [--diff A..B] [--repo DIR] [--wait] [--force m/e --why TEXT]
   qm spawn review --status ID [--wait]
+
+--mcp and --without-mcp take ` + mcpFlagHelp + `.
 `
 
 // runSpawn launches a worker or a review after routing it.
@@ -80,7 +82,13 @@ func spawnWorker(args []string, stdout, stderr io.Writer) error {
 	force := fs.String("force", "", "override the table, model/effort (needs --why)")
 	fs.StringVar(&req.ForceWhy, "why", "", "why the tier is forced")
 	fs.BoolVar(&req.DryRun, "dry-run", false, "print the decision and the launch script; launch and log nothing")
+	attendedFlag := attendedFlags(fs)
+	mcpReq := mcpFlags(fs)
 	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	var err error
+	if req.Attended, err = attendedFlag(); err != nil {
 		return err
 	}
 	// spawn.Worker checks the rest of the request (ErrInput).
@@ -90,7 +98,7 @@ func spawnWorker(args []string, stdout, stderr io.Writer) error {
 	case req.Launcher != "" && req.Launcher != "agterm" && req.Launcher != "tmux":
 		return fmt.Errorf("%w: --launcher %q is not agterm or tmux", errUsage, req.Launcher)
 	}
-	var err error
+	req.MCP = *mcpReq
 	if req.Hint, err = parseTier("--hint", *hint); err != nil {
 		return err
 	}

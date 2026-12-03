@@ -123,6 +123,11 @@ type Row struct {
 	// Wrote is the newest write to the session's transcripts; zero when none
 	// is known (Activity then falls back to the start).
 	Wrote time.Time `json:"-"`
+	// Spawned: qm started the worker (its Record holds the decision); a
+	// hand-started worker never is. Attended is the decision's choice (nil:
+	// none recorded, the config's default).
+	Spawned  bool  `json:"-"`
+	Attended *bool `json:"-"`
 }
 
 // Workers is the unfinished workers of project p (design 3.1): the workers
@@ -268,6 +273,9 @@ func rowOf(root string, c up.Candidate, m Machine, follow map[string]proc) Row {
 	}
 	if c.Record != nil {
 		r.Base = c.Record.BaseName
+		if c.Record.Decision != nil && c.Adopted == nil {
+			r.Spawned, r.Attended = true, c.Record.Decision.Attended
+		}
 	}
 	id, pid, live := current(c, m, follow)
 	if !live {

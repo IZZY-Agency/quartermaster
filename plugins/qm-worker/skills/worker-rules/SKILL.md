@@ -29,7 +29,9 @@ task, not material to delegate to the explorer.
    (what will change); the pull request, once it is open (its number); the end
    of each review round (the findings and what you do with them); and at once
    when you are blocked or the task turns out different from, or larger than,
-   the brief. The final report stays as rule 4 says.
+   the brief. When a tool the brief needs is not there (an MCP server's, say),
+   tell the coordinator at once which one, and go on with the work that does
+   not need it. The final report stays as rule 4 says.
 6. **Reviews only through qm.** Run reviews with `qm spawn review`, never
    `codex exec`, `codex review` or a raw `claude` launch. Start other
    workers with `qm spawn worker`.
