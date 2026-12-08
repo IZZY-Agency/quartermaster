@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.6.4
+
+- **Your own answer on the Questions page.** A question with options ends
+  with one more option, "My own answer" (key `0`). It opens the text field
+  and is sent as your answer alone, never together with the coordinator's
+  pick; the watch tells the coordinator that you chose none of the options.
+  When a note goes with an option, the button says so ("Answer, with the
+  note").
+- **Set a question aside to discuss it.** `D` on the page ("Discuss
+  instead"), or `qm questions discuss ID [--note TEXT]`, moves a question
+  under "In discussion" and goes on to the next one; a note you typed goes
+  with it. The question stays open and can be answered at any time. The
+  watch wakes the coordinator once, which brings the question to the
+  conversation and records the ruling you give there with
+  `qm questions settle ID --note TEXT [--choice N]`. The page, `qm status`,
+  `qm watch` and the watch gate count such questions apart ("2 open, 1 in
+  discussion"), and the summary a restarted coordinator reads names them.
+- **Fixed: an answer shown as not taken.** `qm questions collect` no longer
+  counts the coordinator pane's mailbox as read when it may have left the
+  page's messages unread: with 32 or more messages of other mail ahead of
+  them, or more mail than one collect reads. It says so, and the page keeps
+  showing what it sent as sent.
+
 ## 0.6.3
 
 - **Under agterm, qm works in the workspace you are in.** `qm up` no longer

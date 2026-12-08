@@ -38,12 +38,15 @@ h1 { font-size: 15px; line-height: 1.4; font-weight: 600; }
 .count { color: var(--ink-3); font-size: 13px; white-space: nowrap; flex: none; }
 [hidden] { display: none !important; }
 .status { margin-left: auto; font-size: 13px; color: var(--t-done); text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status.quiet { color: var(--ink-2); }
 .mono, kbd { font: 12px/1 ui-monospace, "SF Mono", Menlo, monospace; }
 .ico { display: inline-flex; width: 16px; height: 16px; flex: none; }
 .ico svg, .mark svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .mark { display: inline-flex; width: 16px; height: 16px; flex: none; align-items: center; justify-content: center; color: var(--t-done); }
 .mark i { width: 8px; height: 8px; border-radius: 50%; display: block; background: var(--t-wait); }
 .mark.blocking i { background: var(--t-block); }
+/* in discussion has no theme slot: a hollow ring in ink 2, and the words beside it */
+.mark.talk i { background: none; border: 1.5px solid var(--ink-2); }
 /* filter */
 .filter { position: relative; margin-top: 24px; display: block; }
 .filter .ico { position: absolute; left: 14px; top: 50%; margin-top: -8px; color: var(--ink-3); pointer-events: none; }
@@ -65,6 +68,8 @@ input[type="search"]:focus, textarea:focus { border-color: var(--t-focus); backg
 .row[aria-selected="true"] { background: var(--fill-2); }
 .row .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color .14s var(--ease); }
 .row.done .title { color: var(--ink-3); font-weight: 400; }
+.row.aside .title { color: var(--ink-2); font-weight: 400; }
+.group { color: var(--ink-3); font-size: 13px; padding: 14px 14px 4px; }
 .row[aria-selected="true"] .side, .row:hover .side, .row[aria-selected="true"].done .title { color: var(--ink-2); }
 .row .side { color: var(--ink-3); font-size: 13px; white-space: nowrap; display: flex; gap: 14px; align-items: center; }
 .pick { color: var(--t-coord); font-weight: 600; }
@@ -79,6 +84,9 @@ input[type="search"]:focus, textarea:focus { border-color: var(--t-focus); backg
 .meta a { color: var(--t-focus); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; border-radius: 4px; }
 .meta a:hover { color: var(--fg); }
 .ctx { color: var(--ink-2); max-width: 66ch; white-space: pre-line; overflow-wrap: anywhere; }
+.said { display: flex; flex-direction: column; gap: 2px; max-width: 66ch; }
+.said-label { color: var(--ink-3); font-size: 13px; }
+.said-text { color: var(--ink-2); white-space: pre-line; overflow-wrap: anywhere; }
 .opts { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
 .opt { display: flex; gap: 14px; align-items: flex-start; padding: 10px 14px; min-height: 44px; border-radius: 10px; cursor: default;
   transition: background-color .14s var(--ease); }
@@ -124,14 +132,16 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: def
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style></head>
 <body><div id="app"></div>
-<script type="application/json" id="qm-data">{"project":"p","coord":"SESSION:PANE","written":"2026-12-01T11:00:00Z","collected":"","note_max":2000,"questions":[{"id":"0a1","ref":"#7","title":"Which colour for the badge?","ctx":"Two lines\nof context.","opts":["Red","Blue"],"rec":1,"why":"it matches","blocks":"worker one","blocking":true,"created":"2026-12-01T09:00:00Z","link":{"href":"https://example.com/mockups","label":"https://example.com/mockups"},"done":null},{"id":"0a2","ref":"0a2","title":"What name?","ctx":"","opts":[],"rec":null,"why":"","blocks":"","blocking":false,"created":"2026-12-01T10:00:00Z","link":{"href":"","label":"javascript:alert(1)"},"done":null},{"id":"0a3","ref":"0a3","title":"Answered just now","ctx":"","opts":["Yes"],"rec":null,"why":"","blocks":"","blocking":false,"created":"2026-12-01T09:00:00Z","link":null,"done":{"choice":0,"note":"ok"}}]}</script>
+<script type="application/json" id="qm-data">{"project":"p","coord":"SESSION:PANE","written":"2026-12-01T11:00:00Z","collected":"","note_max":2000,"questions":[{"id":"0a1","ref":"#7","title":"Which colour for the badge?","ctx":"Two lines\nof context.","opts":["Red","Blue"],"rec":1,"why":"it matches","blocks":"worker one","blocking":true,"created":"2026-12-01T09:00:00Z","link":{"href":"https://example.com/mockups","label":"https://example.com/mockups"},"done":null,"aside":null},{"id":"0a2","ref":"0a2","title":"What name?","ctx":"","opts":[],"rec":null,"why":"","blocks":"","blocking":false,"created":"2026-12-01T10:00:00Z","link":{"href":"","label":"javascript:alert(1)"},"done":null,"aside":null},{"id":"0a3","ref":"0a3","title":"Answered just now","ctx":"","opts":["Yes"],"rec":null,"why":"","blocks":"","blocking":false,"created":"2026-12-01T09:00:00Z","link":null,"done":{"choice":0,"note":"ok"},"aside":null},{"id":"0a6","ref":"0a6","title":"Set aside to discuss","ctx":"","opts":["Now","Later"],"rec":0,"why":"","blocks":"","blocking":false,"created":"2026-12-01T09:00:00Z","link":null,"done":null,"aside":{"since":"2026-12-01T09:30:00Z","note":"ask me first"}}]}</script>
 <script>
 // The page's data, written by qm: the coordinator pane's mailbox (SESSION:PANE-ID) and the questions.
 // It is JSON inside a script element of type application/json, read with JSON.parse, and every text
 // from it reaches the page through textContent: no question text ever becomes markup or code.
 var D = JSON.parse(document.getElementById("qm-data").textContent);
 var COORD = D.coord, QS = D.questions, COLLECTED = Date.parse(D.collected) || 0;
-var S = { cur: 0, pick: {}, note: {}, noteOpen: {}, done: {}, sent: {}, filter: "", sending: null, status: null, err: null };
+var S = { cur: 0, pick: {}, note: {}, noteOpen: {}, done: {}, sent: {}, aside: {}, filter: "", sending: null, status: null, err: null };
+// OWN is the pick of the last option, "My own answer": sent as choice 0 with the text of the field.
+var OWN = "own";
 var ICONS = {
   check: '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 5"/></svg>',
   search: '<svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L13.5 13.5"/></svg>'
@@ -148,7 +158,7 @@ function restore() {
   try { r = JSON.parse(localStorage.getItem(STORE)); } catch (e) { r = null; }
   QS.forEach(function (q) { if (q.done) S.done[q.id] = q.done; });
   if (!r || typeof r !== "object") return null;
-  S.pick = keep(r.pick); S.note = keep(r.note); S.noteOpen = keep(r.noteOpen); S.sent = keep(r.sent);
+  S.pick = keep(r.pick); S.note = keep(r.note); S.noteOpen = keep(r.noteOpen); S.sent = keep(r.sent); S.aside = keep(r.aside);
   // Sent from this page, not yet taken by qm: still shown as answered, so it is not answered twice.
   // Once qm has read the mailbox after the send (D.collected) and the question is still open, qm did
   // not take it (it refused it), and it can be answered again.
@@ -160,13 +170,24 @@ function restore() {
       S.err = { id: id, text: "Sent, but qm did not take it. In a terminal: " + terminal(q, x.choice, x.note) };
     } else S.done[id] = x;
   }
+  // Set aside from this page, not yet taken by qm: shown in discussion, as a sent answer is shown answered.
+  for (id in S.aside) {
+    q = byID(id); x = S.aside[id];
+    if (!q || q.done || q.aside || S.done[id]) { delete S.aside[id]; continue; }
+    if (COLLECTED > (+x.at || 0)) {
+      delete S.aside[id];
+      // The note left the field with the send: it goes back, so it is not lost.
+      if (x.note && !(S.note[id] || "").trim()) { S.note[id] = x.note; S.noteOpen[id] = true; }
+      S.err ={ id: id, text: "Set aside, but qm did not take it. In a terminal: " + discussCmd(q, x.note) };
+    }
+  }
   S.filter = typeof r.filter === "string" ? r.filter : "";
   return r;
 }
 function save() {
   var q = current(), a = document.activeElement, n = document.getElementById("note");
   try {
-    localStorage.setItem(STORE, JSON.stringify({ pick: S.pick, note: S.note, noteOpen: S.noteOpen, sent: S.sent, filter: S.filter,
+    localStorage.setItem(STORE, JSON.stringify({ pick: S.pick, note: S.note, noteOpen: S.noteOpen, sent: S.sent, aside: S.aside, filter: S.filter,
       cur: q ? q.id : null, focus: a && a.id ? a.id : null, caret: n && a === n ? n.selectionStart : null }));
   } catch (e) { /* no storage: the page still works, it only forgets on a reload */ }
 }
@@ -181,24 +202,38 @@ function h(tag, attrs) {
   return e;
 }
 function icon(name, cls) { var s = h("span", { class: cls || "ico", "aria-hidden": "true" }); s.innerHTML = ICONS[name]; return s; }
-function age(q) {
-  var m = Math.floor((Date.now() - Date.parse(q.created)) / 60000);
+function age(q, since) {
+  var m = Math.floor((Date.now() - (since || Date.parse(q.created))) / 60000);
   if (!(m >= 1)) return "now";
   if (m < 60) return m + " min";
   if (m < 48 * 60) return Math.floor(m / 60) + " h";
   return Math.floor(m / 1440) + " days";
 }
-function visible() { var f = S.filter.trim().toLowerCase(); return QS.filter(function (q) { return !f || (q.title + " " + q.ref + " " + q.ctx).toLowerCase().indexOf(f) >= 0; }); }
+// A question in discussion: set aside to talk about in the conversation, still open, answered on the page at any time.
+function inDisc(q) { return !S.done[q.id] && !!(q.aside || S.aside[q.id]); }
+function asideOf(q) { return q.aside ? { since: Date.parse(q.aside.since), note: q.aside.note } : S.aside[q.id] ? { since: S.aside[q.id].at, note: S.aside[q.id].note } : null; }
+// The questions shown: those that wait for the owner first, then those in discussion, each group in qm's order.
+function visible() {
+  var f = S.filter.trim().toLowerCase(), m = QS.filter(function (q) { return !f || (q.title + " " + q.ref + " " + q.ctx).toLowerCase().indexOf(f) >= 0; });
+  return m.filter(function (q) { return !inDisc(q); }).concat(m.filter(inDisc));
+}
 function current() { var v = visible(); if (!v.length) return null; S.cur = Math.max(0, Math.min(v.length - 1, S.cur)); return v[S.cur]; }
 function noteOnly(q) { return !q.opts.length; }
 function primary(q) {
   if (S.sending === q.id) return { label: "Sending…", disabled: true };
   if (noteOnly(q)) return { label: "Send the note", disabled: !(S.note[q.id] || "").trim() };
-  if (S.pick[q.id] != null) return { label: "Answer", disabled: false };
-  if (q.rec != null) return { label: "Accept the coordinator's pick", disabled: false };
+  if (S.pick[q.id] === OWN) return (S.note[q.id] || "").trim() ? { label: "Send my answer", disabled: false } : { label: "Write your answer", disabled: true };
+  // A note that goes with an option is said on the button, so text typed as an own answer never leaves
+  // with the pick unseen.
+  var wn = (S.note[q.id] || "").trim() ? ", with the note" : "";
+  if (S.pick[q.id] != null) return { label: "Answer" + wn, disabled: false };
+  if (q.rec != null) return { label: "Accept the coordinator's pick" + wn, disabled: false };
   return { label: "Choose an option", disabled: true };
 }
-function answerText(q, d) { return d.choice >= 0 ? q.opts[d.choice] : "with a note"; }
+function answerText(q, d) { return d.choice >= 0 ? q.opts[d.choice] : q.opts.length ? "with your own answer" : "with a note"; }
+// The option at position i of the group, the own answer last; and back.
+function optAt(q, i) { return i === q.opts.length ? OWN : i; }
+function posOf(q, p) { return p === OWN ? q.opts.length : p; }
 
 function build() {
   E.count = h("span", { class: "count" });
@@ -219,10 +254,13 @@ function build() {
 }
 
 function syncRows(moved) {
-  var v = visible(), key = v.map(function (q) { return q.id; }).join("|"), q = current();
+  var v = visible(), key = v.map(function (q) { return q.id + (inDisc(q) ? "~" : ""); }).join("|"), q = current();
   if (key !== rowKey) {
     rowKey = key; E.rows.textContent = "";
+    var label = false;
     v.forEach(function (x) {
+      // The group's label is no option: hidden from a screen reader's listbox, and the arrow keys skip it.
+      if (inDisc(x) && !label) { label = true; E.rows.appendChild(h("li", { class: "group", role: "presentation", "aria-hidden": "true", text: "In discussion" })); }
       var li = h("li", { class: "row", role: "option", id: "row-" + x.id, onclick: function () { S.cur = visible().indexOf(x); S.status = null; sync(true); } },
         h("span", { class: "mark" }), h("span", { class: "title", text: x.title }), h("span", { class: "side" }));
       E.rows.appendChild(li);
@@ -232,16 +270,19 @@ function syncRows(moved) {
   if (!QS.length) { E.emptyTitle.textContent = "No open questions."; E.emptyText.textContent = "The coordinator's questions to you appear here."; }
   else { E.emptyTitle.textContent = "No question matches."; E.emptyText.textContent = "Press Esc in the filter to clear it and see all of them."; }
   v.forEach(function (x) {
-    var li = document.getElementById("row-" + x.id), done = S.done[x.id], sel = x === q, st = (done ? "d" : "o") + (x.blocking ? "b" : "");
-    li.setAttribute("aria-selected", sel ? "true" : "false"); li.classList.toggle("done", !!done);
+    var li = document.getElementById("row-" + x.id), done = S.done[x.id], talk = inDisc(x), sel = x === q,
+      st = (done ? "d" : talk ? "a" : "o") + (x.blocking ? "b" : "");
+    li.setAttribute("aria-selected", sel ? "true" : "false"); li.classList.toggle("done", !!done); li.classList.toggle("aside", talk);
     if (li.dataset.st !== st) {
       li.dataset.st = st;
       var m = li.children[0], side = li.children[2];
-      m.className = "mark" + (x.blocking && !done ? " blocking" : ""); m.textContent = "";
+      // In discussion has no theme slot: a hollow ring in ink, and the words beside it.
+      m.className = "mark" + (talk ? " talk" : x.blocking && !done ? " blocking" : ""); m.textContent = "";
       if (done) m.innerHTML = ICONS.check; else m.appendChild(h("i"));
-      m.title = done ? "Answered" : x.blocking ? "Blocks work" : "Waiting for you";
+      m.title = done ? "Answered" : talk ? "In discussion" : x.blocking ? "Blocks work" : "Waiting for you";
       side.textContent = "";
       if (done) side.appendChild(h("span", { text: "answered" }));
+      else if (talk) { side.appendChild(h("span", { text: "in the conversation" })); side.appendChild(h("span", { text: age(x) })); }
       else {
         if (x.blocking) side.appendChild(h("span", { class: "blocks", text: "blocks work" }));
         if (x.opts.length) side.appendChild(x.rec != null ? h("span", { class: "pick", text: "has a pick" }) : h("span", { text: "no pick yet" }));
@@ -256,14 +297,17 @@ function syncRows(moved) {
 function syncPreview() {
   var q = current();
   E.preview.hidden = !q; if (!q) { prevKey = null; return; }
-  var done = S.done[q.id], noteOpen = S.noteOpen[q.id] || noteOnly(q), key = q.id + (done ? ":done" : "") + (noteOpen ? ":note" : "");
+  var done = S.done[q.id], noteOpen = S.noteOpen[q.id] || noteOnly(q), talk = inDisc(q), aside = talk ? asideOf(q) : null,
+    key = q.id + (done ? ":done" : "") + (noteOpen ? ":note" : "") + (talk ? ":aside" : "");
   if (key !== prevKey) {
     prevKey = key; E.preview.textContent = "";
-    var a = age(q), metaLine = h("div", { class: "meta" }, h("span", { class: "mono", text: q.ref }), h("span", { text: a === "now" ? "asked just now" : "waiting " + a }),
+    var a = age(q), when = talk ? (age(q, aside.since) === "now" ? "in discussion since just now" : "in discussion since " + age(q, aside.since)) : a === "now" ? "asked just now" : "waiting " + a;
+    var metaLine = h("div", { class: "meta" }, h("span", { class: "mono", text: q.ref }), h("span", { text: when }),
       q.blocking ? h("span", { class: "blocks", text: q.blocks ? "blocks " + q.blocks : "blocks work" }) : q.blocks ? h("span", { text: "for " + q.blocks }) : null,
       q.link ? (q.link.href ? h("a", { id: "link", href: q.link.href, text: q.link.label }) : h("span", { text: q.link.label })) : null);
     E.preview.appendChild(h("h2", { text: q.title })); E.preview.appendChild(metaLine);
     if (q.ctx) E.preview.appendChild(h("p", { class: "ctx", text: q.ctx }));
+    if (aside && aside.note) E.preview.appendChild(h("p", { class: "said" }, h("span", { class: "said-label", text: "You wrote when you set it aside" }), h("span", { class: "said-text", text: aside.note })));
     if (done) {
       E.preview.appendChild(h("p", { class: "answered" }, icon("check"), h("span", { text: "Answered: " + answerText(q, done) + (done.note && done.choice >= 0 ? " With your note." : "") })));
       E.opts = E.go = E.err = null;
@@ -273,7 +317,8 @@ function syncPreview() {
           h("span", { class: "radio" }),
           h("span", { class: "txt" }, o, i === q.rec ? h("span", { class: "why" }, h("b", { class: "pick", text: "Coordinator's pick" }), q.why ? "  " + q.why : null) : null),
           h("kbd", { text: String(i + 1) }));
-      }));
+      }).concat([h("div", { class: "opt", role: "radio", id: "opt-" + q.opts.length, onclick: function () { choose(q, OWN); } },
+        h("span", { class: "radio" }), h("span", { class: "txt", text: "My own answer" }), h("kbd", { text: "0" }))]));
       if (E.opts) E.preview.appendChild(E.opts);
       if (noteOpen) {
         var ta = h("textarea", { id: "note", "aria-label": "Note for the coordinator", placeholder: noteOnly(q) ? "Your answer for the coordinator" : "A note for the coordinator" });
@@ -283,14 +328,24 @@ function syncPreview() {
       }
       E.go = h("button", { id: "answer", class: "btn-primary", type: "button", onclick: function () { answer(q); } });
       E.preview.appendChild(h("div", { class: "actions" }, E.go,
-        noteOpen ? null : h("button", { id: "add-note", class: "btn-quiet", type: "button", onclick: function () { openNote(q); } }, "Add a note")));
+        noteOpen ? null : h("button", { id: "add-note", class: "btn-quiet", type: "button", onclick: function () { openNote(q); } }, "Add a note"),
+        talk ? null : h("button", { id: "discuss", class: "btn-quiet", type: "button", onclick: function () { discuss(q); } }, "Discuss instead")));
       E.err = h("p", { class: "err", role: "alert" }); E.preview.appendChild(E.err);
     }
   }
   if (E.opts) {
-    var act = S.pick[q.id] != null ? S.pick[q.id] : 0;
-    Array.prototype.forEach.call(E.opts.children, function (o, i) { o.setAttribute("aria-checked", S.pick[q.id] === i ? "true" : "false"); o.classList.toggle("act", i === act); });
+    var act = S.pick[q.id] != null ? posOf(q, S.pick[q.id]) : 0;
+    Array.prototype.forEach.call(E.opts.children, function (o, i) { o.setAttribute("aria-checked", S.pick[q.id] != null && posOf(q, S.pick[q.id]) === i ? "true" : "false"); o.classList.toggle("act", i === act); });
     E.opts.setAttribute("aria-activedescendant", "opt-" + act);
+  }
+  // "Add a note" is not shown while "My own answer" is chosen, even with the field still closed.
+  var an = document.getElementById("add-note"); if (an) an.hidden = S.pick[q.id] === OWN;
+  var nf = document.getElementById("note");
+  if (nf) {
+    // The field is the answer itself while "My own answer" is chosen, else a note to the option.
+    var own = noteOnly(q) || S.pick[q.id] === OWN;
+    nf.placeholder = own ? "Your answer for the coordinator" : "A note for the coordinator";
+    nf.setAttribute("aria-label", own ? "Your answer for the coordinator" : "Note for the coordinator");
   }
   if (E.go) {
     var p = primary(q); E.go.textContent = p.label; E.go.disabled = p.disabled;
@@ -301,25 +356,42 @@ function syncPreview() {
 function syncKeys() {
   var q = current(), a = document.activeElement, id = a && a.id, list;
   var btn = a && a.tagName === "BUTTON" ? a.textContent : null;
-  if (id === "note") list = [[["⌘", "↵"], "send"], [["esc"], "leave the note"]];
+  if (id === "note") list = [[["⌘", "↵"], "send"], [["esc"], q && S.pick[q.id] === OWN ? "leave the field" : "leave the note"]];
   else if (!q) list = [[["esc"], "clear the filter"]];
   else if (id === "filter") list = [[["↓"], "to the list"], [["esc"], S.filter ? "clear the filter" : "leave the filter"]];
   else if (S.done[q.id]) list = [[["↑", "↓"], "question"], [["/"], "filter"]];
-  else if (noteOnly(q)) list = [[["↑", "↓"], "question"], [["N"], "write the answer"], [["/"], "filter"]];
-  else list = [[["↑", "↓"], "question"], [["1", "–", String(q.opts.length)], "choose"], [["←", "→"], "step"],
-    [["↵"], btn ? btn.charAt(0).toLowerCase() + btn.slice(1) : S.pick[q.id] != null ? "answer" : q.rec != null ? "accept the pick" : "answer, once chosen"], [["N"], "note"], [["/"], "filter"]];
+  else if (noteOnly(q)) list = [[["↑", "↓"], "question"], [["N"], "write the answer"]];
+  else {
+    var pk = S.pick[q.id], text = !!(S.note[q.id] || "").trim(), wn = text ? ", with the note" : "";
+    var enter = btn ? btn.charAt(0).toLowerCase() + btn.slice(1)
+      : pk === OWN ? (text ? "send my answer" : "write the answer") : pk != null ? "answer" + wn : q.rec != null ? "accept the pick" + wn : "answer, once chosen";
+    list = [[["↑", "↓"], "question"], [["1", "–", String(q.opts.length)], "choose"], [["0"], "own answer"], [["←", "→"], "step"], [["↵"], enter]];
+    if (pk !== OWN) list.push([["N"], "note"]);
+    else if (text) list.push([["N"], "write the answer"]);
+  }
+  if (q && !S.done[q.id] && id !== "note" && id !== "filter") {
+    if (!inDisc(q)) list.push([["D"], "discuss"]);
+    list.push([["/"], "filter"]);
+  }
   if (q && q.link && q.link.href && id !== "note" && id !== "filter") list.push([["O"], "open the link"]);
   E.keys.textContent = "";
   list.forEach(function (k) { E.keys.appendChild(h("span", null, k[0].map(function (x) { return x === "–" ? "–" : h("kbd", { text: x }); }), k[1])); });
 }
 
 function sync(moved) {
-  var n = QS.filter(function (q) { return !S.done[q.id]; }).length;
-  E.count.textContent = n === 0 ? "none open" : n + " open";
-  E.status.textContent = S.status ? S.status.text : "";
+  var n = QS.filter(function (q) { return !S.done[q.id] && !inDisc(q); }).length, d = QS.filter(inDisc).length;
+  E.count.textContent = (n === 0 ? "none open" : n + " open") + (d ? ", " + d + " in discussion" : "");
+  // A set-aside is no answer: its line is in ink, not in the answered colour.
+  E.status.textContent = S.status ? S.status.text : ""; E.status.classList.toggle("quiet", !!(S.status && S.status.quiet));
   syncRows(moved); syncPreview(); syncKeys(); save();
 }
-function choose(q, i) { if (S.done[q.id] || S.sending) return; S.pick[q.id] = S.pick[q.id] === i ? null : i; S.status = null; S.err = null; sync(); }
+function choose(q, i) {
+  if (S.done[q.id] || S.sending) return;
+  S.pick[q.id] = S.pick[q.id] === i ? null : i; S.status = null; S.err = null;
+  // "My own answer" opens the field and puts the focus in it; text typed stays when the choice changes.
+  if (S.pick[q.id] === OWN) { openNote(q); return; }
+  sync();
+}
 function openNote(q) { if (S.done[q.id]) return; S.noteOpen[q.id] = true; sync(); var n = document.getElementById("note"); if (n) n.focus(); }
 function move(d) { var v = visible(); if (!v.length) return; S.cur = Math.max(0, Math.min(v.length - 1, S.cur + d)); S.status = null; sync(true); }
 function send(body) {
@@ -332,6 +404,13 @@ function send(body) {
     if (Array.isArray(del) && del.indexOf(COORD) < 0) throw new Error("agterm did not deliver it");
     return r;
   });
+}
+// The command that sets a question aside from a terminal, quoted as terminal quotes a note.
+function discussCmd(q, note) {
+  var cmd = "qm questions discuss " + q.id;
+  if (!note) return cmd;
+  if (/['\\\r\n]/.test(note)) return cmd + " --note, followed by your note quoted for your shell";
+  return cmd + " --note '" + note + "'";
 }
 // The command that answers from a terminal. The note goes in single quotes, which sh and fish both read
 // literally, only when it holds no single quote, backslash or line break; else the command says where it goes.
@@ -349,8 +428,15 @@ function answer(q) {
   if (noteOnly(q)) {
     if (!note) { S.err = { id: q.id, text: "Write the answer first: press N." }; sync(); return; }
   } else {
-    c = S.pick[q.id] != null ? S.pick[q.id] : q.rec;
-    if (c == null) { S.err = { id: q.id, text: "Choose an option first: press its number." }; sync(); return; }
+    // "My own answer" is a choice of its own: never sent with the coordinator's pick in its place.
+    if (S.pick[q.id] === OWN) {
+      // Without text yet, Enter opens the field and puts the focus in it.
+      if (!note) { openNote(q); return; }
+      c = -1;
+    } else {
+      c = S.pick[q.id] != null ? S.pick[q.id] : q.rec;
+      if (c == null) { S.err = { id: q.id, text: "Choose an option first: press its number." }; sync(); return; }
+    }
   }
   S.sending = q.id; S.status = null; S.err = null; sync();
   send(JSON.stringify({ kind: "qm-answer", project: D.project, question: q.id, choice: c + 1, note: note })).then(function () {
@@ -364,9 +450,34 @@ function answer(q) {
     sync();
   });
 }
+// Set q aside to discuss in the conversation: the note in the field goes with it, and the field is emptied.
+function discuss(q) {
+  if (!q || S.done[q.id] || inDisc(q) || S.sending) return;
+  var draft = S.note[q.id] || "", note = draft.trim();
+  if (D.note_max && bytes(note) > D.note_max) { S.err = { id: q.id, text: "The note is too long: shorten it to " + D.note_max + " bytes." }; sync(); return; }
+  S.sending = q.id; S.status = null; S.err = null; sync();
+  send(JSON.stringify({ kind: "qm-discuss", project: D.project, question: q.id, note: note })).then(function () {
+    S.sending = null; S.aside[q.id] = { note: note, at: Date.now() };
+    // Emptied only when it still holds what was sent: text typed during the send stays.
+    if ((S.note[q.id] || "") === draft) {
+      S.note[q.id] = "";
+      var cq = current(), n = document.getElementById("note"); if (n && cq === q) n.value = "";
+    }
+    S.status = { text: "Set aside " + q.ref + ": to discuss", quiet: true };
+    var v = visible(), i; S.cur = v.indexOf(q);
+    for (i = 0; i < v.length; i++) if (!S.done[v[i].id] && !inDisc(v[i])) { S.cur = i; break; }
+    sync(true); E.rows.focus({ preventScroll: true });
+  }, function (e) {
+    S.sending = null;
+    S.err = { id: q.id, text: "Not set aside: " + (e && e.message || e) + ". In a terminal: " + discussCmd(q, note) };
+    sync();
+  });
+}
 
 document.addEventListener("keydown", function (e) {
   var t = e.target, tag = t && t.tagName, q = current();
+  // A held key acts once: a held Enter or D would answer or set aside the next question too.
+  if ((e.key === "Enter" || e.key === "d" || e.key === "D") && e.repeat && t && t.tagName !== "TEXTAREA" && t.tagName !== "INPUT") { e.preventDefault(); return; }
   if (e.key === "Enter" && e.repeat) { e.preventDefault(); return; }
   if ((tag === "BUTTON" || tag === "A") && (e.key === "Enter" || e.key === " ")) return; // the focused control acts for itself
   if (tag === "TEXTAREA") {
@@ -387,9 +498,12 @@ document.addEventListener("keydown", function (e) {
   else if ((e.key === "o" || e.key === "O") && q.link && q.link.href) { document.getElementById("link").click(); e.preventDefault(); }
   else if (S.done[q.id]) return;
   else if (/^[1-9]$/.test(e.key) && +e.key <= q.opts.length) { choose(q, +e.key - 1); e.preventDefault(); }
+  else if (e.key === "0" && q.opts.length) { choose(q, OWN); e.preventDefault(); }
   else if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && q.opts.length) {
-    var n = q.opts.length, c = S.pick[q.id] == null ? (e.key === "ArrowRight" ? -1 : n) : S.pick[q.id];
-    S.pick[q.id] = (c + (e.key === "ArrowRight" ? 1 : -1) + n) % n; S.status = null; sync(); e.preventDefault(); }
+    // The arrows step through the options and "My own answer" after them, without opening its field.
+    var n = q.opts.length + 1, c = S.pick[q.id] == null ? (e.key === "ArrowRight" ? -1 : n) : posOf(q, S.pick[q.id]);
+    S.pick[q.id] = optAt(q, (c + (e.key === "ArrowRight" ? 1 : -1) + n) % n); S.status = null; sync(); e.preventDefault(); }
+  else if ((e.key === "d" || e.key === "D") && !inDisc(q)) { discuss(q); e.preventDefault(); }
   else if (e.key === "Enter") { answer(q); e.preventDefault(); }
   else if (e.key === "n" || e.key === "N") { openNote(q); e.preventDefault(); }
 });

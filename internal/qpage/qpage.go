@@ -46,6 +46,14 @@ type Item struct {
 	Created  string   `json:"created"`
 	Link     *Link    `json:"link"`
 	Done     *Done    `json:"done"`
+	Aside    *Aside   `json:"aside"`
+}
+
+// Aside is a question set aside to discuss: since when (RFC 3339) and the
+// owner's note.
+type Aside struct {
+	Since string `json:"since"`
+	Note  string `json:"note"`
 }
 
 // Link is a question's link: Href is set only for an http or https URL,
@@ -102,6 +110,9 @@ func Items(qs []questions.Question, since time.Time) []Item {
 		if q.Issue != "" {
 			it.Ref = q.Issue
 		}
+		if q.InDiscussion() {
+			it.Aside = &Aside{Since: q.Discussion.Since.UTC().Format(time.RFC3339), Note: q.Discussion.Note}
+		}
 		for _, o := range q.Options {
 			it.Opts = append(it.Opts, o.Text)
 		}
@@ -154,9 +165,14 @@ func Render(d Data) ([]byte, error) {
 // coordinator's pane, which qm leaves alone.
 const MessageKind = "qm-answer"
 
-// Message is an answer the page sends: its kind (MessageKind), the project
-// and the question's id, the option's number (1-based, 0 for a note alone)
-// and the owner's note.
+// DiscussKind marks the page's second kind of message: the owner set a
+// question aside to discuss it in the conversation (#172). It carries the
+// project, the question and the owner's note, and no choice.
+const DiscussKind = "qm-discuss"
+
+// Message is what the page sends: its kind (MessageKind or DiscussKind),
+// the project and the question's id, for an answer the option's number
+// (1-based, 0 for a note alone), and the owner's note.
 type Message struct {
 	Kind     string `json:"kind"`
 	Project  string `json:"project"`
@@ -169,9 +185,10 @@ type Message struct {
 const MaxMessage = 16 << 10
 
 // ParseMessage reads body as one Message, strictly: one JSON object with
-// only its fields (project, question and choice required), nothing after
-// it, within MaxMessage. It checks the shape only; the caller checks the
-// project, the store the id, the choice and the note against the question.
+// only its fields (project and question required; choice required in an
+// answer and refused in a discussion), nothing after it, within
+// MaxMessage. It checks the shape only; the caller checks the project, the
+// store the id, the choice and the note against the question.
 func ParseMessage(body string) (Message, error) {
 	if len(body) > MaxMessage {
 		return Message{}, fmt.Errorf("over %d bytes", MaxMessage)
@@ -191,30 +208,50 @@ func ParseMessage(body string) (Message, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return Message{}, errors.New("not an answer: more after the JSON object")
 	}
-	if raw.Kind == nil || *raw.Kind != MessageKind || raw.Project == nil || raw.Question == nil || raw.Choice == nil {
-		return Message{}, errors.New("not an answer: kind, project, question and choice are required")
+	if raw.Kind == nil || raw.Project == nil || raw.Question == nil {
+		return Message{}, errors.New("not an answer: kind, project and question are required")
+	}
+	switch *raw.Kind {
+	case MessageKind:
+		if raw.Choice == nil {
+			return Message{}, errors.New("not an answer: choice is required")
+		}
+	case DiscussKind:
+		// Present at all, null included (which decodes to nil), is refused.
+		var fields map[string]json.RawMessage
+		if json.Unmarshal([]byte(body), &fields) != nil {
+			return Message{}, errors.New("not a discussion")
+		}
+		if _, ok := fields["choice"]; ok {
+			return Message{}, errors.New("not a discussion: it holds a choice")
+		}
+	default:
+		return Message{}, errors.New("not an answer: unknown kind")
 	}
 	if !questions.ValidID(*raw.Question) {
 		return Message{}, errors.New("not an answer: bad question id")
 	}
-	m := Message{Kind: MessageKind, Project: *raw.Project, Question: *raw.Question, Choice: *raw.Choice}
+	m := Message{Kind: *raw.Kind, Project: *raw.Project, Question: *raw.Question}
+	if raw.Choice != nil {
+		m.Choice = *raw.Choice
+	}
 	if raw.Note != nil {
 		m.Note = *raw.Note
 	}
 	return m, nil
 }
 
-// IsAnswer says whether body is meant as an answer of the page: a JSON
-// object whose kind is MessageKind, valid or not. Other mail is not qm's.
+// IsAnswer says whether body is meant as a message of the page: a JSON
+// object whose kind is MessageKind or DiscussKind, valid or not. Other mail
+// is not qm's.
 func IsAnswer(body string) bool {
-	if len(body) > MaxMessage {
-		// Too long to be read whole: qm's only when it starts as an answer.
-		return strings.Contains(body[:min(len(body), 256)], `"kind":"`+MessageKind+`"`)
-	}
+	// The first JSON value's top-level kind decides, whatever follows it or
+	// is nested in it: trailing junk after a page's message is still qm's
+	// (and dropped as invalid), a kind nested in other mail is not.
 	var m map[string]json.RawMessage
-	if json.Unmarshal([]byte(body), &m) != nil {
+	if json.NewDecoder(strings.NewReader(body)).Decode(&m) != nil {
 		return false
 	}
 	var kind string
-	return json.Unmarshal(m["kind"], &kind) == nil && kind == MessageKind
+	return json.Unmarshal(m["kind"], &kind) == nil && (kind == MessageKind || kind == DiscussKind)
 }

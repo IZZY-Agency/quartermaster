@@ -523,9 +523,9 @@ do not block) or `off`; a rule not listed is on.
 |---|---|---|
 | `raw-launch-gate` | both | denies a raw `codex` run (`exec`, `review` or a prompt), a worker started by hand in agterm or tmux, or a raw `claude` launch, also behind wrappers such as `env`, `sudo`, `xargs` or `eval`; says "use qm spawn". It is a guard rail for a cooperating session, not a sandbox: a command inside an interpreter's string (`python3 -c`) is not read |
 | `reviewer-model` | both | sets the model and effort of a review sub-agent that has none |
-| `ask-gate` | coordinator | denies a question to you that Jev judges answerable from the context, cheap to undo and not a product ruling (needs a TypeSafe key); `off` turns off this judgment only, not `question-list` |
-| `question-list` | coordinator | after the `ask-gate`'s judgment lets a question through (or Jev is off, or `ask-gate` is), denies an `AskUserQuestion` call, or blocks the stop of a reply whose last line is a question, once, when the turn was started by something other than you: another session's message, a background task's notice, a notice that a session went idle. It says, in one sentence, to file the question with `qm ask FILE` (see [Questions to the owner](#questions-to-the-owner-qm-ask)) and to carry on with what does not depend on it. A turn you started (your own message, a slash command, a message you typed while it ran) keeps its questions in the conversation. The turn's origin is read from the transcript's last user message that is not a tool result, a meta line or a companion of another message, by its `origin` or `turnOrigin` field (older Claude Code versions have neither: by the wrapper of the notices, anything else counting as you); when it cannot be told (no transcript, a turn start that was compacted away or lies beyond the last 4 MB or in an unreadable last line, an origin Claude Code calls unknown) the question goes through, and so it does outside a `qm up` project, where `qm ask` would fail. A question is let through once it has been filed: the stop passes when the reply names an id that a successful `qm ask` of this turn printed (matched to its tool call, so a file or a README that shows the words does not count), and an `AskUserQuestion` call this gate already denied in the turn (told by its sentence in that call's error) is not denied twice; `stop_hook_active` lets the stop through, as for the other stop rules. It needs no TypeSafe key and no network, runs in the coordinator only (a sub-agent's call is never gated, and workers keep asking their coordinator), and in `note` mode only says it (a stop is let through and logged). With `ask-gate` in `note` and this rule `on`, a refusal of Jev is only said, and a question Jev refuses in a turn something else started still goes to the list |
-| `watch-gate` | coordinator | at the end of the project's coordinator's turn, when workers that work, wait or are silent have no running [qm watch](#watching-workers-qm-watch) to wake it (a project watch, or a watch by name that covers the worker), or when questions of the project are [open](#the-watch-waits-for-answers) and no watch of the whole project runs (a watch by name waits for no answer), refuses the stop once, with one sentence: how many workers are unwatched, how many questions are open, and to run `qm watch` in the background. A question folder that cannot be read counts no question. It lets the stop through when the next stop follows (`stop_hook_active`), outside a `qm up` project, in a worker or any session that is not the project's coordinator (the coordinator is found by its session id, or by its name in `QM_SESSION_NAME`, which a `/clear` or a compaction keeps; the project comes from `QM_PROJECT_ID`, else from the session's folder the way `qm finish` finds it, so a coordinator that `qm up --adopt` took over and has not restarted is gated too; until its next restart it is found by its session id alone (a side session with the same name is never gated), so a `/clear` or a compaction, which changes the id, lifts the gate until the restart), when the workers or the project cannot be read (no process list, a broken state file), when `watch.silent_minutes` or `watch.checkin_minutes` is wrong (`qm watch` would not start either), or when the reading takes more than 6 seconds; it makes no network call. A watch counts wherever it runs: one started in a terminal, with no notifier, covers the workers but cannot wake the coordinator, and a name given to `qm watch` is read once, so a worker spawned later under the same bare name is not covered by it. In `note` mode it only logs |
+| `ask-gate` | coordinator | denies a question to you that Jev judges answerable from the context, cheap to undo and not a product ruling (needs a TypeSafe key); `off` turns off this judgment only, not `question-list`. A question or reply that names the id of a question of this project that you [set aside to discuss](#a-question-set-aside-to-discuss) is never denied: you asked for that conversation |
+| `question-list` | coordinator | after the `ask-gate`'s judgment lets a question through (or Jev is off, or `ask-gate` is), denies an `AskUserQuestion` call, or blocks the stop of a reply whose last line is a question, once, when the turn was started by something other than you: another session's message, a background task's notice, a notice that a session went idle. It says, in one sentence, to file the question with `qm ask FILE` (see [Questions to the owner](#questions-to-the-owner-qm-ask)) and to carry on with what does not depend on it. A turn you started (your own message, a slash command, a message you typed while it ran) keeps its questions in the conversation. The turn's origin is read from the transcript's last user message that is not a tool result, a meta line or a companion of another message, by its `origin` or `turnOrigin` field (older Claude Code versions have neither: by the wrapper of the notices, anything else counting as you); when it cannot be told (no transcript, a turn start that was compacted away or lies beyond the last 4 MB or in an unreadable last line, an origin Claude Code calls unknown) the question goes through, and so it does outside a `qm up` project, where `qm ask` would fail. A question is let through once it has been filed: the stop passes when the reply names an id that a successful `qm ask` of this turn printed (matched to its tool call, so a file or a README that shows the words does not count), and an `AskUserQuestion` call this gate already denied in the turn (told by its sentence in that call's error) is not denied twice. A reply (read whole) or a call that names the id of a question of this project that is [in discussion](#a-question-set-aside-to-discuss) now passes too, since you asked to talk about it; an id of a question that waits for you, one already answered or another project's does not count; `stop_hook_active` lets the stop through, as for the other stop rules. It needs no TypeSafe key and no network, runs in the coordinator only (a sub-agent's call is never gated, and workers keep asking their coordinator), and in `note` mode only says it (a stop is let through and logged). With `ask-gate` in `note` and this rule `on`, a refusal of Jev is only said, and a question Jev refuses in a turn something else started still goes to the list |
+| `watch-gate` | coordinator | at the end of the project's coordinator's turn, when workers that work, wait or are silent have no running [qm watch](#watching-workers-qm-watch) to wake it (a project watch, or a watch by name that covers the worker), or when questions of the project are [open](#the-watch-waits-for-answers) and no watch of the whole project runs (a watch by name waits for no answer), refuses the stop once, with one sentence: how many workers are unwatched, how many questions are open (those [in discussion](#a-question-set-aside-to-discuss) counted apart, and still waited for), and to run `qm watch` in the background. A question folder that cannot be read counts no question. It lets the stop through when the next stop follows (`stop_hook_active`), outside a `qm up` project, in a worker or any session that is not the project's coordinator (the coordinator is found by its session id, or by its name in `QM_SESSION_NAME`, which a `/clear` or a compaction keeps; the project comes from `QM_PROJECT_ID`, else from the session's folder the way `qm finish` finds it, so a coordinator that `qm up --adopt` took over and has not restarted is gated too; until its next restart it is found by its session id alone (a side session with the same name is never gated), so a `/clear` or a compaction, which changes the id, lifts the gate until the restart), when the workers or the project cannot be read (no process list, a broken state file), when `watch.silent_minutes` or `watch.checkin_minutes` is wrong (`qm watch` would not start either), or when the reading takes more than 6 seconds; it makes no network call. A watch counts wherever it runs: one started in a terminal, with no notifier, covers the workers but cannot wake the coordinator, and a name given to `qm watch` is read once, so a worker spawned later under the same bare name is not covered by it. In `note` mode it only logs |
 | `feedback`, `feedback-deliver` | coordinator | when your message states a lasting rule no written rule covers, tells the coordinator to save it; never saves anything itself (needs a TypeSafe key) |
 | `merge-note` | coordinator | after a `gh pr merge` that succeeded, when exactly one worker of the project is on that pull request (told from the branch the command names, the folder it ran in, or its number against the pull request links in the workers' transcripts; no network), tells the coordinator to run `qm finish NAME`; with none or several it says nothing |
 | `read-budget` | worker | denies the next exploration read past `read_budget` in one phase: a `Read` of a whole file or of more than 80 lines, any `Grep`, or a Bash command that starts with `cat`, `sed`, `grep`, `rg`, `head`, `tail` or `find` (a `sed -n` range of up to 80 lines does not count), telling the worker to use the explorer agent; a write or edit starts a new phase |
@@ -1183,7 +1183,8 @@ note: and log each retry
 `--all` adds the answered and withdrawn ones, `--json` prints the stored
 objects, and `qm questions ID` prints one in full. `qm answer ID` takes
 `--choice N` (an option's number), `--note TEXT`, or both; a question without
-options takes a note alone. A question that no longer matters is withdrawn
+options takes a note alone, and a note alone on a question with options is
+your own answer, none of the options (`answered ... with your own answer`). A question that no longer matters is withdrawn
 with `qm questions withdraw ID --why TEXT`. An answered or withdrawn question
 cannot be answered again. The project is found as `qm up done` finds it.
 
@@ -1199,8 +1200,40 @@ open questions, so they survive a restart. `qm status` adds a line when the
 project has open questions:
 
 ```
-Questions: 2 open, 1 blocking (qm questions lists them)
+Questions: 2 open, 1 blocking, 1 in discussion (qm questions lists them)
 ```
+
+"open" there counts the questions that wait for you; the last part, only
+when there is one, counts those [set aside to
+discuss](#a-question-set-aside-to-discuss), and the blocking count is of the
+ones that wait.
+
+### A question set aside to discuss
+
+Some questions need a talk, not a click. `qm questions discuss ID [--note
+TEXT]` (or `D`, "Discuss instead", on [the page](#the-questions-page-in-agterm))
+sets an open question aside: it stays open, with a record of when, your note
+and where you set it aside, and moves under "In discussion", after the
+others, in `qm questions` (marked `discuss`), on the page and in every count.
+Setting it aside again keeps the first moment and takes the newer note. The
+[watch](#the-watch-waits-for-answers) tells the coordinator once, and it
+brings the question to the conversation: the context, the options, its pick
+and why, and an answer to what your note asks, naming the id. When you rule
+there, the coordinator records your ruling with its own command:
+
+```
+$ qm questions settle 0tbxk2a --choice 2 --note "five tries, the owner said: imports are rare"
+settled question 0tbxk2a (Retry a failed import three times or five?): 2. five tries
+note: five tries, the owner said: imports are rare
+```
+
+`settle` works only on a question in discussion (any other is answered with
+`qm answer`); `--note` is required, the ruling in your words or a faithful
+summary, and the answer is stored with `via` `conversation`. No watch reports
+it back to the coordinator, which wrote it. You can also answer a question in
+discussion on the page or with `qm answer` at any time, and the watch reports
+that as any answer; withdrawing works as on any open question.
+`qm questions ID` prints `in discussion since ...` and your note.
 
 ### The watch waits for answers
 
@@ -1220,8 +1253,26 @@ question 0tbxk2a answered: Retry a failed import three times or five?
 ```
 
 The text is the stored question's, without control characters; a question
-without options, or answered with a note alone, shows `choice: none, a note
-only`. Several answers found at one check are printed together, and with the
+without options shows `choice: none, a note only`, and your own answer to a
+question with options (a note and none of them) shows `choice: none of the
+options; the owner wrote their own answer`, then the note. An answer the
+coordinator recorded with `qm questions settle` is never reported.
+
+A question you [set aside to discuss](#a-question-set-aside-to-discuss) is an
+event too, reported once (its mark kept beside the answers'), and the notifier
+gets the id alone (`question 0tbxk2a set aside to discuss`):
+
+```
+question 0tbxk2a set aside to discuss: Retry a failed import three times or five?
+  note: what does a retry cost?
+  blocks: worker importer
+  issue: #12
+  to do: bring this question to the conversation now, in full, and record the owner's ruling with qm questions settle 0tbxk2a --note TEXT [--choice N]
+```
+
+The question stays open, so the watch still waits for its answer; every line
+that counts questions names the ones in discussion apart from those that wait
+for you, and a blocking question in discussion is named as in discussion. Several answers found at one check are printed together, and with the
 events of workers found at the same check. Each answer is reported once, by
 the first watch that sees it, the same way a stop is (its mark is kept in
 `~/.local/state/quartermaster/watch/<project id>.answers.json`, beside the
@@ -1243,6 +1294,7 @@ counts the open questions and names the blocking ones:
 
 ```
 qm watch: 3 open questions, 2 blocking: 0tbxk2a (Retry a failed import three times…), 0tbxk9c (Which colour for the row)
+qm watch: 1 open question, none blocking; 1 in discussion: 0tbxk2a (Retry a failed import three times…)
 ```
 
 With neither workers nor open questions it ends as before; when the last one
@@ -1285,7 +1337,8 @@ reports them, answers show in `qm questions --all`.
 Where the coordinator runs in agterm (started or adopted by `qm up`), the
 list is also a page: while a question is open, a **Questions** row sits under
 the coordinator's row in agterm's sidebar, its info line saying how many are
-open (`2 open, 1 blocking`). It is marked as needing attention only while a
+open (`2 open, 1 blocking`, and `, 1 in discussion` when one is set aside;
+`none open, 1 in discussion` keeps the row). It is marked as needing attention only while a
 blocking question is open, and a blocking question sends one agterm
 notification when it is filed; the others only raise the count. When no
 question is open the row is closed. qm makes, reloads or closes the row after
@@ -1298,16 +1351,26 @@ line on stderr: it never fails the command.
 The page is keyboard first: arrows or J/K between questions, a digit or
 left/right to choose, Enter to answer (with nothing chosen it accepts the
 coordinator's pick, and the button says so), N for a note, O to open a link,
-`/` to filter, Esc to leave a field. It takes its colours from agterm's theme.
+`/` to filter, Esc to leave a field. A question with options has a last one,
+"My own answer" (key `0`): it opens the field, the button reads "Write your
+answer" until there is text, then "Send my answer", and it is sent as your own
+answer, never with the coordinator's pick; text typed stays when you choose
+another option, as its note. `D` ("Discuss instead") sets the question
+[aside to discuss](#a-question-set-aside-to-discuss), with the text in the
+field as its note, and selects the next open question; the question moves
+under "In discussion" (a hollow ring, "in the conversation") until it is
+answered, here or in the conversation. Selected, it shows since when and your
+note, and can be answered as any other. It takes its colours from agterm's theme.
 What you chose or typed survives qm reloading the page: it is kept in the
 page's own storage, which agterm gives a page only when it is opened with a
 folder. agterm lets the page read that folder, so the page has one of its own,
 holding the page alone: `page/questions.html` in the project's questions
 folder. If an answer cannot be
 sent, the line under the button gives the `qm answer` command that does the
-same.
+same (`qm questions discuss` for a question set aside).
 
-The page sends an answer as agterm mail to the coordinator's pane;
+The page sends an answer, or a question set aside (a message of a second
+kind, `qm-discuss`, read as strictly), as agterm mail to the coordinator's pane;
 `qm questions collect` takes it, checks it (a question of this project that
 is open, a choice among its options, a note within its limit) and answers
 through the store, as `qm answer` does but with `via` `page`. A message that is
@@ -1342,7 +1405,8 @@ ones (`qm questions rows` does it by hand); qm finds its row by its page file,
 so a restored row is reused, never doubled. A mailbox read returns the oldest 32
 messages and qm leaves mail of other kinds in place, so 32 or more such
 messages ahead of the page's answers would hide them until that mail is
-cleared. Without
+cleared. `qm questions collect` then says so and does not count the mailbox as
+read, so the page keeps showing what it sent as sent. Without
 agterm none of this runs, and `qm questions` in a terminal is the whole
 interface.
 

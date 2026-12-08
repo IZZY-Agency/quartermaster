@@ -68,7 +68,12 @@ description: How the coordinator starts workers and reviews through qm. Use befo
    question, start the watch if none runs, even before any spawn. An answer
    wakes you like a worker's event, with its text (the choice, the note,
    what it blocked): act on it, record it on its issue, then start the watch
-   again. Withdrawing a question is no event; when it was the last thing the
+   again. `choice: none of the options; the owner wrote their own answer`
+   means the note is the answer: follow it, not your pick. A line `question
+   ID set aside to discuss: ...` means the owner wants to talk about that
+   question in the conversation (rule 10 says what to do); it is reported
+   once, the question stays open and the watch still waits for it (its lines
+   count it `in discussion`, apart): start the watch again. Withdrawing a question is no event; when it was the last thing the
    watch waited for, the watch ends with `no worker or open question left to
    wait for`: start it again after your next spawn or question.
    The watch's last stderr line says why it ended (`qm watch: ended: ...`).
@@ -139,6 +144,18 @@ description: How the coordinator starts workers and reviews through qm. Use befo
     everything that does not depend on the answer, and do not ask it again
     in your reply: name its id if you must mention it. Withdraw a question
     that no longer matters with `qm questions withdraw ID --why "..."`. The
-    owner's answers show in `qm questions --all` (a later change will have the
-    watch report them); when one arrives, act on it and record it on its
-    issue. Workers do not use the list: they keep asking you, by message.
+    watch reports the owner's answers (rule 2); when one arrives, act on it
+    and record it on its issue. Workers do not use the list: they keep asking
+    you, by message.
+    The owner may set a question aside to discuss it (`D` on the page, or
+    `qm questions discuss`); the watch then wakes you once with `question ID
+    set aside to discuss`. Bring it to the conversation at once, in full: the
+    context, the options, your pick and why, an answer to what the owner's
+    note asks, and its id (a reply that names the id of a question in
+    discussion passes the ask gate, even in a turn a machine started). Do not
+    ask it again through `qm ask`. When the owner rules in the conversation,
+    record the ruling with `qm questions settle ID --note "the ruling, in
+    the owner's words or a faithful summary"` (and `--choice N` when it is
+    one of the options), then on its issue; the watch does not report it back
+    to you. When the owner answers it on the page instead, the watch reports
+    it as any answer.

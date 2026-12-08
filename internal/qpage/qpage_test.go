@@ -30,6 +30,8 @@ func sample() []questions.Question {
 			State: questions.StateAnswered, AnsweredAt: t0, Answer: &questions.Answer{Choice: 1, Via: "terminal"}},
 		{V: 1, ID: "0a5", Project: "p", Created: t0, Title: "Withdrawn", Options: []questions.Option{},
 			State: questions.StateWithdrawn, WithdrawnAt: t0, WithdrawnReason: "moot"},
+		{V: 1, ID: "0a6", Project: "p", Created: t0, Title: "Set aside to discuss", Options: []questions.Option{{Text: "Now"}, {Text: "Later"}}, Pick: 1,
+			State: questions.StateOpen, Discussion: &questions.Discussion{Since: t0.Add(30 * time.Minute), Note: "ask me first", Via: "page"}},
 	}
 }
 
@@ -39,7 +41,7 @@ func TestItems(t *testing.T) {
 	for _, it := range items {
 		ids = append(ids, it.ID)
 	}
-	if got := strings.Join(ids, ","); got != "0a1,0a2,0a3" {
+	if got := strings.Join(ids, ","); got != "0a1,0a2,0a3,0a6" {
 		t.Fatalf("items %s, want the open ones and the one answered since", got)
 	}
 	a, b, c := items[0], items[1], items[2]
@@ -52,8 +54,14 @@ func TestItems(t *testing.T) {
 	if c.Done == nil || c.Done.Choice != 0 || c.Done.Note != "ok" {
 		t.Errorf("answered item %+v", c)
 	}
-	if got := Items(sample(), time.Time{}); len(got) != 2 {
-		t.Errorf("with no earlier write, %d items, want the 2 open ones", len(got))
+	if a.Aside != nil || c.Aside != nil {
+		t.Errorf("an item not in discussion has a discussion: %+v %+v", a.Aside, c.Aside)
+	}
+	if d := items[3].Aside; d == nil || d.Since != "2026-12-01T09:30:00Z" || d.Note != "ask me first" {
+		t.Errorf("item in discussion: %+v", d)
+	}
+	if got := Items(sample(), time.Time{}); len(got) != 3 {
+		t.Errorf("with no earlier write, %d items, want the 3 open ones", len(got))
 	}
 }
 
@@ -171,6 +179,17 @@ func TestParseMessage(t *testing.T) {
 		{`hello`, false, Message{}},
 		{``, false, Message{}},
 		{`{"kind":"qm-answer","project":"p","question":"0a1","choice":1,"note":"` + strings.Repeat("x", MaxMessage) + `"}`, false, Message{}},
+		// The second kind: a question set aside to discuss (#172).
+		{`{"kind":"qm-discuss","project":"p","question":"0a1","note":"talk first"}`, true, Message{"qm-discuss", "p", "0a1", 0, "talk first"}},
+		{`{"kind":"qm-discuss","project":"p","question":"0a1"}`, true, Message{"qm-discuss", "p", "0a1", 0, ""}},
+		{`{"kind":"qm-discuss","project":"p","question":"0a1","choice":1}`, false, Message{}},
+		{`{"kind":"qm-discuss","project":"p","question":"0a1","choice":0}`, false, Message{}},
+		{`{"kind":"qm-discuss","project":"p","question":"0a1","choice":null}`, false, Message{}},
+		{`{"kind":"qm-discuss","question":"0a1"}`, false, Message{}},
+		{`{"kind":"qm-discuss","project":"p"}`, false, Message{}},
+		{`{"kind":"qm-discuss","project":"p","question":"../x"}`, false, Message{}},
+		{`{"kind":"qm-discuss","project":"p","question":"0a1","via":"page"}`, false, Message{}},
+		{`{"kind":"qm-discuss","project":"p","question":"0a1"} x`, false, Message{}},
 	} {
 		got, err := ParseMessage(c.body)
 		if (err == nil) != c.ok || got != c.want {
@@ -181,13 +200,17 @@ func TestParseMessage(t *testing.T) {
 
 func TestIsAnswer(t *testing.T) {
 	for body, want := range map[string]bool{
-		`{"kind":"qm-answer","project":"p","question":"0a1","choice":1}`:        true,
-		`{"kind":"qm-answer","question":"x"}`:                                   true,
-		`{"kind":"qm-answer","note":"` + strings.Repeat("x", MaxMessage) + `"}`: true,
-		`{"question":"0a1","choice":1}`:                                         false,
-		`{"kind":"chat","body":"hi"}`:                                           false,
-		`hello from another agent`:                                              false,
-		`[]`:                                                                    false,
+		`{"kind":"qm-answer","project":"p","question":"0a1","choice":1}`:                               true,
+		`{"kind":"qm-answer","question":"x"}`:                                                          true,
+		`{"kind":"qm-answer","note":"` + strings.Repeat("x", MaxMessage) + `"}`:                        true,
+		`{"kind":"qm-discuss","project":"p","question":"0a1"}`:                                         true,
+		`{"kind":"qm-discuss","project":"p","question":"0a1"} trailing junk`:                           true,
+		`{"kind":"chat","body":{"kind":"qm-discuss"},"pad":"` + strings.Repeat("x", MaxMessage) + `"}`: false,
+		`{"body":"{\"kind\":\"qm-answer\"}","pad":"` + strings.Repeat("x", MaxMessage) + `"}`:          false,
+		`{"question":"0a1","choice":1}`:                                                                false,
+		`{"kind":"chat","body":"hi"}`:                                                                  false,
+		`hello from another agent`:                                                                     false,
+		`[]`:                                                                                           false,
 	} {
 		if got := IsAnswer(body); got != want {
 			t.Errorf("IsAnswer(%.50q) = %v", body, got)

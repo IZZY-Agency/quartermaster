@@ -46,14 +46,25 @@ const questionsUsage = `usage:
   qm questions [--all] [--json]
   qm questions ID
   qm questions withdraw ID --why TEXT
+  qm questions discuss ID [--note TEXT]
+  qm questions settle ID [--choice N] --note TEXT
   qm questions --panel
   qm questions collect [--hook]
   qm questions rows
 
 Lists the project's open questions to the owner, blocking first, then oldest
-first; --all adds answered and withdrawn ones, --json prints the stored
-objects. With ID, prints that question in full. withdraw withdraws an open
-question that no longer matters. Answer one with qm answer.
+first, the ones in discussion last (marked "discuss"); --all adds answered and
+withdrawn ones, --json prints the stored objects. With ID, prints that
+question in full. withdraw withdraws an open question that no longer matters.
+Answer one with qm answer.
+
+  discuss  the owner's: sets an open question aside to discuss it in the
+           conversation, with an optional note (what D does on the page). It
+           stays open; the watch tells the coordinator once
+  settle   the coordinator's: records the ruling the owner gave in the
+           conversation on a question in discussion; --note (required) is the
+           ruling in the owner's words or a faithful summary, --choice the
+           option it chose. Any other open question is answered with qm answer
 
 In agterm, while a question is open, a Questions row under the coordinator's
 row shows them as a page; qm keeps it after every change to the list.
@@ -302,6 +313,10 @@ func questionsMain(args []string, stdout, stderr io.Writer) error {
 		switch args[0] {
 		case "withdraw":
 			return withdrawMain(args[1:], stdout, stderr)
+		case "discuss":
+			return discussMain(args[1:], stdout, stderr)
+		case "settle":
+			return settleMain(args[1:], stdout, stderr)
 		case "collect":
 			return collectMain(args[1:], stdout, stderr)
 		case "rows":
@@ -365,6 +380,8 @@ func questionsMain(args []string, stdout, stderr io.Writer) error {
 			switch {
 			case q.State != questions.StateOpen:
 				mark = q.State
+			case q.InDiscussion():
+				mark = "discuss"
 			case q.Blocking:
 				mark = "blocking"
 			}
@@ -446,11 +463,24 @@ func showQuestion(w io.Writer, q questions.Question, now time.Time) {
 	if q.Issue != "" {
 		printLine(w, "issue: %s", q.Issue)
 	}
+	if d := q.Discussion; d != nil {
+		since := d.Since.UTC().Format(time.RFC3339)
+		if q.InDiscussion() {
+			printLine(w, "in discussion since %s (%s ago), via %s", since, questions.Age(now.Sub(d.Since)), d.Via)
+		} else {
+			printLine(w, "set aside to discuss: %s, via %s", since, d.Via)
+		}
+		if d.Note != "" {
+			printLine(w, "discussion note: %s", d.Note)
+		}
+	}
 	switch q.State {
 	case questions.StateAnswered:
 		if a := q.Answer; a != nil {
 			if a.Choice > 0 {
 				printLine(w, "answer: %s", optionText(q, a.Choice))
+			} else if len(q.Options) > 0 {
+				printLine(w, "answer: none of the options; the owner's own answer")
 			}
 			if a.Note != "" {
 				printLine(w, "note: %s", a.Note)
@@ -543,10 +573,76 @@ func printAnswer(stdout io.Writer, q questions.Question, choice int, note string
 	switch {
 	case choice > 0:
 		printLine(stdout, "answered question %s (%s): %s", q.ID, q.Title, optionText(q, choice))
+	case len(q.Options) > 0:
+		printLine(stdout, "answered question %s (%s) with your own answer, none of the options", q.ID, q.Title)
 	default:
 		printLine(stdout, "answered question %s (%s) with a note", q.ID, q.Title)
 	}
 	if note != "" {
 		printLine(stdout, "note: %s", note)
 	}
+}
+
+func discussMain(args []string, stdout, stderr io.Writer) error {
+	var note string
+	fs := flag.NewFlagSet("qm questions discuss", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&note, "note", "", "")
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	if len(pos) != 1 {
+		return fmt.Errorf("%w: qm questions discuss takes one question id and an optional --note TEXT", errUsage)
+	}
+	p, err := questionsProject()
+	if err != nil {
+		return err
+	}
+	q, err := questions.Discuss(context.Background(), p.ID, pos[0], note, "terminal", time.Now())
+	if err != nil {
+		return err
+	}
+	logQuestion(stderr, p, "discussed", q.ID, map[string]any{"note": note != "", "via": "terminal"})
+	printDiscuss(stdout, q)
+	refreshPage(stderr, p, nil)
+	return nil
+}
+
+// printDiscuss says that q was set aside to discuss.
+func printDiscuss(stdout io.Writer, q questions.Question) {
+	printLine(stdout, "set aside question %s (%s) to discuss in the conversation", q.ID, q.Title)
+}
+
+func settleMain(args []string, stdout, stderr io.Writer) error {
+	var choice int
+	var note string
+	fs := flag.NewFlagSet("qm questions settle", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.IntVar(&choice, "choice", 0, "")
+	fs.StringVar(&note, "note", "", "")
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	if len(pos) != 1 || strings.TrimSpace(note) == "" {
+		return fmt.Errorf("%w: qm questions settle takes one question id, --note TEXT (the owner's ruling) and an optional --choice N", errUsage)
+	}
+	p, err := questionsProject()
+	if err != nil {
+		return err
+	}
+	q, err := questions.Settle(context.Background(), p.ID, pos[0], choice, note, time.Now())
+	if err != nil {
+		return err
+	}
+	logAnswer(stderr, p, q, choice, note, questions.ViaConversation)
+	if choice > 0 {
+		printLine(stdout, "settled question %s (%s): %s", q.ID, q.Title, optionText(q, choice))
+	} else {
+		printLine(stdout, "settled question %s (%s) with the ruling in the note", q.ID, q.Title)
+	}
+	printLine(stdout, "note: %s", note)
+	refreshPage(stderr, p, nil)
+	return nil
 }

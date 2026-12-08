@@ -159,7 +159,22 @@ func Summary(in SummaryInput) string {
 		qs := slices.Clone(in.Questions)
 		questions.Sort(qs)
 		b.WriteString("They wait in qm's list (`qm questions`); the owner answers there, not in this tab.\n\n")
+		said := false
 		for _, q := range qs {
+			if q.Discussion != nil {
+				if !said {
+					said = true
+					b.WriteString("\nIn discussion: the owner set these aside to talk about them in this conversation. " +
+						"Bring each up again (context, options, your pick and why), then record the ruling with " +
+						"`qm questions settle ID --note TEXT [--choice N]`.\n\n")
+				}
+				note := ""
+				if n := strings.TrimSpace(q.Discussion.Note); n != "" {
+					note = "; the owner's note: " + oneLine(n)
+				}
+				fmt.Fprintf(&b, "- %s (in discussion for %s): %s%s\n", q.ID, questions.Age(in.Now.Sub(q.Discussion.Since)), oneLine(q.Title), note)
+				continue
+			}
 			blocking := ""
 			if q.Blocking {
 				blocking = ", blocking"

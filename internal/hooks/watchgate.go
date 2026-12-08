@@ -62,12 +62,12 @@ func watchGate(c *call) (result, error) {
 		// The states are unknown: nothing says a worker is unwatched.
 		return result{}, err
 	}
-	open, qerr := openQuestions(ctx, p.ID)
+	open, discussing, qerr := openQuestions(ctx, p.ID)
 	if ctx.Err() != nil {
 		return result{}, nil // the readings took too long: the stop goes through
 	}
 	if qerr != nil {
-		open = 0 // unread: nothing says a question waits; the workers still count
+		open, discussing = 0, 0 // unread: nothing says a question waits; the workers still count
 	}
 	// The watches are read again, once, after both readings: one that ended or
 	// began during them must count as it stands now, for workers and questions
@@ -94,15 +94,16 @@ func watchGate(c *call) (result, error) {
 			unwatched++
 		}
 	}
-	if unwatched == 0 && open == 0 {
+	if unwatched == 0 && open == 0 && discussing == 0 {
 		return result{}, nil
 	}
-	return result{deny: watchGateReason(unwatched, open)}, nil
+	return result{deny: watchGateReason(unwatched, open, discussing)}, nil
 }
 
 // watchGateReason is the gate's one sentence: the unwatched workers, the open
-// questions, or both.
-func watchGateReason(unwatched, open int) string {
+// questions (those that wait for the owner, and those in discussion, apart),
+// or both.
+func watchGateReason(unwatched, open, discussing int) string {
 	const run = "run `qm watch` in the background (Bash with run_in_background) before you end your turn."
 	workers := fmt.Sprintf("%d workers run", unwatched)
 	if unwatched == 1 {
@@ -113,7 +114,15 @@ func watchGateReason(unwatched, open int) string {
 		qs = "1 question is open"
 	}
 	switch {
-	case open == 0:
+	case discussing > 0 && open > 0:
+		qs += fmt.Sprintf(" and %d in discussion", discussing)
+	case discussing == 1:
+		qs = "1 question is in discussion"
+	case discussing > 1:
+		qs = fmt.Sprintf("%d questions are in discussion", discussing)
+	}
+	switch {
+	case open == 0 && discussing == 0:
 		return workers + " with no qm watch to wake you when one stops: " + run
 	case unwatched == 0:
 		return qs + " with no qm watch to wake you when one is answered: " + run
@@ -124,13 +133,14 @@ func watchGateReason(unwatched, open int) string {
 // listQuestions reads a project's questions; tests replace it.
 var listQuestions = qstore.List
 
-// openQuestions counts the project's open questions, given up on when ctx
-// ends. A folder that cannot be read is an error; a bad file among good ones
-// is left out, as qm questions leaves it out.
-func openQuestions(ctx context.Context, id string) (int, error) {
+// openQuestions counts the project's open questions, those that wait for
+// the owner and those in discussion apart, given up on when ctx ends. A
+// folder that cannot be read is an error; a bad file among good ones is
+// left out, as qm questions leaves it out.
+func openQuestions(ctx context.Context, id string) (open, discussing int, err error) {
 	type reply struct {
-		n   int
-		err error
+		n, d int
+		err  error
 	}
 	done := make(chan reply, 1)
 	list := listQuestions
@@ -140,19 +150,22 @@ func openQuestions(ctx context.Context, id string) (int, error) {
 			done <- reply{err: bad[0]}
 			return
 		}
-		n := 0
+		var r reply
 		for _, q := range qs {
-			if q.State == qstore.StateOpen {
-				n++
+			switch {
+			case q.InDiscussion():
+				r.d++
+			case q.Waiting():
+				r.n++
 			}
 		}
-		done <- reply{n: n}
+		done <- r
 	}()
 	select {
 	case r := <-done:
-		return r.n, r.err
+		return r.n, r.d, r.err
 	case <-ctx.Done():
-		return 0, ctx.Err()
+		return 0, 0, ctx.Err()
 	}
 }
 

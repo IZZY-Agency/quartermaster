@@ -34,12 +34,15 @@ h1 { font-size: 15px; line-height: 1.4; font-weight: 600; }
 .count { color: var(--ink-3); font-size: 13px; white-space: nowrap; flex: none; }
 [hidden] { display: none !important; }
 .status { margin-left: auto; font-size: 13px; color: var(--t-done); text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status.quiet { color: var(--ink-2); }
 .mono, kbd { font: 12px/1 ui-monospace, "SF Mono", Menlo, monospace; }
 .ico { display: inline-flex; width: 16px; height: 16px; flex: none; }
 .ico svg, .mark svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .mark { display: inline-flex; width: 16px; height: 16px; flex: none; align-items: center; justify-content: center; color: var(--t-done); }
 .mark i { width: 8px; height: 8px; border-radius: 50%; display: block; background: var(--t-wait); }
 .mark.blocking i { background: var(--t-block); }
+/* in discussion has no theme slot: a hollow ring in ink 2, and the words beside it */
+.mark.talk i { background: none; border: 1.5px solid var(--ink-2); }
 /* filter */
 .filter { position: relative; margin-top: 24px; display: block; }
 .filter .ico { position: absolute; left: 14px; top: 50%; margin-top: -8px; color: var(--ink-3); pointer-events: none; }
@@ -61,6 +64,8 @@ input[type="search"]:focus, textarea:focus { border-color: var(--t-focus); backg
 .row[aria-selected="true"] { background: var(--fill-2); }
 .row .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color .14s var(--ease); }
 .row.done .title { color: var(--ink-3); font-weight: 400; }
+.row.aside .title { color: var(--ink-2); font-weight: 400; }
+.group { color: var(--ink-3); font-size: 13px; padding: 14px 14px 4px; }
 .row[aria-selected="true"] .side, .row:hover .side, .row[aria-selected="true"].done .title { color: var(--ink-2); }
 .row .side { color: var(--ink-3); font-size: 13px; white-space: nowrap; display: flex; gap: 14px; align-items: center; }
 .pick { color: var(--t-coord); font-weight: 600; }
@@ -75,6 +80,9 @@ input[type="search"]:focus, textarea:focus { border-color: var(--t-focus); backg
 .meta a { color: var(--t-focus); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; border-radius: 4px; }
 .meta a:hover { color: var(--fg); }
 .ctx { color: var(--ink-2); max-width: 66ch; white-space: pre-line; overflow-wrap: anywhere; }
+.said { display: flex; flex-direction: column; gap: 2px; max-width: 66ch; }
+.said-label { color: var(--ink-3); font-size: 13px; }
+.said-text { color: var(--ink-2); white-space: pre-line; overflow-wrap: anywhere; }
 .opts { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
 .opt { display: flex; gap: 14px; align-items: flex-start; padding: 10px 14px; min-height: 44px; border-radius: 10px; cursor: default;
   transition: background-color .14s var(--ease); }

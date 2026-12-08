@@ -46,6 +46,9 @@ type Mark struct {
 	// Answered is a question's answer that was reported (its answered_at, Unix
 	// nanoseconds), under the key questionKey(id).
 	Answered int64 `json:"answered,omitempty"`
+	// Under the key discussionKey(id), Answered is instead the moment a
+	// question was set aside to discuss (Unix nanoseconds) that was reported:
+	// a field a 0.6.3 watch keeps when it rewrites the file.
 }
 
 // Marks holds the marks by worker session id (Row.SessionID).
@@ -353,7 +356,7 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 		marks = Marks{}
 	}
 	open := openQuestions(qs)
-	var answers []questions.Question
+	var answers, asides []questions.Question
 	if len(qs) > 0 {
 		answered := marks
 		if w.d.Answers != nil {
@@ -362,6 +365,7 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 			}
 		}
 		answers = newAnswers(qs, answered)
+		asides = newDiscussions(qs, answered)
 	}
 	if len(open) > 0 {
 		w.waitedAnswers = true
@@ -400,11 +404,16 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 			w.print(QuestionsLine(open))
 		}
 	}
-	if len(events) > 0 || len(answers) > 0 {
+	if len(events) > 0 || len(answers) > 0 || len(asides) > 0 {
 		claimed, err := w.report(ctx, events)
 		if err == nil {
 			var n int
 			n, err = w.reportAnswers(ctx, answers)
+			claimed += n
+		}
+		if err == nil {
+			var n int
+			n, err = w.reportDiscussions(ctx, asides)
 			claimed += n
 		}
 		if claimed > 0 {

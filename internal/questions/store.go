@@ -84,6 +84,20 @@ type Answer struct {
 	Via    string `json:"via"`
 }
 
+// ViaConversation is the via of an answer the coordinator recorded (qm
+// questions settle): the ruling the owner gave in the conversation about a
+// question in discussion.
+const ViaConversation = "conversation"
+
+// Discussion records that the owner set an open question aside to discuss
+// it in the conversation (issue #172): since when, the owner's note, and
+// where it was set aside (page, terminal). The question stays open.
+type Discussion struct {
+	Since time.Time `json:"since"`
+	Note  string    `json:"note,omitempty"`
+	Via   string    `json:"via"`
+}
+
 // Draft is what the coordinator sets when it files a question (qm ask FILE).
 type Draft struct {
 	Title      string   `json:"title"`
@@ -120,7 +134,19 @@ type Question struct {
 	Answer          *Answer   `json:"answer,omitempty"`
 	WithdrawnAt     time.Time `json:"withdrawn_at,omitzero"`
 	WithdrawnReason string    `json:"withdrawn_reason,omitempty"`
+
+	// Discussion is set while (and after) the owner set the question aside
+	// to discuss; absent from files written before 0.7.0.
+	Discussion *Discussion `json:"discussion,omitempty"`
 }
+
+// InDiscussion says whether q is open and set aside to discuss: it waits
+// for the conversation, not for the owner on the list.
+func (q Question) InDiscussion() bool { return q.State == StateOpen && q.Discussion != nil }
+
+// Waiting says whether q is open and waits for the owner: open and not in
+// discussion. Every count of "open" questions uses it.
+func (q Question) Waiting() bool { return q.State == StateOpen && q.Discussion == nil }
 
 // idPattern is a question id: lowercase letters, digits and dashes, starting
 // with a letter or digit, at most 32 bytes. It is checked before an id
@@ -491,6 +517,11 @@ func (q Question) check() error {
 	if err := d.Validate(); err != nil {
 		return err
 	}
+	if d := q.Discussion; d != nil {
+		if d.Since.IsZero() || len(d.Note) > policy.QuestionNoteMax || !viaPattern.MatchString(d.Via) {
+			return errors.New("discussion: no time, a note over its bound or a bad via")
+		}
+	}
 	answered := q.Answer != nil || !q.AnsweredAt.IsZero()
 	withdrawn := q.WithdrawnReason != "" || !q.WithdrawnAt.IsZero()
 	switch q.State {
@@ -573,10 +604,17 @@ func List(project string) (qs []Question, bad []error) {
 	return qs, bad
 }
 
-// Sort orders questions as qm questions lists them: blocking first, then
-// oldest first, then by id.
+// Sort orders questions as qm questions lists them: the questions in
+// discussion after the others, then blocking first, then oldest first, then
+// by id.
 func Sort(qs []Question) {
 	slices.SortStableFunc(qs, func(a, b Question) int {
+		if a.InDiscussion() != b.InDiscussion() {
+			if b.InDiscussion() {
+				return -1
+			}
+			return 1
+		}
 		if a.Blocking != b.Blocking {
 			if a.Blocking {
 				return -1
@@ -641,20 +679,87 @@ func AnswerQuestionCtx(ctx context.Context, project, id string, choice int, note
 		return Question{}, invalid{err}
 	}
 	return change(ctx, project, id, func(q *Question) error {
-		switch {
-		case len(q.Options) == 0 && choice != 0:
-			return invalid{fmt.Errorf("choice: question %s has no options; answer with a note", id)}
-		case choice < 0 || choice > len(q.Options):
-			return invalid{fmt.Errorf("choice: %d is not an option's number (1 to %d)", choice, len(q.Options))}
-		case choice == 0 && strings.TrimSpace(note) == "":
-			if len(q.Options) == 0 {
-				return invalid{errors.New("note: required, the question has no options")}
-			}
-			return invalid{errors.New("choice: give a choice or a note")}
+		return setAnswer(q, choice, note, via, now)
+	})
+}
+
+// setAnswer answers q, which is open, after checking choice and note
+// against it.
+func setAnswer(q *Question, choice int, note, via string, now time.Time) error {
+	switch {
+	case len(q.Options) == 0 && choice != 0:
+		return invalid{fmt.Errorf("choice: question %s has no options; answer with a note", q.ID)}
+	case choice < 0 || choice > len(q.Options):
+		return invalid{fmt.Errorf("choice: %d is not an option's number (1 to %d)", choice, len(q.Options))}
+	case choice == 0 && strings.TrimSpace(note) == "":
+		if len(q.Options) == 0 {
+			return invalid{errors.New("note: required, the question has no options")}
 		}
-		q.State, q.AnsweredAt = StateAnswered, now.UTC()
-		q.Answer = &Answer{Choice: choice, Note: note, Via: via}
+		return invalid{errors.New("choice: give a choice or a note")}
+	}
+	q.State, q.AnsweredAt = StateAnswered, now.UTC()
+	q.Answer = &Answer{Choice: choice, Note: note, Via: via}
+	return nil
+}
+
+// ErrNotInDiscussion refuses Settle on an open question the owner did not
+// set aside: the owner answers it, with qm answer or on the page.
+var ErrNotInDiscussion = errors.New("not in discussion")
+
+// Discuss sets open question id aside to discuss in the conversation: the
+// first time records the moment, note and via; a later time keeps the
+// first moment and takes note when one is given. A question that is not
+// open is refused with a StateError.
+func Discuss(ctx context.Context, project, id, note, via string, now time.Time) (Question, error) {
+	q, _, err := discuss(ctx, project, id, note, via, now, true)
+	return q, err
+}
+
+// DiscussOnce is Discuss that leaves a question already in discussion as it
+// is (set false): for a set-aside that may be delivered twice, so a second
+// delivery never replaces a newer note.
+func DiscussOnce(ctx context.Context, project, id, note, via string, now time.Time) (q Question, set bool, err error) {
+	return discuss(ctx, project, id, note, via, now, false)
+}
+
+func discuss(ctx context.Context, project, id, note, via string, now time.Time, again bool) (Question, bool, error) {
+	if !viaPattern.MatchString(via) {
+		return Question{}, false, invalid{fmt.Errorf("via: bad value %q", via)}
+	}
+	if err := checkText("note", note, policy.QuestionNoteMax); err != nil {
+		return Question{}, false, invalid{err}
+	}
+	set := true
+	q, err := change(ctx, project, id, func(q *Question) error {
+		switch {
+		case q.Discussion == nil:
+			q.Discussion = &Discussion{Since: now.UTC(), Note: note, Via: via}
+		case !again:
+			set = false
+		case strings.TrimSpace(note) != "":
+			q.Discussion.Note = note
+		}
 		return nil
+	})
+	return q, set && err == nil, err
+}
+
+// Settle records the ruling the owner gave in the conversation on question
+// id, which must be in discussion (else ErrNotInDiscussion): choice as
+// AnswerQuestion takes it, and note, required, the ruling in the owner's
+// words. The answer's via is ViaConversation.
+func Settle(ctx context.Context, project, id string, choice int, note string, now time.Time) (Question, error) {
+	if strings.TrimSpace(note) == "" {
+		return Question{}, invalid{errors.New("note: required, the ruling the owner gave")}
+	}
+	if err := checkText("note", note, policy.QuestionNoteMax); err != nil {
+		return Question{}, invalid{err}
+	}
+	return change(ctx, project, id, func(q *Question) error {
+		if q.Discussion == nil {
+			return fmt.Errorf("question %s: %w; answer it with qm answer", id, ErrNotInDiscussion)
+		}
+		return setAnswer(q, choice, note, ViaConversation, now)
 	})
 }
 

@@ -21,7 +21,6 @@ import (
 	"github.com/IZZY-Agency/quartermaster/internal/paths"
 	"github.com/IZZY-Agency/quartermaster/internal/plain"
 	"github.com/IZZY-Agency/quartermaster/internal/providers"
-	"github.com/IZZY-Agency/quartermaster/internal/questions"
 	"github.com/IZZY-Agency/quartermaster/internal/setup"
 	"github.com/IZZY-Agency/quartermaster/internal/watch"
 )
@@ -61,6 +60,9 @@ type questionsReport struct {
 	Project  string `json:"project"`
 	Open     int    `json:"open"`
 	Blocking int    `json:"blocking"`
+	// Discussing counts the open questions set aside to discuss; Open and
+	// Blocking count the others, which wait for the owner.
+	Discussing int `json:"discussing,omitempty"`
 	// Note says some question files could not be read: the counts are of the
 	// others.
 	Note  string `json:"note,omitempty"`
@@ -259,7 +261,11 @@ func writeStatus(w io.Writer, r statusReport) {
 	case q.Error != "":
 		p("Questions: %s\n", plain.Text(q.Error))
 	default:
-		p("Questions: %d open, %d blocking (qm questions lists them)\n", q.Open, q.Blocking)
+		discussing := ""
+		if q.Discussing > 0 {
+			discussing = fmt.Sprintf(", %d in discussion", q.Discussing)
+		}
+		p("Questions: %d open, %d blocking%s (qm questions lists them)\n", q.Open, q.Blocking, discussing)
 		if q.Note != "" {
 			p("  note: %s\n", plain.Text(q.Note))
 		}
@@ -285,14 +291,17 @@ func statusQuestions() *questionsReport {
 		r.Note = "some question files could not be read (qm questions names them)"
 	}
 	for _, q := range qs {
-		if q.State == questions.StateOpen {
+		switch {
+		case q.InDiscussion():
+			r.Discussing++
+		case q.Waiting():
 			r.Open++
 			if q.Blocking {
 				r.Blocking++
 			}
 		}
 	}
-	if r.Open == 0 && r.Note == "" {
+	if r.Open == 0 && r.Discussing == 0 && r.Note == "" {
 		return nil
 	}
 	return r

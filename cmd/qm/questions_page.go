@@ -194,12 +194,13 @@ func writeAtomic(tmpDir, dir, name string, data []byte) error {
 	return os.Rename(tmp.Name(), filepath.Join(dir, name))
 }
 
-// pageCounts is what the page shows: how many questions are open, and how
-// many of them block work; unread is set when a question file could not be
-// read, so the counts may be short.
+// pageCounts is what the page shows: how many questions wait for the owner
+// (open and not in discussion), how many of those block work, and how many
+// are in discussion; unread is set when a question file could not be read,
+// so the counts may be short.
 type pageCounts struct {
-	open, blocking int
-	unread         error
+	open, blocking, discussing int
+	unread                     error
 }
 
 // writePage writes project's page, with mailbox as where answers go ("" for
@@ -224,7 +225,10 @@ func writePage(project, mailbox string) (string, pageCounts, error) {
 		c.unread = fmt.Errorf("%d question file(s) could not be read (qm questions names them)", len(bad))
 	}
 	for _, q := range qs {
-		if q.State == questions.StateOpen {
+		switch {
+		case q.InDiscussion():
+			c.discussing++
+		case q.Waiting():
 			c.open++
 			if q.Blocking {
 				c.blocking++
@@ -250,10 +254,17 @@ func writePage(project, mailbox string) (string, pageCounts, error) {
 
 // rowInfo is the row's info line.
 func rowInfo(c pageCounts) string {
-	if c.blocking > 0 {
-		return fmt.Sprintf("%d open, %d blocking", c.open, c.blocking)
+	s := fmt.Sprintf("%d open", c.open)
+	if c.open == 0 {
+		s = "none open"
 	}
-	return fmt.Sprintf("%d open", c.open)
+	if c.blocking > 0 {
+		s += fmt.Sprintf(", %d blocking", c.blocking)
+	}
+	if c.discussing > 0 {
+		s += fmt.Sprintf(", %d in discussion", c.discussing)
+	}
+	return s
 }
 
 // syncRow brings p's page and row up to date with its questions: the page
@@ -322,7 +333,7 @@ func syncRowCtx(ctx context.Context, p up.Project, tab string, filed *questions.
 	if len(spot.Rows) > 0 {
 		row = spot.Rows[0]
 	}
-	if c.open == 0 {
+	if c.open == 0 && c.discussing == 0 {
 		switch {
 		case c.unread != nil:
 			// A question that could not be read may be open: the row stays.
@@ -564,13 +575,19 @@ func collectMail(ctx context.Context, p up.Project, stdout, stderr io.Writer) (t
 		mailbox = chooseMailbox(tab, spot, "")
 	}
 	var kept error
+	// answered is one change taken, an answer or a set-aside, logged in
+	// the mailbox's order.
 	type answered struct {
-		q      questions.Question
-		choice int
-		note   string
+		q       questions.Question
+		choice  int
+		note    string
+		discuss bool
 	}
 	var log []answered
-	for range collectRounds {
+	// unread says why a reading that failed at nothing still left mail
+	// unread: the mailbox is then not recorded as read.
+	var unread string
+	for round := 1; ; round++ {
 		mail, err := a.ReadMail(ctx, mailbox)
 		if err != nil {
 			kept = err
@@ -590,12 +607,28 @@ func collectMail(ctx context.Context, p up.Project, stdout, stderr io.Writer) (t
 				done = append(done, m.ID)
 				continue
 			}
-			q, err := questions.AnswerQuestionCtx(ctx, p.ID, msg.Question, msg.Choice, msg.Note, "page", time.Now())
+			var q questions.Question
+			set := true
+			if msg.Kind == qpage.DiscussKind {
+				// The page offers D only on a question not in discussion: one
+				// already in discussion is this message delivered again, and
+				// its record (a newer note) stays.
+				q, set, err = questions.DiscussOnce(ctx, p.ID, msg.Question, msg.Note, "page", time.Now())
+			} else {
+				q, err = questions.AnswerQuestionCtx(ctx, p.ID, msg.Question, msg.Choice, msg.Note, "page", time.Now())
+			}
 			switch {
+			case err == nil && msg.Kind == qpage.DiscussKind:
+				done = append(done, m.ID)
+				if set {
+					taken++
+					log = append(log, answered{q: q, discuss: true})
+					printDiscuss(stdout, q)
+				}
 			case err == nil:
 				taken++
 				done = append(done, m.ID)
-				log = append(log, answered{q, msg.Choice, msg.Note})
+				log = append(log, answered{q: q, choice: msg.Choice, note: msg.Note})
 				printAnswer(stdout, q, msg.Choice, msg.Note)
 			case questions.Definite(err):
 				dropped++
@@ -609,13 +642,25 @@ func collectMail(ctx context.Context, p up.Project, stdout, stderr io.Writer) (t
 			kept = err
 			break
 		}
-		// Up to 32 messages are read at a time, the oldest first: a batch
-		// of other mail with none of the page's ends the reading.
-		if kept != nil || len(done) == 0 || len(mail) < 32 {
+		// Up to 32 messages are read at a time, the oldest first.
+		if kept != nil || len(mail) < 32 {
+			break
+		}
+		if len(done) == 0 {
+			// A batch of other mail with none of the page's: the page's
+			// messages behind it cannot be read.
+			unread = "32 or more messages of other mail are ahead in the coordinator pane's mailbox; the page's messages behind them wait until those are read"
+			break
+		}
+		if round == collectRounds {
+			unread = "more mail is left in the coordinator pane's mailbox for the next collect"
 			break
 		}
 	}
-	if kept == nil {
+	switch {
+	case unread != "":
+		printLine(stderr, "qm questions collect: %s", unread)
+	case kept == nil:
 		if err := recordCollected(p.ID, time.Now()); err != nil {
 			kept = err
 		}
@@ -627,7 +672,11 @@ func collectMail(ctx context.Context, p up.Project, stdout, stderr io.Writer) (t
 	go func() {
 		defer close(logged)
 		for _, l := range log {
-			logAnswer(&logErr, p, l.q, l.choice, l.note, "page")
+			if l.discuss {
+				logQuestion(&logErr, p, "discussed", l.q.ID, map[string]any{"note": l.q.Discussion.Note != "", "via": "page"})
+			} else {
+				logAnswer(&logErr, p, l.q, l.choice, l.note, "page")
+			}
 		}
 	}()
 	select {

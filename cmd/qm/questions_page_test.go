@@ -394,6 +394,118 @@ func TestQuestionsCollectKeepsWhatItCannotStore(t *testing.T) {
 	}
 }
 
+// A full batch of other mail hides the page's messages behind it: the
+// mailbox is not recorded as read, and collect says so once.
+func TestQuestionsCollectHiddenByOtherMail(t *testing.T) {
+	const want = "qm questions collect: 32 or more messages of other mail are ahead in the coordinator pane's mailbox; the page's messages behind them wait until those are read\n"
+	for _, c := range []struct {
+		name  string
+		args  []string
+		ahead bool // an answer of the page before the other mail
+	}{
+		{name: "by hand", args: []string{"collect"}},
+		{name: "hook", args: []string{"collect", "--hook"}},
+		{name: "after an answer taken", args: []string{"collect"}, ahead: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			proj, fake := pageProject(t)
+			t.Setenv("QM_PROJECT_ID", proj)
+			t.Setenv("AGT_SESSION_ID", "TAB-C")
+			q := file(t, proj, questions.Draft{Title: "a", Options: []questions.Option{{Text: "x"}}}, time.Now())
+			answer := func(id string) string {
+				return fmt.Sprintf(`{"kind":"qm-answer","project":%q,"question":%q,"choice":1}`, proj, id)
+			}
+			if c.ahead {
+				first := file(t, proj, questions.Draft{Title: "b", Options: []questions.Option{{Text: "x"}}}, time.Now())
+				fake.send("TAB-C:PANE-C", answer(first.ID))
+			}
+			for range 32 {
+				fake.send("TAB-C:PANE-C", "hello from another agent")
+			}
+			fake.send("TAB-C:PANE-C", answer(q.ID))
+			code, _, e := runCmd(t, runQ, c.args...)
+			if code != 0 || e != want {
+				t.Errorf("exit %d, stderr %q", code, e)
+			}
+			if got := readRecord(proj, collectedName); got != "" {
+				t.Errorf("recorded as read at %s", got)
+			}
+			if got, _ := questions.Load(proj, q.ID); got.State != questions.StateOpen || len(fake.mail) != 33 {
+				t.Errorf("state %s, %d messages left", got.State, len(fake.mail))
+			}
+		})
+	}
+}
+
+// A collect whose reads run out on a full batch leaves mail unread: the
+// mailbox is not recorded as read until a collect reads the rest.
+func TestQuestionsCollectOutOfRounds(t *testing.T) {
+	proj, fake := pageProject(t)
+	for range 31 {
+		fake.send("TAB-C:PANE-C", "hello from another agent")
+	}
+	var last questions.Question
+	for range collectRounds + 1 {
+		last = file(t, proj, questions.Draft{Title: "a", Options: []questions.Option{{Text: "x"}}}, time.Now())
+		fake.send("TAB-C:PANE-C", fmt.Sprintf(`{"kind":"qm-answer","project":%q,"question":%q,"choice":1}`, proj, last.ID))
+	}
+	code, o, e := runCmd(t, runQ, "collect")
+	if code != 0 || strings.Count(o, "answered question") != collectRounds ||
+		e != "qm questions collect: more mail is left in the coordinator pane's mailbox for the next collect\n" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, o, e)
+	}
+	if got := readRecord(proj, collectedName); got != "" {
+		t.Errorf("recorded as read at %s", got)
+	}
+	if got, _ := questions.Load(proj, last.ID); got.State != questions.StateOpen || len(fake.mail) != 32 {
+		t.Errorf("state %s, %d messages left", got.State, len(fake.mail))
+	}
+	if code, _, e := runCmd(t, runQ, "collect"); code != 0 || e != "" || len(fake.mail) != 31 {
+		t.Fatalf("second collect: %d %q, %d messages left", code, e, len(fake.mail))
+	}
+	if got, _ := questions.Load(proj, last.ID); got.State != questions.StateAnswered {
+		t.Errorf("state %s", got.State)
+	}
+	if readRecord(proj, collectedName) == "" {
+		t.Error("the second collect is not recorded")
+	}
+}
+
+// Every other reading that ends well is recorded, with nothing said of
+// hidden mail.
+func TestQuestionsCollectRecordsAReading(t *testing.T) {
+	for _, c := range []struct {
+		name                   string
+		other, answers, broken int
+	}{
+		{name: "an empty mailbox"},
+		{name: "a short batch of other mail", other: 31},
+		{name: "a full batch with an answer taken", other: 31, answers: 1},
+		{name: "a full batch with a message dropped", other: 31, broken: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			proj, fake := pageProject(t)
+			q := file(t, proj, questions.Draft{Title: "a", Options: []questions.Option{{Text: "x"}}}, time.Now())
+			for range c.answers {
+				fake.send("TAB-C:PANE-C", fmt.Sprintf(`{"kind":"qm-answer","project":%q,"question":%q,"choice":1}`, proj, q.ID))
+			}
+			for range c.broken {
+				fake.send("TAB-C:PANE-C", `{"kind":"qm-answer","project":"other-project","question":"zz9","choice":1}`)
+			}
+			for range c.other {
+				fake.send("TAB-C:PANE-C", "hello from another agent")
+			}
+			code, _, e := runCmd(t, runQ, "collect")
+			if code != 0 || strings.Contains(e, "other mail") || len(fake.mail) != c.other {
+				t.Errorf("exit %d, stderr %q, %d messages left", code, e, len(fake.mail))
+			}
+			if readRecord(proj, collectedName) == "" {
+				t.Error("the collect is not recorded")
+			}
+		})
+	}
+}
+
 // The mailbox the page sends to is kept while its pane stays the
 // coordinator's (a swap of the panes), and collect reads that one.
 func TestQuestionsMailboxKept(t *testing.T) {

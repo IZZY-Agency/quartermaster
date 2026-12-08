@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/IZZY-Agency/quartermaster/internal/askgate"
 	"github.com/IZZY-Agency/quartermaster/internal/policy"
+	qstore "github.com/IZZY-Agency/quartermaster/internal/questions"
 	"github.com/IZZY-Agency/quartermaster/internal/transcript"
 	"github.com/IZZY-Agency/quartermaster/internal/up"
 )
@@ -50,6 +52,12 @@ func askGate(c *call) (result, error) {
 		question = endingQuestion(c.in.LastAssistantMessage)
 	}
 	if strings.TrimSpace(question) == "" {
+		return result{}, nil
+	}
+	// A question the owner set aside to discuss (#172) is brought to the
+	// conversation at the owner's request: a reply or a call that names one
+	// of this project's is let through by both rules.
+	if namesDiscussion(c, question) {
 		return result{}, nil
 	}
 	// advisory is a refusal of Jev that its switch (note) only says: the list,
@@ -144,10 +152,58 @@ func inProject(cwd string) (bool, error) {
 	return ok, err
 }
 
-// namesID reports whether msg holds the question id as a word of its own: an
-// id is made of lowercase letters, digits and dashes.
+// namesDiscussion says whether text names the id of a question of the
+// session's project that is in discussion now. For a stop, the whole reply
+// is read, not only its last line. Only the words of the text that are
+// question ids are looked up (at most maxNamed), one file each, so a reply
+// that names none reads nothing. A project or folder that cannot be read
+// names none.
+func namesDiscussion(c *call, text string) bool {
+	if c.in.HookEventName == "Stop" {
+		text = c.in.LastAssistantMessage
+	}
+	ids := namedIDs(text)
+	if len(ids) == 0 {
+		return false
+	}
+	project, err := projectIDFor(c.in.CWD)
+	if err != nil || project == "" {
+		return false
+	}
+	for _, id := range ids {
+		if q, err := qstore.Load(project, id); err == nil && q.InDiscussion() {
+			return true
+		}
+	}
+	return false
+}
+
+// maxNamed caps the question ids a reply is checked for.
+const maxNamed = 16
+
+// idWord splits a text into words: an id is a word only when no letter,
+// digit, underscore or dash touches it.
+var idWord = regexp.MustCompile(`[^\p{L}\p{N}_-]+`)
+
+// namedIDs is the distinct words of text that are question ids, in order,
+// at most maxNamed.
+func namedIDs(text string) []string {
+	var ids []string
+	for _, w := range idWord.Split(text, -1) {
+		if qstore.ValidID(w) && !slices.Contains(ids, w) {
+			ids = append(ids, w)
+			if len(ids) == maxNamed {
+				break
+			}
+		}
+	}
+	return ids
+}
+
+// namesID reports whether msg holds the question id as a word of its own:
+// no letter, digit, underscore or dash touches it.
 func namesID(msg, id string) bool {
-	return regexp.MustCompile(`(^|[^a-z0-9-])` + regexp.QuoteMeta(id) + `($|[^a-z0-9-])`).MatchString(msg)
+	return slices.Contains(idWord.Split(msg, -1), id)
 }
 
 // askedQuestions is the text of an AskUserQuestion call: each question with

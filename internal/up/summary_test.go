@@ -225,3 +225,21 @@ func TestWriteSummaryModeAndSweep(t *testing.T) {
 		t.Error("a project id with a slash was accepted")
 	}
 }
+
+// A question in discussion is said apart: the owner asked to talk about it
+// here, so the fresh coordinator resumes that conversation (#172).
+func TestSummaryQuestionsInDiscussion(t *testing.T) {
+	in := summaryInput()
+	in.Questions = []questions.Question{
+		{ID: "0snx1ab", Title: "Which retry policy?", Created: now.Add(-90 * time.Minute)},
+		{ID: "0snx1ad", Title: "Move the row?", Created: now.Add(-2 * time.Hour), State: questions.StateOpen,
+			Discussion: &questions.Discussion{Since: now.Add(-time.Hour), Note: "what does it cost?\nand when", Via: "page"}},
+	}
+	got := Summary(in)
+	want := "- 0snx1ab (1h): Which retry policy?\n\n" +
+		"In discussion: the owner set these aside to talk about them in this conversation. Bring each up again (context, options, your pick and why), then record the ruling with `qm questions settle ID --note TEXT [--choice N]`.\n\n" +
+		"- 0snx1ad (in discussion for 1h): Move the row?; the owner's note: what does it cost? and when\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("summary lacks %q:\n%s", want, got)
+	}
+}
