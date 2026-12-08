@@ -21,6 +21,16 @@ func namedDir(t *testing.T, base string) string {
 	return dir
 }
 
+// saveTmuxAt saves a tmux project at root whose workspace, its tmux session,
+// is "ws": the auto prefix from the state (under agterm it is the folder's
+// name instead, prefix_agterm_test.go).
+func saveTmuxAt(t *testing.T, root string) {
+	t.Helper()
+	if err := Save(Project{ID: ProjectID(root), Root: root, Workspace: "ws", Launcher: "tmux"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPrefixName(t *testing.T) {
 	long := strings.Repeat("n", 60)
 	tests := []struct {
@@ -123,7 +133,7 @@ func TestPrefixName(t *testing.T) {
 			projectState(t)
 			root := namedDir(t, tc.base)
 			if tc.state {
-				saveAt(t, root)
+				saveTmuxAt(t, root)
 			}
 			cfg := config.Defaults()
 			if tc.cfg != nil {
@@ -164,7 +174,7 @@ func TestPrefixNameLinkedWorktreeBelongsToMain(t *testing.T) {
 	}
 
 	// The main project's state answers.
-	saveAt(t, main)
+	saveTmuxAt(t, main)
 	if got, _, err = PrefixName(config.Defaults(), linked, "", "", "db"); err != nil || got != "ws-db" {
 		t.Errorf("state: name = %q, %v, want ws-db", got, err)
 	}

@@ -4,7 +4,8 @@ package up
 // 4.1 to 4.6): it detects the live Claude sessions in the project's folders,
 // lets the user (or --adopt) pick a coordinator and workers, plans the
 // adoption and records it. Adoption restarts nothing and types nothing: it
-// lists, moves (agterm), pins and writes qm's own state and Records.
+// lists, pins (agterm) and writes qm's own state and Records. Under agterm it
+// moves no tab and makes no workspace: a tab is recorded where it is, by id.
 
 import (
 	"bufio"
@@ -36,8 +37,8 @@ var (
 	// ErrCoordinatorGone: the chosen coordinator exited before the
 	// confirmation; nothing was adopted.
 	ErrCoordinatorGone = errors.New("the chosen coordinator exited before the confirmation: nothing adopted")
-	// ErrWorkspaceName: the coordinator's workspace name is not the
-	// project's alone.
+	// ErrWorkspaceName: the coordinator's tmux session is another qm up
+	// project's, or the name the project is saved under was taken meanwhile.
 	ErrWorkspaceName = errors.New("workspace name in use")
 	// errAdoptAborted: the questions' input ended; nothing was written.
 	errAdoptAborted = errors.New("no answer: nothing adopted")
@@ -593,7 +594,6 @@ func rowOf(s string, n int) (int, error) {
 // func may be nil: that terminal or fact is then absent.
 type AdoptDeps struct {
 	Workspaces func(context.Context) ([]launch.Workspace, error)
-	Move       func(ctx context.Context, sessionID, workspaceID string) error
 	Pin        func(ctx context.Context, id string) error
 	PaneOf     func(ctx context.Context, pane string) (session, windowID, windowName string, err error)
 	// WindowPanes is the number of panes of a tmux window: a tmux session is
@@ -629,25 +629,23 @@ type AdoptDeps struct {
 }
 
 // AdoptPlan is a planned adoption: the project state to save, the
-// sessions adopted and left, the agterm moves and pins, and notes.
+// sessions adopted and left, the agterm pins, and notes.
 type AdoptPlan struct {
 	Project     Project
 	Coordinator AdoptCandidate
 	Workers     []AdoptCandidate
 	Left        []AdoptCandidate
-	Moves       []AdoptMove
 	Pins        []string
 	Notes       []string
 	// Later says the plan adopts workers into a project that has state
 	// (PlanAdoptWorkers): Project holds the new entries only, and Adopt merges
 	// them into the saved state.
 	Later bool
-}
-
-// AdoptMove moves agterm session SessionID (session Name) from workspace
-// From into To (id ToID).
-type AdoptMove struct {
-	Name, SessionID, From, To, ToID string
+	// unknown are the agterm tabs, by Claude session id, that a partial read
+	// of agterm did not show, at the plan or after the confirmation: not
+	// recorded, and kept from being dropped only when the session's worker
+	// Record names that tab and no other session holds it (keepUnknown).
+	unknown map[string]string
 }
 
 // PlanAdopt plans adopting ch from cands into a new project at root (adopt
@@ -773,8 +771,8 @@ func pickWorkers(cands []AdoptCandidate, ids []string, picked map[string]bool) (
 }
 
 // planWorkers records ap.Workers in p (its Adopted entries and terminal
-// sessions) and plans their moves and pins and the trust notes (adopt design
-// 4.2 to 4.4), as for a first run's workers and a later run's alike.
+// sessions) and plans their pins and the trust notes (adopt design 4.2 to
+// 4.4), as for a first run's workers and a later run's alike.
 func (t *adoptTerminal) planWorkers(ctx context.Context, p *Project, ap *AdoptPlan) {
 	d := t.d
 	for _, w := range ap.Workers {
@@ -797,20 +795,22 @@ func (t *adoptTerminal) planWorkers(ctx context.Context, p *Project, ap *AdoptPl
 				Args: slices.Clone(w.Kept), Started: w.Started,
 			}
 		}
-		ref, move := t.worker(ctx, w, name)
+		ref, unknown := t.worker(ctx, w, name)
+		if unknown != "" {
+			ap.markUnknown(w.SessionID, unknown)
+		}
 		ap.Notes = append(ap.Notes, t.notes...)
 		t.notes = nil
-		if move != nil {
-			ap.Moves = append(ap.Moves, *move)
-		}
 		if ref.ID != "" {
 			p.Sessions[w.SessionID] = ref
 			if ref.Launcher == "agterm" {
 				ap.Pins = append(ap.Pins, ref.ID)
 			}
-		} else if w.Worker {
+		} else if w.Worker && unknown == "" {
 			// No terminal session is kept: the session's worker Record must not
 			// give its old one back (Gather seeds from Records unless dropped).
+			// A tab not in a partial read is not known to be gone: whether it
+			// is dropped is settled under the lock (keepUnknown).
 			p.drop(w.SessionID)
 		}
 		ap.Notes = append(ap.Notes, trustNote(d, name, w.Cwd)...)
@@ -819,7 +819,8 @@ func (t *adoptTerminal) planWorkers(ctx context.Context, p *Project, ap *AdoptPl
 
 // PlanAdoptWorkers plans adopting the candidates ids name as workers of the
 // project p, which has state already (adopt design 4.8): the project's
-// workspace and launcher stay, the coordinator is not touched. The returned
+// workspace (a label under agterm) and launcher stay, the coordinator is not
+// touched; under agterm a worker's tab is recorded wherever it is. The returned
 // plan's Project holds the new entries only (Adopted and Sessions) beside
 // p's identity: Adopt merges them into the saved state. It changes nothing
 // on the machine.
@@ -838,25 +839,6 @@ func PlanAdoptWorkers(ctx context.Context, p Project, all []Project, cands []Ado
 		return ap, t.incomplete
 	}
 	t.workspace, t.launcher = p.Workspace, p.Launcher
-	if p.Launcher == "agterm" {
-		// The workspace the project's tabs are in, found by name: a worker in
-		// another workspace is moved into it. Without exactly one, no tab is
-		// recorded or moved.
-		var ids []string
-		for _, w := range t.workspaces(ctx) {
-			if w.Name == p.Workspace {
-				ids = append(ids, w.ID)
-			}
-		}
-		if len(ids) == 1 {
-			t.workspaceID = ids[0]
-		} else {
-			t.launcher = ""
-			ap.Notes = append(ap.Notes, fmt.Sprintf("agterm shows %d workspaces named %s: workers adopted with no terminal session; qm down leaves them open", len(ids), p.Workspace))
-		}
-		ap.Notes = append(ap.Notes, t.notes...)
-		t.notes = nil
-	}
 	proj := Project{ID: p.ID, Root: p.Root, Workspace: p.Workspace, Launcher: p.Launcher, Sessions: map[string]launch.SessionRef{}}
 	t.planWorkers(ctx, &proj, &ap)
 	if len(proj.Sessions) == 0 {
@@ -893,17 +875,21 @@ func flagValue(kept []string, flag string) string {
 }
 
 // adoptTerminal finds the terminal sessions of the adopted sessions: the
-// coordinator's sets the project's workspace and launcher (adopt design
-// 4.4), each worker's is recorded when it is in that terminal.
+// coordinator's sets the project's launcher, and under tmux its workspace
+// (adopt design 4.4); each worker's is recorded when it is in that terminal:
+// under tmux in the coordinator's tmux session, under agterm in any
+// workspace, found by its id.
 type adoptTerminal struct {
 	d                   AdoptDeps
 	workspace, launcher string
-	workspaceID         string
 	coordRef            launch.SessionRef
 	wss                 []launch.Workspace
 	wssRead             bool
-	notes               []string
-	failed              bool // a probe failed (ps or tmux), as opposed to answering no
+	// partial says agterm's windows were read only in part (launch.ErrPartial):
+	// a tab not among those read is not known, neither recorded nor dropped.
+	partial error
+	notes   []string
+	failed  bool // a probe failed (ps or tmux), as opposed to answering no
 	// agtermOf is the agterm session id each candidate's (and each other
 	// running session's) environment names, by Claude session id; cands are
 	// all the candidates, others the running sessions that are not.
@@ -1049,12 +1035,16 @@ func (t *adoptTerminal) termOf(c AdoptCandidate) claudecode.TermEnv {
 	return te
 }
 
-// workspaces reads agterm's tree once; nil with a note when it fails.
+// workspaces reads the tree of every agterm window once; nil with a note
+// when it fails, what was read when a window was not (t.partial).
 func (t *adoptTerminal) workspaces(ctx context.Context) []launch.Workspace {
 	if !t.wssRead && t.d.Workspaces != nil {
 		t.wssRead = true
 		wss, err := t.d.Workspaces(ctx)
-		if err != nil {
+		switch {
+		case errors.Is(err, launch.ErrPartial):
+			t.partial = err
+		case err != nil:
 			t.notes = append(t.notes, "agterm not read: "+err.Error())
 		}
 		t.wss = wss
@@ -1084,25 +1074,23 @@ func (t *adoptTerminal) coordinator(ctx context.Context, root string, all []Proj
 		wss := t.workspaces(ctx)
 		if w, ok := launch.FindSession(wss, te.AgtermSession); ok {
 			if ref, ok := t.agtermRef(ctx, w, te.AgtermSession, c, c.Name); ok {
-				n := 0
-				for _, o := range wss {
-					if o.Name == w.Name {
-						n++
-					}
-				}
-				if n > 1 {
-					return fmt.Errorf("%w: agterm has %d workspaces named %s: rename the workspace %s, then run qm up again", ErrWorkspaceName, n, w.Name, w.Name)
-				}
-				t.workspace, t.workspaceID, t.launcher = w.Name, w.ID, "agterm"
-				t.coordRef = ref
+				// The tab stays where it is, whatever its workspace is named
+				// and whoever else has tabs there.
+				t.launcher, t.coordRef = "agterm", ref
 			}
+		} else if t.unknownTab(c.Name, te.AgtermSession) {
+			// It runs in agterm, in a window not read: the project is an
+			// agterm one, and its workers' tabs are read as usual.
+			t.launcher = "agterm"
 		}
 	}
 	taken := func(name string) bool {
 		return slices.ContainsFunc(all, func(o Project) bool { return o.Root != root && o.Workspace == name })
 	}
-	if t.launcher == "" {
-		t.workspace = WorkspaceName(root, taken)
+	if t.launcher != "tmux" {
+		// Under agterm, or with no terminal, the project's workspace is a
+		// label: the folder's name, as a first run saves it.
+		t.workspace = FreeWorkspaceName(root, taken)
 		return nil
 	}
 	if taken(t.workspace) {
@@ -1133,6 +1121,9 @@ func (t *adoptTerminal) agtermRef(ctx context.Context, w launch.Workspace, id st
 	if why := t.ownedElsewhere(launch.SessionRef{Launcher: "agterm", ID: tab.ID}, c); why != "" {
 		return refuse(why)
 	}
+	if listedTwice(t.wss, id) {
+		return refuse("is listed twice (it moved while agterm's windows were read), so which entry is current is not known")
+	}
 	switch byID, ok := tabRuns(tab, c); {
 	case tab.Idle:
 		return refuse("is an idle shell, so not its own")
@@ -1152,6 +1143,11 @@ func (t *adoptTerminal) agtermRef(ctx context.Context, w launch.Workspace, id st
 	}
 	if why := t.tabs.unbound(ctx, tab, c); why != "" {
 		return refuse(why)
+	}
+	if tab.Split || tab.Companions {
+		// Recorded all the same: qm down, finish and done never close such a
+		// tab (closable), and a restore does not reuse a split one.
+		t.notes = append(t.notes, fmt.Sprintf("%s: its agterm tab %s is split or has companion sessions: recorded, but qm down leaves it open while it is", name, id))
 	}
 	return launch.SessionRef{Launcher: "agterm", ID: tab.ID, Name: tab.Name, Adopted: true}, true
 }
@@ -1387,58 +1383,102 @@ func (t *adoptTerminal) sameTmux(ctx context.Context, c AdoptCandidate, ref laun
 	return true
 }
 
-// worker is the recorded ref of worker c (named name), and its move into
-// the project's agterm workspace when it is in another one.
-func (t *adoptTerminal) worker(ctx context.Context, c AdoptCandidate, name string) (launch.SessionRef, *AdoptMove) {
+// unknownTab notes that agterm tab id of session name is not among the
+// windows read, when they were read only in part: whose the tab is, and
+// whether it still exists, is not known. false when the read was whole.
+func (t *adoptTerminal) unknownTab(name, id string) bool {
+	if t.partial == nil {
+		return false
+	}
+	t.notes = append(t.notes, fmt.Sprintf("%s: its agterm tab %s %s", name, id, unknownWhy(t.partial)))
+	return true
+}
+
+// unknownWhy is the note's end for a tab not in a partial read err.
+func unknownWhy(err error) string {
+	return fmt.Sprintf("is not in the agterm windows read (%v): not known, so no terminal session is recorded for it now", err)
+}
+
+// worker is the recorded ref of worker c (named name): under agterm its tab
+// wherever it is, found by its id and never moved. unknown is the id of its
+// tab when a partial read of agterm did not show it ("" otherwise).
+func (t *adoptTerminal) worker(ctx context.Context, c AdoptCandidate, name string) (ref launch.SessionRef, unknown string) {
 	if t.launcher == "" {
-		return launch.SessionRef{}, nil
+		return launch.SessionRef{}, ""
 	}
 	te := t.termOf(c)
 	switch t.launcher {
 	case "agterm":
 		if te.TmuxPane != "" || te.AgtermSession == "" {
-			return launch.SessionRef{}, nil
+			return launch.SessionRef{}, ""
 		}
 		w, ok := launch.FindSession(t.workspaces(ctx), te.AgtermSession)
 		if !ok {
-			return launch.SessionRef{}, nil
+			if t.unknownTab(name, te.AgtermSession) {
+				return launch.SessionRef{}, te.AgtermSession
+			}
+			return launch.SessionRef{}, ""
 		}
-		ref, ok := t.agtermRef(ctx, w, te.AgtermSession, c, name)
-		if !ok {
-			return launch.SessionRef{}, nil
-		}
-		if w.ID != t.workspaceID {
-			return ref, &AdoptMove{Name: name, SessionID: te.AgtermSession, From: w.Name, To: t.workspace, ToID: t.workspaceID}
-		}
-		return ref, nil
+		ref, _ := t.agtermRef(ctx, w, te.AgtermSession, c, name)
+		return ref, ""
 	case "tmux":
-		if te.TmuxPane == "" || t.d.PaneOf == nil {
-			return launch.SessionRef{}, nil
-		}
-		sess, wid, wname, err := t.d.PaneOf(ctx, te.TmuxPane)
-		switch {
-		case err != nil:
-			t.notes = append(t.notes, fmt.Sprintf("%s's tmux pane %s not used: %v: no terminal session recorded; qm down leaves it open", name, te.TmuxPane, err))
-			return launch.SessionRef{}, nil
-		case sess != t.workspace:
-			t.notes = append(t.notes, fmt.Sprintf("%s: its tmux window %s is in tmux session %s, not the project's %s: no terminal session recorded; qm down leaves it open", name, wid, oneLine(sess), oneLine(t.workspace)))
-			return launch.SessionRef{}, nil
-		}
-		ref := launch.SessionRef{Launcher: "tmux", ID: wid, Name: wname, Adopted: true}
-		if why := t.ownedElsewhere(ref, c); why != "" {
-			t.notes = append(t.notes, fmt.Sprintf("%s: its tmux window %s %s: no terminal session recorded; qm down leaves it open", name, wid, why))
-			return launch.SessionRef{}, nil
-		}
-		if !t.alonePane(ctx, wid, name) || !t.paneRuns(ctx, wid, c, name) {
-			return launch.SessionRef{}, nil
-		}
-		return ref, nil
+		return t.tmuxWorker(ctx, c, te, name), ""
 	}
-	return launch.SessionRef{}, nil
+	return launch.SessionRef{}, ""
 }
 
-// RenderAdopt prints the planned adoption: one line per adopted session,
-// per move and per session left alone, then the notes.
+// listedTwice says whether agterm tab id shows more than once in wss: the
+// windows are read one after the other, so a tab moved meanwhile shows in
+// both, and which entry is current is not known.
+func listedTwice(wss []launch.Workspace, id string) bool {
+	n := 0
+	for _, w := range wss {
+		for _, s := range w.Sessions {
+			if s.ID == id {
+				n++
+			}
+		}
+	}
+	return n > 1
+}
+
+// recordedTab says whether session sid's worker Record, as a restore seeds
+// it, names agterm tab id.
+func recordedTab(p Project, recs []route.Record, sid, id string) bool {
+	q := p
+	q.Sessions, q.Dropped = nil, nil
+	ref := effectiveSessions(q, recs)[sid]
+	return ref.Launcher == "agterm" && ref.ID == id
+}
+
+// tmuxWorker is the recorded tmux window of worker c (named name), whose
+// pane is te's: only in the project's tmux session.
+func (t *adoptTerminal) tmuxWorker(ctx context.Context, c AdoptCandidate, te claudecode.TermEnv, name string) launch.SessionRef {
+	if te.TmuxPane == "" || t.d.PaneOf == nil {
+		return launch.SessionRef{}
+	}
+	sess, wid, wname, err := t.d.PaneOf(ctx, te.TmuxPane)
+	switch {
+	case err != nil:
+		t.notes = append(t.notes, fmt.Sprintf("%s's tmux pane %s not used: %v: no terminal session recorded; qm down leaves it open", name, te.TmuxPane, err))
+		return launch.SessionRef{}
+	case sess != t.workspace:
+		t.notes = append(t.notes, fmt.Sprintf("%s: its tmux window %s is in tmux session %s, not the project's %s: no terminal session recorded; qm down leaves it open", name, wid, oneLine(sess), oneLine(t.workspace)))
+		return launch.SessionRef{}
+	}
+	ref := launch.SessionRef{Launcher: "tmux", ID: wid, Name: wname, Adopted: true}
+	if why := t.ownedElsewhere(ref, c); why != "" {
+		t.notes = append(t.notes, fmt.Sprintf("%s: its tmux window %s %s: no terminal session recorded; qm down leaves it open", name, wid, why))
+		return launch.SessionRef{}
+	}
+	if !t.alonePane(ctx, wid, name) || !t.paneRuns(ctx, wid, c, name) {
+		return launch.SessionRef{}
+	}
+	return ref
+}
+
+// RenderAdopt prints the planned adoption: one line per adopted session and
+// per session left alone, then the notes.
 func RenderAdopt(ap AdoptPlan) string {
 	var b strings.Builder
 	// say writes one line: nothing in it, of the names, folders and flags it
@@ -1451,7 +1491,12 @@ func RenderAdopt(ap AdoptPlan) string {
 	if launcher == "" {
 		launcher = "none (no terminal session recorded)"
 	}
-	say("project %s (%s), workspace %s, launcher %s", p.ID, p.Root, p.Workspace, launcher)
+	if p.Launcher == "agterm" {
+		// The saved workspace is a label: every tab stays in its own.
+		say("project %s (%s), launcher agterm (tabs stay where they are)", p.ID, p.Root)
+	} else {
+		say("project %s (%s), workspace %s, launcher %s", p.ID, p.Root, p.Workspace, launcher)
+	}
 	if c := ap.Coordinator; c.SessionID != "" {
 		say("adopt coordinator %s (%s) in %s, %s, resumes with: %s%s",
 			p.Coordinator.Name, prefix(c.SessionID), c.Cwd, modelEffort(c.Kept), flagsText(p.ClaudeArgs), droppedText(c.Dropped))
@@ -1468,9 +1513,6 @@ func RenderAdopt(ap AdoptPlan) string {
 		}
 		say("adopt worker %s (%s) in %s, hand-started, %s, resumes with: %s%s",
 			a.Name, prefix(w.SessionID), w.Cwd, modelEffort(w.Kept), flagsText(w.Kept), droppedText(w.Dropped))
-	}
-	for _, m := range ap.Moves {
-		say("move %s (agterm %s) from workspace %s to %s", m.Name, m.SessionID, m.From, m.To)
 	}
 	for _, l := range ap.Left {
 		if l.Subfolder {
@@ -1506,10 +1548,9 @@ func droppedText(dropped []string) string {
 // Adopt carries out ap (adopt design 4.2, 4.6). It reads the live sessions
 // again: a worker that exited, or whose id another process now holds, is
 // dropped with a note; such a coordinator is ErrCoordinatorGone, with
-// nothing moved, pinned, saved or logged. Then it saves the project (a
-// failure moves and pins nothing), moves (a failure leaves that worker with
-// no terminal session, saved again), pins (a failure is a note) and logs one
-// kind "up" Record per adopted session, action "adopt". ap is updated in
+// nothing pinned, saved or logged. Then it logs one kind "up" Record per
+// adopted session, action "adopt", saves the project (a failure pins
+// nothing) and pins (a failure is a note). It moves no tab. ap is updated in
 // place.
 func Adopt(ctx context.Context, ap *AdoptPlan, d AdoptDeps) error {
 	unlock, err := AdoptLock()
@@ -1521,32 +1562,12 @@ func Adopt(ctx context.Context, ap *AdoptPlan, d AdoptDeps) error {
 	if err != nil || !saved {
 		return err
 	}
-	dropped := false
-	for _, m := range slices.Clone(ap.Moves) {
-		if d.Move == nil {
-			continue
-		}
-		if err := d.Move(ctx, m.SessionID, m.ToID); err != nil {
-			dropped = true
-			for id, ref := range ap.Project.Sessions {
-				if ref.Launcher == "agterm" && ref.ID == m.SessionID {
-					ap.unref(id)
-				}
-			}
-			ap.Notes = append(ap.Notes, fmt.Sprintf("%s not moved into workspace %s (%v): adopted with no terminal session; qm down leaves it open", m.Name, m.To, err))
-		}
-	}
 	for _, id := range ap.Pins {
 		if d.Pin == nil {
 			break
 		}
 		if err := d.Pin(ctx, id); err != nil {
 			ap.Notes = append(ap.Notes, fmt.Sprintf("agterm session %s not pinned (%v): an agterm restart may re-run its command", id, err))
-		}
-	}
-	if dropped {
-		if err := ap.save(); err != nil {
-			return fmt.Errorf("%w (the state saved before the moves still records the tabs that were not moved)", err)
 		}
 	}
 	return nil
@@ -1597,8 +1618,8 @@ func (ap *AdoptPlan) claim(ctx context.Context, d AdoptDeps) (saved bool, err er
 	if err := ap.logRecords(d); err != nil {
 		return false, err
 	}
-	// The planned state is saved next, before any tab moves: a Save that
-	// fails leaves the user's tabs where they were.
+	// The planned state is saved next, before any tab is pinned: a Save
+	// that fails leaves the user's tabs as they were.
 	if err := ap.save(); err != nil {
 		return false, err
 	}
@@ -1650,10 +1671,15 @@ func (ap *AdoptPlan) recheckHeld(d AdoptDeps, live map[string]claudecode.LiveSes
 		if h := holder(ap.Coordinator.SessionID); h != "" {
 			return fmt.Errorf("coordinator %s not adopted: now held by project %s; nothing adopted", ap.Project.Coordinator.Name, h)
 		}
-		// The workspace, checked at the plan, may have been taken since.
+		// The workspace, checked at the plan, may have been taken since:
+		// under tmux the coordinator's tmux session, else the label the
+		// project is saved under, which a run again names afresh.
 		for i := range all {
 			if o := &all[i]; o.ID != ap.Project.ID && o.Root != ap.Project.Root && ap.Project.Workspace != "" && o.Workspace == ap.Project.Workspace {
-				return fmt.Errorf("%w: the workspace %s is now used by project %s: rename the workspace %s, then run qm up again; nothing adopted", ErrWorkspaceName, ap.Project.Workspace, o.ID, ap.Project.Workspace)
+				if ap.Project.Launcher == "tmux" {
+					return fmt.Errorf("%w: the workspace %s is now used by project %s: rename the workspace %s, then run qm up again; nothing adopted", ErrWorkspaceName, ap.Project.Workspace, o.ID, ap.Project.Workspace)
+				}
+				return fmt.Errorf("%w: project %s was saved under the name %s meanwhile: run qm up again; nothing adopted", ErrWorkspaceName, o.ID, ap.Project.Workspace)
 			}
 		}
 	}
@@ -1692,19 +1718,49 @@ func (ap *AdoptPlan) recheckHeld(d AdoptDeps, live map[string]claudecode.LiveSes
 		kept = append(kept, w)
 	}
 	ap.Workers = kept
+	ap.keepUnknown(recs, func(tab, id string) bool {
+		o, ok := owner[refKey(launch.SessionRef{Launcher: "agterm", ID: tab})]
+		return ok && (o.project != ap.Project.ID || o.session != id)
+	})
 	return nil
 }
 
+// markUnknown notes that session id's agterm tab was not in a partial read.
+func (ap *AdoptPlan) markUnknown(id, tab string) {
+	if ap.unknown == nil {
+		ap.unknown = map[string]string{}
+	}
+	ap.unknown[id] = tab
+}
+
+// keepUnknown settles, under the adoption lock, each adopted worker whose tab
+// a partial read did not show: it is left undropped, so a restore takes the
+// tab from its worker Record, only when that Record names that very tab and
+// no other session holds it (heldElse); else it is dropped.
+func (ap *AdoptPlan) keepUnknown(recs []route.Record, heldElse func(tab, id string) bool) {
+	for id, tab := range ap.unknown {
+		if _, ok := ap.Project.Adopted[id]; !ok {
+			continue // the coordinator, or a worker no longer adopted
+		}
+		if ap.Project.Sessions[id].ID != "" {
+			continue
+		}
+		if !recordedTab(ap.Project, recs, id, tab) || heldElse(tab, id) {
+			ap.Project.drop(id)
+		}
+	}
+}
+
 // recheckTabs repeats, after the confirmation, the checks that gave each
-// planned terminal session to its session. An agterm tab: still listed in
-// the workspace it was planned in (a planned move's source, else the
-// project's workspace), its foreground still that session (tabRuns) and the
-// process the session was planned with (tabProcs), and a
-// planned move's destination still the one workspace of that name and id. A tmux
-// window: still one pane, which runs the session's process in its
-// foreground. A terminal session that fails, or every agterm tab when
+// planned terminal session to its session. An agterm tab, found by its id in
+// any workspace of any window: still listed (one not in a partial read is
+// not known: not recorded, not dropped), still of the name it was planned with, its
+// foreground still that session (tabRuns) and the process the session was
+// planned with (tabProcs); its workspace does not matter. A tmux window: in
+// the planned tmux session, still one pane, which runs the session's process
+// in its foreground. A terminal session that fails, or every agterm tab when
 // agterm cannot be read again, is not recorded: its session is adopted with
-// no terminal session, and a tab is neither moved nor pinned.
+// no terminal session, and a tab is not pinned.
 func (ap *AdoptPlan) recheckTabs(ctx context.Context, d AdoptDeps, live map[string]claudecode.LiveSession) {
 	var ids, panes []string
 	for id, ref := range ap.Project.Sessions {
@@ -1743,28 +1799,28 @@ func (ap *AdoptPlan) recheckTabs(ctx context.Context, d AdoptDeps, live map[stri
 	for _, id := range ids {
 		ref := ap.Project.Sessions[id]
 		c, known := ap.candidate(id)
-		planned := ap.Project.Workspace
-		var move *AdoptMove
-		for _, m := range ap.Moves {
-			if m.SessionID == ref.ID {
-				planned, move = m.From, &m
-			}
-		}
 		why := ""
 		switch w, listed := launch.FindSession(wss, ref.ID); {
-		case err != nil:
+		case err != nil && !errors.Is(err, launch.ErrPartial):
 			why = "could not be checked again after the confirmation (" + err.Error() + ")"
+		case !listed && err != nil:
+			// Not in a partial read: not known; whether it is dropped is
+			// settled with the held sessions (keepUnknown).
+			ap.release(id, false)
+			ap.markUnknown(id, ref.ID)
+			ap.Notes = append(ap.Notes, fmt.Sprintf("%s: its agterm tab %s %s", ap.sessionName(id), ref.ID, unknownWhy(err)))
+			continue
 		case !listed:
 			why = "is no longer listed"
-		case w.Name != planned:
-			why = "is now in workspace " + w.Name
-		case move != nil && !resolvesTo(wss, move.To, move.ToID):
-			why = "cannot be moved: workspace " + move.To + " no longer resolves to the planned workspace"
+		case listedTwice(wss, ref.ID):
+			why = "is listed twice (it moved while agterm's windows were read), so which entry is current is not known"
 		case !known:
 			why = "has no planned session to check it against"
 		default:
 			tab := w.Sessions[slices.IndexFunc(w.Sessions, func(s launch.SessionRef) bool { return s.ID == ref.ID })]
-			if _, runs := tabRuns(tab, c); tab.Idle || !runs {
+			if _, runs := tabRuns(tab, c); tab.Name != ref.Name {
+				why = "was renamed since the plan (now " + oneLine(tab.Name) + ")"
+			} else if tab.Idle || !runs {
 				why = "no longer runs it (its foreground changed since the plan)"
 			} else {
 				why = tabs.unbound(ctx, tab, c)
@@ -1777,19 +1833,6 @@ func (ap *AdoptPlan) recheckTabs(ctx context.Context, d AdoptDeps, live map[stri
 			ap.Notes = append(ap.Notes, fmt.Sprintf("%s: its agterm tab %s %s: no terminal session recorded; qm down leaves it open", ap.sessionName(id), ref.ID, why))
 		}
 	}
-}
-
-// resolvesTo says whether name is, in wss, the name of exactly one workspace,
-// the one with id.
-func resolvesTo(wss []launch.Workspace, name, id string) bool {
-	n, ok := 0, false
-	for _, w := range wss {
-		if w.Name == name {
-			n++
-			ok = w.ID == id
-		}
-	}
-	return n == 1 && ok
 }
 
 // candidate is the planned coordinator or worker with session id.
@@ -1904,8 +1947,8 @@ func adoptedName(ap *AdoptPlan, w AdoptCandidate) string {
 	return w.Name
 }
 
-// unref forgets session id's terminal session: its ref, pin and move, and
-// marks it Dropped.
+// unref forgets session id's terminal session: its ref and pin, and marks
+// it Dropped.
 func (ap *AdoptPlan) unref(id string) { ap.release(id, true) }
 
 // release is unref that marks the session Dropped only when drop is set.
@@ -1922,5 +1965,4 @@ func (ap *AdoptPlan) release(id string, drop bool) {
 		return
 	}
 	ap.Pins = slices.DeleteFunc(ap.Pins, func(p string) bool { return p == ref.ID })
-	ap.Moves = slices.DeleteFunc(ap.Moves, func(m AdoptMove) bool { return m.SessionID == ref.ID })
 }

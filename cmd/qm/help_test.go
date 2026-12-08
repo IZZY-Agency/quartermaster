@@ -35,7 +35,7 @@ func TestHelpFirst(t *testing.T) {
 	os.Stdin = pr
 	t.Cleanup(func() { os.Stdin = oldStdin; _ = pr.Close(); _ = pw.Close() })
 
-	for _, cmd := range []string{"statusline", "hook", "route", "spawn", "version", "up", "watch", "ask", "questions", "answer", "report"} {
+	for _, cmd := range []string{"statusline", "hook", "route", "spawn", "version", "up", "down", "watch", "ask", "questions", "answer", "report"} {
 		for _, flag := range []string{"-h", "--help"} {
 			var out, errOut bytes.Buffer
 			done := make(chan int, 1)
@@ -101,5 +101,19 @@ func TestRouteReviewWorkerMatchesSpawn(t *testing.T) {
 	}
 	if recs := routeLogged(t); len(recs) != 0 {
 		t.Errorf("%d records logged, want none", len(recs))
+	}
+}
+
+// qm up -h and qm down -h say the same thing about agterm: no workspace of
+// its own, tabs found by id in every workspace of every window.
+func TestUpAndDownHelpSayHowTabsAreFound(t *testing.T) {
+	for _, cmd := range []string{"up", "down"} {
+		var out, errOut bytes.Buffer
+		if code := run([]string{cmd, "-h"}, &out, &errOut); code != 0 {
+			t.Fatalf("qm %s -h: exit %d", cmd, code)
+		}
+		if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "found by its id in every workspace of every window") {
+			t.Errorf("qm %s -h does not say how a tab is found:\n%s", cmd, out.String())
+		}
 	}
 }

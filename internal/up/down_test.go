@@ -31,7 +31,10 @@ type fakeCloser struct {
 	split    map[string]bool   // an agterm tab split into several panes
 	notFg    map[string]bool   // a tmux window whose pane's foreground is another job
 	listErr  error
-	listed   []string // launcher/workspace of each listing
+	// partial comes with every listing beside the sessions listed: a read
+	// of some windows only (launch.ErrPartial).
+	partial error
+	listed  []string // launcher/workspace of each listing
 	// later changes a listed window from the launcher's second listing on,
 	// the one Down makes right before it closes the window; laterErr fails
 	// those listings.
@@ -71,7 +74,7 @@ func (f *fakeCloser) Sessions(_ context.Context, launcher, ws string) ([]launch.
 			out = append(out, ref)
 		}
 	}
-	return out, nil
+	return out, f.partial
 }
 
 func (f *fakeCloser) PaneRuns(_ context.Context, ref launch.SessionRef, _ string) (bool, error) {

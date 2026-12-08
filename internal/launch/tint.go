@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -255,28 +256,63 @@ func unapplied(err error) bool {
 // window list or one window's tree could not be read; the sessions read are
 // returned all the same, from the frontmost window alone when the list fails.
 func (a Agterm) allSessions(ctx context.Context) (refs []SessionRef, complete bool, err error) {
-	windows, werr := a.openWindows(ctx)
+	wss, complete, _, err := a.allWorkspaces(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	return flatten(wss), complete, nil
+}
+
+// allWorkspaces reads the workspaces of every open window. complete is false
+// when the window list or one window's tree could not be read, and why says
+// what was not read; the workspaces read are returned all the same, from the
+// frontmost window alone when the list fails. Nothing read is an error.
+func (a Agterm) allWorkspaces(ctx context.Context) (out []Workspace, complete bool, why error, err error) {
+	windows, closed, werr := a.openWindows(ctx)
+	var closedErr error
+	switch {
+	case len(closed) == 1:
+		closedErr = fmt.Errorf("agterm window %s is closed: reopen it, so the sessions it may hold can be listed", closed[0])
+	case len(closed) > 1:
+		closedErr = fmt.Errorf("agterm windows %s are closed: reopen them, so the sessions they may hold can be listed", strings.Join(closed, ", "))
+	}
 	if werr != nil || len(windows) == 0 {
 		wss, err := a.workspaces(ctx, "")
 		if err != nil {
-			return nil, false, err
+			if closedErr != nil {
+				err = fmt.Errorf("%w; %w", err, closedErr)
+			}
+			return nil, false, nil, err
 		}
-		return flatten(wss), false, nil
+		switch {
+		case werr != nil:
+			werr = fmt.Errorf("the window list was not read, only the frontmost window: %w", werr)
+		case closedErr != nil:
+			werr = fmt.Errorf("agterm listed no open window, only the frontmost was read: %w", closedErr)
+		default:
+			werr = errors.New("the window list was not read, only the frontmost window: agterm listed no open window")
+		}
+		return wss, false, werr, nil
 	}
-	complete = true
-	var firstErr error
+	complete = len(closed) == 0
+	firstErr := closedErr
+	read := 0
 	for _, w := range windows {
 		wss, err := a.workspaces(ctx, w)
 		if err != nil {
-			complete, firstErr = false, err
+			complete = false
+			if firstErr == nil {
+				firstErr = fmt.Errorf("window %s was not read: %w", w, err)
+			}
 			continue
 		}
-		refs = append(refs, flatten(wss)...)
+		read++
+		out = append(out, wss...)
 	}
-	if len(refs) == 0 && firstErr != nil {
-		return nil, false, firstErr
+	if read == 0 && firstErr != nil {
+		return nil, false, nil, firstErr
 	}
-	return refs, complete, nil
+	return out, complete, firstErr, nil
 }
 
 func flatten(wss []Workspace) []SessionRef {
@@ -287,28 +323,35 @@ func flatten(wss []Workspace) []SessionRef {
 	return out
 }
 
-// openWindows lists the ids of agterm's open windows.
-func (a Agterm) openWindows(ctx context.Context) ([]string, error) {
+// openWindows lists the ids of agterm's open windows; closed names each
+// closed window listed too (its name, quoted, else its id), whose live
+// sessions no tree read shows.
+func (a Agterm) openWindows(ctx context.Context) (ids, closed []string, err error) {
 	raw, err := a.call(ctx, "window list", "window", "list", "--json")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var res struct {
 		Windows []struct {
 			ID   string `json:"id"`
+			Name string `json:"name"`
 			Open bool   `json:"open"`
 		} `json:"windows"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var ids []string
 	for _, w := range res.Windows {
-		if w.Open {
+		switch {
+		case w.Open:
 			ids = append(ids, w.ID)
+		case w.Name != "":
+			closed = append(closed, strconv.Quote(w.Name))
+		default:
+			closed = append(closed, w.ID)
 		}
 	}
-	return ids, nil
+	return ids, closed, nil
 }
 
 // unknownTintOption says err is agtermctl's own argument parser refusing

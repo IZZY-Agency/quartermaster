@@ -41,9 +41,11 @@ func TestUpFirstRunStartsCoordinator(t *testing.T) {
 			t.Errorf("script lacks %q:\n%s", want, script)
 		}
 	}
+	// Under agterm the first run creates no workspace: agterm places the tab
+	// (after the anchor, when qm runs in agterm).
 	new := f.calls[0]
-	if i := slices.Index(new, "--workspace-name"); i < 0 || new[i+1] != ws {
-		t.Errorf("session new = %v, want --workspace-name %s", new, ws)
+	if slices.Contains(new, "--workspace-name") || slices.Contains(new, "--create-workspace") {
+		t.Errorf("session new = %v, want no workspace by name", new)
 	}
 	if got := f.verbs(); !slices.Equal(got, []string{"session new " + ws + "-coord", "session restore s-1"}) {
 		t.Errorf("agtermctl calls = %v, want the session started and pinned", got)

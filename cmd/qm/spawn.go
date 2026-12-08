@@ -77,7 +77,7 @@ func spawnWorker(args []string, stdout, stderr io.Writer) error {
 	hint := fs.String("hint", "", "the coordinator's pick, model/effort (required)")
 	fs.StringVar(&req.Name, "name", "", "the session's name")
 	fs.StringVar(&req.Cwd, "cwd", "", "the folder the worker starts in")
-	fs.StringVar(&req.Workspace, "workspace", "", "agterm workspace (default: the coordinator's, next to its session)")
+	fs.StringVar(&req.Workspace, "workspace", "", "agterm workspace id to open the worker in (default: right after the tab of the session that runs qm spawn)")
 	fs.StringVar(&req.Launcher, "launcher", "", "agterm or tmux (default: the config's launcher)")
 	force := fs.String("force", "", "override the table, model/effort (needs --why)")
 	fs.StringVar(&req.ForceWhy, "why", "", "why the tier is forced")
@@ -105,9 +105,10 @@ func spawnWorker(args []string, stdout, stderr io.Writer) error {
 	if req.Force, err = parseTier("--force", *force); err != nil {
 		return err
 	}
-	// A coordinator started by qm up ties its workers to its project and
-	// opens them in its workspace; an explicit --workspace changes only where
-	// this worker opens.
+	// A coordinator started by qm up ties its workers to its project. Under
+	// tmux they open in the project's tmux session (QM_WORKSPACE); under
+	// agterm the name places nothing and the tab opens right after the
+	// spawner's. An explicit --workspace changes only where this worker opens.
 	// Without the variables (an adopted coordinator was not started by qm),
 	// the spawner's folder names the project; the worker's --cwd does not.
 	// The folder ties only a spawner that is one of the project's sessions
@@ -153,15 +154,25 @@ func spawnWorker(args []string, stdout, stderr io.Writer) error {
 	}
 	// The project's prefix goes in front of the name, here, so the dry run, the
 	// launch script, the log and the summary all carry the final name.
-	projectRoot := ""
+	projectRoot, prefix := "", upWorkspace
 	if req.UpProject != "" {
-		if tied, ok, err := up.LoadID(req.UpProject); err == nil && ok {
-			projectRoot = tied.Root
-		} else {
+		tied, ok, err := up.LoadID(req.UpProject)
+		switch {
+		case err != nil:
+			// Another prefix would name the worker apart from its project's.
+			return fmt.Errorf("project %s was not read, so the worker's name prefix is not known: %w", req.UpProject, err)
+		case !ok:
 			printLine(stderr, "qm spawn: note: project %s not read: the prefix is read from the worker's own repository", req.UpProject)
+		case tied.Launcher == "agterm" && !spawnsInTmux(req.Launcher, cfg.Launcher):
+			// The project's saved label (AutoPrefix), not QM_WORKSPACE, which
+			// a coordinator started before qm up renamed the label still has.
+			projectRoot, prefix = tied.Root, up.AutoPrefix(tied)
+		default:
+			// A worker in tmux: QM_WORKSPACE, the tmux session, as always.
+			projectRoot = tied.Root
 		}
 	}
-	full, prefixNote, err := up.PrefixName(cfg, req.Cwd, upWorkspace, projectRoot, req.Name)
+	full, prefixNote, err := up.PrefixName(cfg, req.Cwd, prefix, projectRoot, req.Name)
 	if err != nil {
 		return err
 	}
@@ -245,4 +256,16 @@ func reportStarted(res spawn.Result, stdout, stderr io.Writer) error {
 	}
 	_, err := fmt.Fprintf(stdout, "started %s %s (%s)\n%s\nwatch it: qm watch\n", res.Ref.Launcher, plain.Line(res.Ref.ID), plain.Line(res.Ref.Name), decisionLine(res.Decision))
 	return err
+}
+
+// spawnsInTmux says whether qm spawn worker opens the worker in tmux: the
+// launcher asked for (else the config's), picked as spawn.Spawn picks it.
+func spawnsInTmux(asked, configured string) bool {
+	choice := asked
+	if choice == "" {
+		choice = configured
+	}
+	l, err := launch.Pick(choice, os.Getenv)
+	_, tmux := l.(launch.Tmux)
+	return err == nil && tmux
 }

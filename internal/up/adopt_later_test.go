@@ -200,33 +200,6 @@ func TestAdoptWorkersMergesIntoState(t *testing.T) {
 	}
 }
 
-func TestAdoptWorkersMovesIntoProjectWorkspace(t *testing.T) {
-	w, p := laterWorld(t)
-	w.side(t) // 414 sits in workspace other (ws-2)
-	ap := w.laterPlan(t, p, adSide)
-	if len(ap.Moves) != 1 || ap.Moves[0].To != "proj" || ap.Moves[0].ToID != "ws-1" {
-		t.Fatalf("moves %+v", ap.Moves)
-	}
-	if err := Adopt(context.Background(), &ap, w.deps()); err != nil {
-		t.Fatal(err)
-	}
-	if !w.agterm.has("session move --target s-x --workspace ws-1") && !slices.ContainsFunc(w.agterm.calls, func(c string) bool { return strings.HasPrefix(c, "session move") && strings.Contains(c, "s-x") }) {
-		t.Fatalf("no move: %q", w.agterm.calls)
-	}
-}
-
-func TestAdoptWorkersKeepsProjectsWorkspaceWhenAgtermLacksIt(t *testing.T) {
-	w, p := laterWorld(t)
-	p.Workspace = "gone"
-	ap := w.laterPlan(t, p, adHand)
-	if len(ap.Moves) != 0 || len(ap.Project.Sessions) != 0 || !notesHold(ap.Notes, "gone") {
-		t.Fatalf("plan %+v", ap)
-	}
-	if _, ok := ap.Project.Adopted[adHand]; !ok {
-		t.Fatalf("not adopted: %+v", ap.Project)
-	}
-}
-
 func TestAdoptWorkersDropsASessionThatStopped(t *testing.T) {
 	w, p := laterWorld(t)
 	ap := w.laterPlan(t, p, adQM, adHand)
@@ -257,23 +230,6 @@ func TestAdoptWorkersAllStoppedWritesNothing(t *testing.T) {
 	got, _, _ := Load(w.repo)
 	if len(got.Adopted) != 0 || len(w.logged) != 0 || len(ap.Workers) != 0 {
 		t.Fatalf("state %+v, logged %+v", got, w.logged)
-	}
-}
-
-func TestAdoptWorkersMoveFailureLeavesNoRef(t *testing.T) {
-	w, p := laterWorld(t)
-	w.side(t)
-	w.agterm.fail = map[string]bool{"session move": true}
-	ap := w.laterPlan(t, p, adSide)
-	if err := Adopt(context.Background(), &ap, w.deps()); err != nil {
-		t.Fatal(err)
-	}
-	got, _, _ := Load(w.repo)
-	if _, ok := got.Adopted[adSide]; !ok {
-		t.Fatalf("not adopted: %+v", got.Adopted)
-	}
-	if _, ok := got.Sessions[adSide]; ok {
-		t.Fatalf("tab recorded though not moved: %+v", got.Sessions)
 	}
 }
 

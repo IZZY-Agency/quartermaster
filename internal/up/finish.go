@@ -637,13 +637,14 @@ func short(c string) string {
 // its process), a not running one's only when it is an idle shell. A tab
 // that now runs something else is left open and its ref dropped; the
 // returned ref then carries the Warning (IsLeftOpen). A ref that the
-// listing no longer shows is dropped. The caller holds the project's Lock
-// and saves p.
+// listing no longer shows is dropped; one a partial agterm listing (a window
+// not read) does not show is not known: it is an error, and nothing is
+// dropped. The caller holds the project's Lock and saves p.
 func CloseFinished(ctx context.Context, p *Project, s Step, ref launch.SessionRef, terms Terminals) (launch.SessionRef, error) {
 	id := s.SessionID
 	l, found, err := relisted(ctx, p, ref, terms)
 	if err != nil {
-		return launch.SessionRef{}, fmt.Errorf("%s %s not closed: the workspace %s was not listed: %w", ref.Launcher, ref.ID, p.Workspace, err)
+		return launch.SessionRef{}, fmt.Errorf("%s %s not closed: %s: %w", ref.Launcher, ref.ID, notListed(p, ref, err, false), err)
 	}
 	if !found {
 		p.drop(id)

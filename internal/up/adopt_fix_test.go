@@ -13,8 +13,8 @@ import (
 	"github.com/IZZY-Agency/quartermaster/internal/launch"
 )
 
-// inOther puts the hand-started worker's tab s-h in workspace other, so
-// adopting it would move it.
+// inOther puts the hand-started worker's tab s-h in workspace other, apart
+// from the coordinator's.
 func (w *adoptWorld) inOther() {
 	w.agterm.ws[0].Sessions = w.agterm.ws[0].Sessions[:2]
 	w.agterm.ws[1].Sessions = []launch.SessionRef{{ID: "s-h", Name: "w-hand"}}
@@ -31,14 +31,14 @@ func (w *adoptWorld) touched(tab string) bool {
 }
 
 // An inherited AGTERM_SESSION_ID names a tab that runs something else: the
-// tab is not recorded, moved or pinned.
+// tab is not recorded or pinned.
 func TestAdoptTabRunsSomethingElse(t *testing.T) {
 	w := newAdoptWorld(t)
 	w.inOther()
 	w.agterm.fg["s-h"] = []string{"npm", "run", "dev"}
 	ap := w.adopt(t, allThree)
-	if _, ok := ap.Project.Sessions[adHand]; ok || len(ap.Moves) != 0 || w.touched("s-h") {
-		t.Fatalf("a tab running something else was taken: sessions %+v, moves %+v, calls %q", ap.Project.Sessions, ap.Moves, w.agterm.calls)
+	if _, ok := ap.Project.Sessions[adHand]; ok || w.touched("s-h") {
+		t.Fatalf("a tab running something else was taken: sessions %+v, calls %q", ap.Project.Sessions, w.agterm.calls)
 	}
 	if _, ok := ap.Project.Adopted[adHand]; !ok || !notesHold(ap.Notes, "does not run it") {
 		t.Fatalf("not adopted, or no note: %q", ap.Notes)
@@ -54,16 +54,17 @@ func TestAdoptTabMatchesBySessionID(t *testing.T) {
 	w.agterm.fg["s-h"] = strings.Fields(w.procs[2].Cmd)
 	w.agterm.cwd["s-h"] = filepath.Join(w.root, "elsewhere")
 	ap := w.adopt(t, allThree)
-	if got := ap.Project.Sessions[adHand]; got.ID != "s-h" || len(ap.Moves) != 1 {
-		t.Fatalf("by id: ref %+v, moves %+v", got, ap.Moves)
+	if got := ap.Project.Sessions[adHand]; got.ID != "s-h" {
+		t.Fatalf("by id: ref %+v", got)
 	}
+	w.noTabMoved(t)
 
 	w = newAdoptWorld(t)
 	w.inOther()
 	w.agterm.fg["s-h"] = []string{"claude", "-r", adQM}
 	ap = w.adopt(t, allThree)
-	if _, ok := ap.Project.Sessions[adHand]; ok || len(ap.Moves) != 0 || w.touched("s-h") {
-		t.Fatalf("other id: sessions %+v, moves %+v", ap.Project.Sessions, ap.Moves)
+	if _, ok := ap.Project.Sessions[adHand]; ok || w.touched("s-h") {
+		t.Fatalf("other id: sessions %+v", ap.Project.Sessions)
 	}
 }
 
@@ -74,8 +75,8 @@ func TestAdoptTabMatchesByFolder(t *testing.T) {
 	w.inOther()
 	w.agterm.cwd["s-h"] = w.repo
 	ap := w.adopt(t, allThree)
-	if _, ok := ap.Project.Sessions[adHand]; ok || len(ap.Moves) != 0 || w.touched("s-h") {
-		t.Fatalf("other folder: sessions %+v, moves %+v", ap.Project.Sessions, ap.Moves)
+	if _, ok := ap.Project.Sessions[adHand]; ok || w.touched("s-h") {
+		t.Fatalf("other folder: sessions %+v", ap.Project.Sessions)
 	}
 }
 
@@ -131,8 +132,7 @@ func TestAdoptSameIDOtherProcess(t *testing.T) {
 	}
 }
 
-// A Save that fails leaves the user's tabs where they were: nothing moved
-// or pinned.
+// A Save that fails leaves the user's tabs as they were: nothing pinned.
 func TestAdoptSaveFailsMovesNothing(t *testing.T) {
 	w := newAdoptWorld(t)
 	w.inOther()
@@ -140,8 +140,8 @@ func TestAdoptSaveFailsMovesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ap.Moves) != 1 {
-		t.Fatalf("moves %+v", ap.Moves)
+	if len(ap.Pins) != 3 {
+		t.Fatalf("pins %+v", ap.Pins)
 	}
 	// The state file alone is blocked: the adoption lock beside it works, so
 	// the run fails at the save itself.
@@ -154,18 +154,6 @@ func TestAdoptSaveFailsMovesNothing(t *testing.T) {
 		if v != "tree" {
 			t.Fatalf("acted before saving: %q", w.agterm.calls)
 		}
-	}
-}
-
-// A move that fails after the first save is saved again without that ref.
-func TestAdoptMoveFailsSavedAgain(t *testing.T) {
-	w := newAdoptWorld(t)
-	w.inOther()
-	w.agterm.fail = map[string]bool{"session move": true}
-	w.adopt(t, allThree)
-	p, _, _ := Load(w.repo)
-	if _, ok := p.Sessions[adHand]; ok || p.Sessions[adCoord].ID != "s-c" {
-		t.Fatalf("sessions %+v", p.Sessions)
 	}
 }
 

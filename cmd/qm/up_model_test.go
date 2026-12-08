@@ -48,7 +48,7 @@ func TestUpFirstRunModel(t *testing.T) {
 	}
 	out := upOK(t)
 	p := loadProject(t, m.root)
-	if !strings.Contains(out, "in workspace "+p.Workspace+", "+defaultModelText+"\n") {
+	if !strings.Contains(out, "(agterm s-1), "+defaultModelText+"\n") || strings.Contains(out, "workspace") {
 		t.Errorf("start: %q", out)
 	}
 	if s := upScript(t); !strings.Contains(s, "claude --model fable --fallback-model opus -n ") {

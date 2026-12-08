@@ -355,7 +355,7 @@ func TestAdoptSaveFailsThenRetry(t *testing.T) {
 }
 
 // Two first runs planned at once, distinct coordinators in one agterm
-// workspace: the second to confirm fails, with nothing saved.
+// workspace: both are adopted, each with its own tab.
 func TestAdoptWorkspaceClaimedMeanwhile(t *testing.T) {
 	w := newAdoptWorld(t)
 	a, err := w.plan(t, Choice{Coordinator: adCoord}, nil, false)
@@ -370,18 +370,75 @@ func TestAdoptWorkspaceClaimedMeanwhile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Project.Workspace != "proj" || b.Project.Workspace != "proj" {
+	if a.Project.Workspace != "repo" || b.Project.Workspace != "w-hand" {
 		t.Fatalf("workspaces %q %q", a.Project.Workspace, b.Project.Workspace)
 	}
 	if err := Adopt(context.Background(), &a, w.deps()); err != nil {
 		t.Fatal(err)
 	}
+	if err := Adopt(context.Background(), &b, w.deps()); err != nil {
+		t.Fatal(err)
+	}
+	pa, _, _ := Load(w.repo)
+	pb, _, _ := Load(w.wtHand)
+	if pa.Sessions[adCoord].ID != "s-c" || pb.Sessions[adHand].ID != "s-h" || len(pb.Sessions) != 1 {
+		t.Fatalf("tabs %+v, %+v", pa.Sessions, pb.Sessions)
+	}
+}
+
+// Two first runs in folders of one name planned at once under agterm: the
+// second to confirm finds its label saved meanwhile and saves nothing; run
+// again, it names itself afresh.
+func TestAdoptLabelClaimedMeanwhile(t *testing.T) {
+	const adTwin = "00000000-0000-4000-8000-000000000415"
+	w := newAdoptWorld(t)
+	twin := filepath.Join(w.root, "x", "repo")
+	mkdir(t, twin)
+	w.session(t, 415, adTwin, twin, "twin-coord")
+	w.transcript(t, adTwin, now.Add(-time.Hour))
+	w.procs = append(w.procs, claudecode.Proc{PID: 415, PPID: 1, Cmd: "claude -n twin-coord"})
+	w.term[415] = claudecode.TermEnv{AgtermSession: "s-t"}
+	w.agterm.ws[1].Sessions = []launch.SessionRef{{ID: "s-t", Name: "twin-coord"}}
+	w.agterm.fg["s-t"], w.agterm.cwd["s-t"] = []string{"claude", "-n", "twin-coord"}, twin
+	a, err := w.plan(t, Choice{Coordinator: adCoord}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := func() AdoptPlan {
+		all, err := All()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cands := Detect(twin, all, w.recs, DetectEnv{Procs: w.procs, Live: w.live(t), Worktrees: []string{twin}, TranscriptPath: w.transcriptPath}).Candidates
+		b, err := PlanAdopt(context.Background(), twin, all, cands, Choice{Coordinator: adTwin}, nil, false, w.deps())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	b := plan()
+	if a.Project.Workspace != "repo" || b.Project.Workspace != "repo" {
+		t.Fatalf("labels %q %q", a.Project.Workspace, b.Project.Workspace)
+	}
+	if err := Adopt(context.Background(), &a, w.deps()); err != nil {
+		t.Fatal(err)
+	}
 	err = Adopt(context.Background(), &b, w.deps())
-	if err == nil || !strings.Contains(err.Error(), "workspace proj is now used by project "+a.Project.ID) {
+	if !errors.Is(err, ErrWorkspaceName) || !strings.Contains(err.Error(), "saved under the name repo meanwhile: run qm up again") {
 		t.Fatalf("err %v", err)
 	}
-	if _, ok, _ := Load(w.wtHand); ok {
+	if _, ok, _ := Load(twin); ok {
 		t.Fatal("state saved")
+	}
+	b = plan()
+	if b.Project.Workspace == "repo" || !strings.HasPrefix(b.Project.Workspace, "repo-") {
+		t.Fatalf("label run again %q", b.Project.Workspace)
+	}
+	if err := Adopt(context.Background(), &b, w.deps()); err != nil {
+		t.Fatal(err)
+	}
+	if pb, _, _ := Load(twin); pb.Sessions[adTwin].ID != "s-t" {
+		t.Fatalf("tabs %+v", pb.Sessions)
 	}
 }
 

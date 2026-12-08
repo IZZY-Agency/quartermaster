@@ -32,16 +32,17 @@ type WorkerRequest struct {
 	// caller added none.
 	BaseName  string
 	Cwd       string // the folder the worker starts in
-	Workspace string // agterm workspace; "" is the current one
-	// WorkspaceName names the workspace instead (agterm, created when
-	// missing; tmux, the session): the qm up project's. Setting both
-	// Workspace and WorkspaceName is bad input.
+	Workspace string // agterm workspace id; "" opens the tab after the spawner's
+	// WorkspaceName is the qm up project's tmux session, which the window
+	// joins; agterm ignores it (a project has no workspace of its own there).
+	// Setting both Workspace and WorkspaceName is bad input.
 	WorkspaceName string
 	// UpProject ties the worker to a qm up project (QM_PROJECT_ID): its
 	// launch carries the project and UpWorkspace, its Record up_project.
 	UpProject string
-	// UpWorkspace is the project's workspace (QM_WORKSPACE), passed on to
-	// the worker's own workers whatever workspace this worker opens in.
+	// UpWorkspace is the project's workspace (QM_WORKSPACE: its tmux session;
+	// a label under agterm), passed on to the worker's own workers whatever
+	// workspace this worker opens in.
 	UpWorkspace string
 	Launcher    string // agterm, tmux or auto; "" is the config's
 	Hint        *route.Tier

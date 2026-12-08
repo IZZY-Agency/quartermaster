@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.6.3
+
+- **Under agterm, qm works in the workspace you are in.** `qm up` no longer
+  moves the tab into a workspace named after the project, and no command
+  creates a workspace. The coordinator stays in its tab (`--here`, or
+  `up.coordinator_tab: "here"`) or opens right after the tab `qm up` runs
+  in; a worker or a restored session opens right after the tab of the
+  session that starts it. A project has no workspace of its own under
+  agterm: if you want one per project, make it and run `qm up` there. An
+  explicit `qm spawn worker --workspace ID` still decides. tmux is
+  unchanged: the project is a tmux session.
+- **A tab is found by its id, wherever it is.** `qm up`, `qm down`,
+  `qm finish` and `qm up done` look for a recorded tab in every workspace of
+  every agterm window, so a tab you dragged to another workspace is still
+  reused or closed. A tab not found while a window could not be read (a
+  closed window, say) is not known, never gone: it is left alone, it stays
+  recorded, and the line names the window to reopen. A split tab, a hidden
+  split included, is never reused, and a tab with companion sessions is
+  never closed. `qm finish` and `qm up done` leave a tab alone when the
+  project no longer holds it for that worker.
+- **Adoption moves nothing.** `qm up --adopt` records every adopted tab
+  where it is. Projects that share a workspace can each be adopted, and two
+  workspaces of one name are no obstacle.
+- **The worker name prefix follows the folder.** Under agterm
+  `worker.name_prefix: auto` is the project's saved name, which is its
+  folder's name. A project adopted earlier into a workspace of another name
+  carried that workspace's name: its next `qm up` renames it once to the
+  folder's name and says so, and a worker named before is still found by
+  either name. A worker whose project's state cannot be read is not spawned
+  under another prefix: the spawn says why.
+- **README.** "After two weeks of use" gives the measured result of 17 days
+  with quartermaster against the baseline: the figures show no saving, and
+  none is claimed.
+
 ## 0.6.2
 
 - **Questions between teammates, a trial.** A new plugin, `qm-teammate`, is

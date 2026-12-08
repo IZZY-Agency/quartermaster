@@ -16,9 +16,10 @@ import (
 
 // LaunchSpec is one session to start: its name, working folder, the launch
 // script it runs with /bin/sh, and where it goes. Workspace is an agterm
-// workspace id ("" is the current one); WorkspaceName names the workspace
-// instead: an agterm workspace created when missing, or the tmux session the
-// window joins. Setting both is an error.
+// workspace id ("" places the tab after the anchor, Agterm.Anchor);
+// WorkspaceName is the tmux session the window joins, which agterm ignores:
+// under agterm a project has no workspace of its own. Setting both is an
+// error.
 type LaunchSpec struct {
 	Name, Cwd, Script, Workspace, WorkspaceName string
 	// Tint is the colour the session's tab is created with; the zero Tint is
@@ -72,8 +73,12 @@ type SessionRef struct {
 	Linked  bool `json:"-"`
 	// tmuxSession is the id of the tmux session a listed window was read in.
 	tmuxSession string
-	// Split says a listed agterm tab is split into several panes.
+	// Split says a listed agterm tab is split into several panes, a hidden
+	// split included.
 	Split bool `json:"-"`
+	// Companions says a listed agterm tab has companion sessions, which
+	// agterm closes with it. Not stored.
+	Companions bool `json:"-"`
 	// Tint is the tint a listed agterm tab shows (the zero Tint when it has
 	// none). It is not stored.
 	Tint Tint `json:"-"`

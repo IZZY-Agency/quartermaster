@@ -40,7 +40,7 @@ type pageNode struct {
 // pageNodes reads the sessions of every open window (the front one's when
 // the windows cannot be listed).
 func (a Agterm) pageNodes(ctx context.Context) ([]pageNode, error) {
-	windows, err := a.openWindows(ctx)
+	windows, _, err := a.openWindows(ctx)
 	if err != nil || len(windows) == 0 {
 		windows = []string{""}
 	}

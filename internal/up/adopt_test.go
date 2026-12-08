@@ -36,6 +36,11 @@ type adoptTerm struct {
 	// fg and cwd are each tab's foreground argv and folder, by session id.
 	fg  map[string][]string
 	cwd map[string]string
+	// other are the workspaces of agterm windows other than win0 (whose are
+	// ws), by window id; failWin are the windows whose tree cannot be read.
+	other   map[string][]launch.Workspace
+	failWin map[string]bool
+	split   map[string]bool // tabs split into several panes
 }
 
 func (f *adoptTerm) run(_ context.Context, _ string, args ...string) ([]byte, error) {
@@ -48,9 +53,23 @@ func (f *adoptTerm) run(_ context.Context, _ string, args ...string) ([]byte, er
 		return []byte(`{"ok":false,"error":"refused"}`), nil
 	}
 	var result any = map[string]any{}
+	if verb == "window" && len(args) > 1 && args[1] == "list" {
+		wins := []map[string]any{{"id": "win0", "open": true}}
+		for id := range f.other {
+			wins = append(wins, map[string]any{"id": id, "open": true})
+		}
+		result = map[string]any{"windows": wins}
+	}
 	if verb == "tree" {
+		ws := f.ws
+		if i := slices.Index(args, "--window"); i >= 0 && i+1 < len(args) && args[i+1] != "win0" {
+			ws = f.other[args[i+1]]
+			if f.failWin[args[i+1]] {
+				return []byte(`{"ok":false,"error":"window not read"}`), nil
+			}
+		}
 		var wss []map[string]any
-		for _, w := range f.ws {
+		for _, w := range ws {
 			var ss []map[string]any
 			for _, s := range w.Sessions {
 				e := map[string]any{"id": s.ID, "name": s.Name}
@@ -63,6 +82,9 @@ func (f *adoptTerm) run(_ context.Context, _ string, args ...string) ([]byte, er
 				if c, ok := f.cwd[s.ID]; ok {
 					e["cwd"] = c
 				}
+				if f.split[s.ID] {
+					e["split"] = true
+				}
 				ss = append(ss, e)
 			}
 			wss = append(wss, map[string]any{"id": w.ID, "name": w.Name, "sessions": ss})
@@ -72,11 +94,15 @@ func (f *adoptTerm) run(_ context.Context, _ string, args ...string) ([]byte, er
 	return json.Marshal(map[string]any{"ok": true, "result": result})
 }
 
-// verbs are the calls' first two words (tree, session restore, ...).
+// verbs are the calls' first two words (tree, session restore, ...); the
+// window list, a read as tree is, is left out.
 func (f *adoptTerm) verbs() []string {
 	var out []string
 	for _, c := range f.calls {
 		w := strings.Fields(c)
+		if len(w) > 1 && w[0] == "window" && w[1] == "list" {
+			continue
+		}
 		if len(w) > 1 && w[0] == "session" {
 			out = append(out, w[0]+" "+w[1])
 			continue
@@ -109,6 +135,7 @@ type adoptWorld struct {
 	logged                           []route.Record
 	selfPID                          int
 	starts                           map[string]time.Time
+	readRecords                      bool // adoption reads recs (and what it logged) as the decision log
 }
 
 func newAdoptWorld(t *testing.T) *adoptWorld {
@@ -223,7 +250,7 @@ func (w *adoptWorld) detected(t *testing.T) Detected {
 func (w *adoptWorld) deps() AdoptDeps {
 	a := launch.Agterm{Bin: "agtermctl", Run: w.agterm.run}
 	return AdoptDeps{
-		Workspaces: a.Workspaces, Move: a.Move, Pin: a.Pin,
+		Workspaces: a.AllWorkspaces, Pin: a.Pin,
 		PaneOf: func(_ context.Context, pane string) (string, string, string, error) {
 			p, ok := w.panes[pane]
 			if !ok {
@@ -259,6 +286,12 @@ func (w *adoptWorld) deps() AdoptDeps {
 		},
 		Now:    func() time.Time { return now },
 		Config: []string{"--model", "sonnet"},
+		Records: func() ([]route.Record, error) {
+			if !w.readRecords {
+				return nil, nil
+			}
+			return append(slices.Clone(w.recs), w.logged...), nil
+		},
 	}
 }
 
@@ -351,7 +384,7 @@ func TestDetectUnnamed(t *testing.T) {
 		t.Fatalf("candidates %v: an unnamed session is a candidate", candIDs(got))
 	}
 	ap := w.adopt(t, allThree)
-	if ap.Project.Coordinator.Name != "proj-coord" || !notesHold(ap.Notes, "coordinator named proj-coord") {
+	if ap.Project.Coordinator.Name != "repo-coord" || !notesHold(ap.Notes, "coordinator named repo-coord") {
 		t.Fatalf("name %q, notes %q", ap.Project.Coordinator.Name, ap.Notes)
 	}
 }
@@ -554,7 +587,7 @@ func TestAdoptRecordsState(t *testing.T) {
 	if wa := []string{"--model", "opus", "--dangerously-skip-permissions"}; !slices.Equal(p.ClaudeArgs, wa) {
 		t.Fatalf("claude_args %q, want %q", p.ClaudeArgs, wa)
 	}
-	if p.Workspace != "proj" || p.Launcher != "agterm" || p.ID != ProjectID(w.repo) || p.Root != w.repo {
+	if p.Workspace != "repo" || p.Launcher != "agterm" || p.ID != ProjectID(w.repo) || p.Root != w.repo {
 		t.Fatalf("project %+v", p)
 	}
 	if a, ok := p.Adopted[adQM]; !ok || a.Name != "" || a.Cwd != "" || a.Args != nil {
@@ -619,9 +652,9 @@ func TestAdoptLeavesUnmarked(t *testing.T) {
 func TestAdoptUnsafeNameFallsBack(t *testing.T) {
 	w := newAdoptWorld(t)
 	w.session(t, 411, adCoord, w.repo, "proj coord")
-	w.agterm.ws[0].Name = "main"
+	w.agterm.ws[0].Name = "main" // a label, the folder's name, names it: not the tab's workspace
 	ap := w.adopt(t, allThree)
-	if ap.Project.Coordinator.Name != "main-coord" || !notesHold(ap.Notes, "coordinator named main-coord") {
+	if ap.Project.Coordinator.Name != "repo-coord" || !notesHold(ap.Notes, "coordinator named repo-coord") {
 		t.Fatalf("name %q, notes %q", ap.Project.Coordinator.Name, ap.Notes)
 	}
 }
@@ -631,7 +664,7 @@ func TestAdoptUnsafeWorkspaceName(t *testing.T) {
 	w.session(t, 411, adCoord, w.repo, "proj coord")
 	w.agterm.ws[0].Name = "my proj"
 	ap := w.adopt(t, allThree)
-	if ap.Project.Coordinator.Name != "repo-coord" || ap.Project.Workspace != "my proj" {
+	if ap.Project.Coordinator.Name != "repo-coord" || ap.Project.Workspace != "repo" {
 		t.Fatalf("name %q, workspace %q", ap.Project.Coordinator.Name, ap.Project.Workspace)
 	}
 }
@@ -665,8 +698,8 @@ func TestAdoptSharedAgtermTab(t *testing.T) {
 	w.agterm.ws[0].Sessions = w.agterm.ws[0].Sessions[:2]
 	w.agterm.ws[1].Sessions = []launch.SessionRef{{ID: "s-h", Name: "w-hand"}}
 	ap := w.adopt(t, allThree)
-	if _, ok := ap.Project.Sessions[adHand]; ok || len(ap.Moves) != 0 {
-		t.Fatalf("a shared tab was recorded or moved: %+v %+v", ap.Project.Sessions, ap.Moves)
+	if _, ok := ap.Project.Sessions[adHand]; ok {
+		t.Fatalf("a shared tab was recorded: %+v", ap.Project.Sessions)
 	}
 	for _, c := range w.agterm.calls {
 		if strings.Contains(c, "s-h") {
@@ -727,52 +760,15 @@ func TestAdoptArgsPrecedence(t *testing.T) {
 	}
 }
 
-func TestAdoptAgtermMoveAndPin(t *testing.T) {
-	w := newAdoptWorld(t)
-	w.agterm.ws[0].Sessions = w.agterm.ws[0].Sessions[:2]
-	w.agterm.ws[1].Sessions = []launch.SessionRef{{ID: "s-h", Name: "w-hand"}}
-	ap := w.adopt(t, allThree)
-	if len(ap.Moves) != 1 || ap.Moves[0] != (AdoptMove{Name: "w-hand", SessionID: "s-h", From: "other", To: "proj", ToID: "ws-1"}) {
-		t.Fatalf("moves %+v", ap.Moves)
-	}
-	if !strings.Contains(RenderAdopt(ap), "move w-hand (agterm s-h) from workspace other to proj") {
-		t.Fatalf("plan:\n%s", RenderAdopt(ap))
-	}
-	if !w.agterm.has("session move ws-1 --target s-h --json") {
-		t.Fatalf("calls %q", w.agterm.calls)
-	}
-	for _, id := range []string{"s-c", "s-q", "s-h"} {
-		if !w.agterm.has("session restore --none --target " + id + " --json") {
-			t.Fatalf("%s not pinned: %q", id, w.agterm.calls)
-		}
-	}
-}
-
-func TestAdoptMoveFails(t *testing.T) {
-	w := newAdoptWorld(t)
-	w.agterm.ws[0].Sessions = w.agterm.ws[0].Sessions[:2]
-	w.agterm.ws[1].Sessions = []launch.SessionRef{{ID: "s-h", Name: "w-hand"}}
-	w.agterm.fail = map[string]bool{"session move": true}
-	ap := w.adopt(t, allThree)
-	p, _, _ := Load(w.repo)
-	if _, ok := p.Sessions[adHand]; ok {
-		t.Fatal("worker whose move failed keeps a ref")
-	}
-	if _, ok := p.Adopted[adHand]; !ok || !notesHold(ap.Notes, "w-hand") {
-		t.Fatalf("not adopted, or no note: %q", ap.Notes)
-	}
-}
-
+// A coordinator in a tmux session another project uses is refused (under
+// agterm a workspace is never the project's own: adopt_ws_test.go).
 func TestAdoptWorkspaceTaken(t *testing.T) {
 	w := newAdoptWorld(t)
-	w.all = []Project{{ID: "elsewhere-1a2b3c4d", Root: "/elsewhere", Workspace: "proj"}}
-	if _, err := w.plan(t, allThree, nil, false); !errors.Is(err, ErrWorkspaceName) || !strings.Contains(err.Error(), "rename the workspace proj") {
+	w.term[411] = claudecode.TermEnv{TmuxPane: "%1"}
+	w.panes["%1"] = [3]string{"tmx", "@1", "proj-coord"}
+	w.all = []Project{{ID: "elsewhere-1a2b3c4d", Root: "/elsewhere", Workspace: "tmx", Launcher: "tmux"}}
+	if _, err := w.plan(t, allThree, nil, false); !errors.Is(err, ErrWorkspaceName) || !strings.Contains(err.Error(), "rename the workspace tmx") {
 		t.Fatalf("taken: %v", err)
-	}
-	w = newAdoptWorld(t)
-	w.agterm.ws = append(w.agterm.ws, launch.Workspace{ID: "ws-3", Name: "proj"})
-	if _, err := w.plan(t, allThree, nil, false); !errors.Is(err, ErrWorkspaceName) {
-		t.Fatalf("two of the name: %v", err)
 	}
 	if _, ok, _ := Load(w.repo); ok {
 		t.Fatal("state written")
@@ -823,11 +819,12 @@ func TestAdoptTmuxOtherSession(t *testing.T) {
 	w.term[412] = claudecode.TermEnv{TmuxPane: "%2"}
 	w.panes["%1"] = [3]string{"tmx", "@1", "proj-coord"}
 	w.panes["%2"] = [3]string{"else", "@9", "w-qm"}
-	ap := w.adopt(t, allThree)
+	w.adopt(t, allThree)
 	p, _, _ := Load(w.repo)
-	if _, ok := p.Sessions[adQM]; ok || len(ap.Moves) != 0 {
-		t.Fatalf("worker in another tmux session: ref %+v, moves %+v", p.Sessions[adQM], ap.Moves)
+	if _, ok := p.Sessions[adQM]; ok {
+		t.Fatalf("worker in another tmux session: ref %+v", p.Sessions[adQM])
 	}
+	w.noTabMoved(t)
 	if _, ok := p.Adopted[adQM]; !ok {
 		t.Fatal("not adopted")
 	}

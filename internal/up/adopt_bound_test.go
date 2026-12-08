@@ -308,13 +308,13 @@ func TestPlanAdoptRefusesOnIncompleteSessions(t *testing.T) {
 	}
 }
 
-// Two workspaces of one name matter only when the coordinator's tab is in
-// one of them.
+// Two workspaces of one name do not matter under agterm: a coordinator's
+// tab is recorded by its id, and one not bound to its process is not.
 func TestPlanAdoptUnboundCoordinatorInDuplicateWorkspace(t *testing.T) {
 	w := newAdoptWorld(t)
 	w.agterm.ws[1].Name = "proj"
-	if _, err := w.plan(t, allThree, nil, false); !errors.Is(err, ErrWorkspaceName) {
-		t.Fatalf("bound: err = %v, want ErrWorkspaceName", err)
+	if ap, err := w.plan(t, allThree, nil, false); err != nil || ap.Project.Sessions[adCoord].ID != "s-c" {
+		t.Fatalf("bound: sessions %+v, err %v, want the tab s-c", ap.Project.Sessions, err)
 	}
 	w.bg[411] = true
 	ap, err := w.plan(t, allThree, nil, false)

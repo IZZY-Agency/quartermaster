@@ -2,6 +2,7 @@ package up
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -28,9 +29,9 @@ type HereTerm struct {
 	// Argv and Cwd are qm's command line and working folder.
 	Argv, Cwd string
 
+	// Workspaces reads every workspace of every agterm window; a partial
+	// read comes with an error matching launch.ErrPartial.
 	Workspaces   func(ctx context.Context) ([]launch.Workspace, error)
-	NewWorkspace func(ctx context.Context, name string) (id string, err error)
-	Move         func(ctx context.Context, sessionID, workspaceID string) error
 	Pin          func(ctx context.Context, id string) error
 	PaneOf       func(ctx context.Context, pane string) (session, windowID, windowName string, err error)
 	WindowPanes  func(ctx context.Context, windowID string) (int, error)
@@ -49,13 +50,14 @@ const noRef = "the coordinator starts here with no terminal session recorded; qm
 // never fails: a tab it cannot record gives a ref with no ID and a note
 // saying why, and the coordinator still starts here.
 //
-// Under agterm, the tab must be listed, run qm itself (Argv, in its folder
-// Cwd when agterm reports the tab's folder) and not be
-// split into several panes (qm down closes the whole tab). A tab recorded in
-// any project for another session (its state or its worker Records), or in
-// the workspace of another qm up project, is never taken. A tab outside the project's workspace is moved into it (created
-// when missing, refused when several have its name), then pinned, as
-// adoption does; a failed pin keeps the ref with a note. Under tmux, the
+// Under agterm, the tab must be listed (in any workspace of any window), run
+// qm itself (Argv, in its folder Cwd when agterm reports the tab's folder)
+// and not be split into several panes (qm down closes the whole tab). A tab
+// recorded in any project for another session (its state or its worker
+// Records) is never taken. The tab stays in the workspace it is open in:
+// under agterm a project has no workspace of its own (the saved one is a
+// label), so nothing is moved and no workspace is created. It is then
+// pinned, as adoption does; a failed pin keeps the ref with a note. Under tmux, the
 // pane must run qm itself, its window must have that one pane and be in the
 // project's tmux session; on a first run the window's tmux session becomes
 // the project's workspace unless another project has it (the coordinator is
@@ -128,10 +130,13 @@ func (h HereTerm) agterm(ctx context.Context, p *Project, own []string, all []Pr
 		return refuse("cannot be listed")
 	}
 	wss, err := h.Workspaces(ctx)
-	if err != nil {
+	if err != nil && !errors.Is(err, launch.ErrPartial) {
 		return refuse(fmt.Sprintf("was not listed (%v)", err))
 	}
 	cur, ok := launch.FindSession(wss, id)
+	if !ok && err != nil {
+		return refuse(fmt.Sprintf("was not found, and not every window was listed (%v)", err))
+	}
 	if !ok {
 		return refuse("is not a tab agterm lists")
 	}
@@ -150,37 +155,6 @@ func (h HereTerm) agterm(ctx context.Context, p *Project, own []string, all []Pr
 	}
 	if why := ownedElsewhere(ref, p, own, all); why != "" {
 		return refuse(why)
-	}
-	if cur.Name != p.Workspace && otherProject(cur.Name, p, all) {
-		return refuse(fmt.Sprintf("is in workspace %s of another qm up project", cur.Name))
-	}
-	if cur.Name != p.Workspace {
-		var targets []launch.Workspace
-		for _, w := range wss {
-			if w.Name == p.Workspace {
-				targets = append(targets, w)
-			}
-		}
-		var target string
-		switch len(targets) {
-		case 0:
-			if h.NewWorkspace == nil {
-				return refuse(fmt.Sprintf("is not in workspace %s, which cannot be created", p.Workspace))
-			}
-			if target, err = h.NewWorkspace(ctx, p.Workspace); err != nil {
-				return refuse(fmt.Sprintf("is not in workspace %s, which was not created (%v)", p.Workspace, err))
-			}
-		case 1:
-			target = targets[0].ID
-		default:
-			return refuse(fmt.Sprintf("was not moved: %d workspaces named %s", len(targets), p.Workspace))
-		}
-		if h.Move == nil {
-			return refuse(fmt.Sprintf("cannot be moved into workspace %s", p.Workspace))
-		}
-		if err := h.Move(ctx, id, target); err != nil {
-			return refuse(fmt.Sprintf("was not moved into workspace %s (%v)", p.Workspace, err))
-		}
 	}
 	if h.Pin != nil {
 		if err := h.Pin(ctx, id); err != nil {

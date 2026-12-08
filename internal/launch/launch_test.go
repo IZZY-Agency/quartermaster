@@ -3,6 +3,7 @@ package launch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -191,14 +192,25 @@ func TestQuote(t *testing.T) {
 
 const newOut = `{"ok":true,"result":{"id":"4f2a9c"}}`
 
-func TestAgtermWorkspaceNameArgs(t *testing.T) {
+// Under agterm a project has no workspace of its own: a workspace name (the
+// tmux session's) places nothing and creates nothing; the tab opens after
+// the anchor, the tab of the session that starts it.
+func TestAgtermIgnoresWorkspaceName(t *testing.T) {
 	spec := LaunchSpec{Name: "coordinator", Cwd: "/work/repo", Script: "/s/c.sh", WorkspaceName: "proj"}
 	r := &recorder{out: newOut}
-	// The workspace by name wins over the anchor, as --workspace does.
 	if _, err := (Agterm{Bin: "agtermctl", Run: r.run, Anchor: "coord-1"}).Spawn(context.Background(), spec); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"session", "new", "--workspace-name", "proj", "--create-workspace", "--cwd", "/work/repo", "--name", "coordinator", "--no-select", "--command", "/bin/sh /s/c.sh", "--json"}
+	want := []string{"session", "new", "--after", "coord-1", "--cwd", "/work/repo", "--name", "coordinator", "--no-select", "--command", "/bin/sh /s/c.sh", "--json"}
+	if !slices.Equal(r.first(), want) {
+		t.Errorf("ran %q\nwant %q", r.first(), want)
+	}
+	// Outside agterm (no anchor) agterm places the tab itself.
+	r.reset()
+	if _, err := (Agterm{Bin: "agtermctl", Run: r.run}).Spawn(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	want = []string{"session", "new", "--cwd", "/work/repo", "--name", "coordinator", "--no-select", "--command", "/bin/sh /s/c.sh", "--json"}
 	if !slices.Equal(r.first(), want) {
 		t.Errorf("ran %q\nwant %q", r.first(), want)
 	}
@@ -312,22 +324,36 @@ func TestAgtermSessionsInWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &recorder{out: string(tree)}
-	a := Agterm{Bin: "agtermctl", Run: r.run}
+	run, calls := oneWindow(string(tree))
+	a := Agterm{Bin: "agtermctl", Run: run}
 	got, err := a.Sessions(context.Background(), "alpha")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []SessionRef{{Launcher: "agterm", ID: "s1", Name: "coordinator", Cwd: "/work/repo", Foreground: "claude --resume 00000000-0000-4000-8000-000000000001"}, {Launcher: "agterm", ID: "s2", Name: "task-1", Idle: true, Cwd: "/work/wt"}}
+	// Every workspace's tabs: under agterm the saved workspace is a label.
+	want := []SessionRef{{Launcher: "agterm", ID: "s1", Name: "coordinator", Cwd: "/work/repo", Foreground: "claude --resume 00000000-0000-4000-8000-000000000001"}, {Launcher: "agterm", ID: "s2", Name: "task-1", Idle: true, Cwd: "/work/wt"}, {Launcher: "agterm", ID: "s3", Name: "other"}}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
-	if !slices.Equal(r.first(), []string{"tree", "--json"}) {
-		t.Errorf("ran %q", r.first())
+	if fmt.Sprint(*calls) != fmt.Sprint([][]string{{"window", "list", "--json"}, {"tree", "--json", "--window", "win0"}}) {
+		t.Errorf("ran %q", *calls)
 	}
-	if got, err := a.Sessions(context.Background(), "nope"); err != nil || len(got) != 0 {
-		t.Errorf("missing workspace: %v, %v", got, err)
+	if again, err := a.Sessions(context.Background(), "nope"); err != nil || !slices.Equal(again, want) {
+		t.Errorf("another name: %v, %v", again, err)
 	}
+}
+
+// oneWindow is a runner for an agterm with one open window, win0, whose tree
+// is tree; it records the calls.
+func oneWindow(tree string) (Runner, *[][]string) {
+	var calls [][]string
+	return func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		calls = append(calls, args)
+		if len(args) > 1 && args[0] == "window" && args[1] == "list" {
+			return []byte(`{"ok":true,"result":{"windows":[{"id":"win0","open":true}]}}`), nil
+		}
+		return []byte(tree), nil
+	}, &calls
 }
 
 func TestTmuxSessionsListed(t *testing.T) {
@@ -650,12 +676,12 @@ func TestAgtermWorkspaces(t *testing.T) {
 }
 
 func TestAgtermSessionsIdle(t *testing.T) {
-	r := &recorder{out: readTree(t)}
-	got, err := Agterm{Bin: "agtermctl", Run: r.run}.Sessions(context.Background(), "alpha")
+	run, _ := oneWindow(readTree(t))
+	got, err := Agterm{Bin: "agtermctl", Run: run}.Sessions(context.Background(), "alpha")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].Idle || !got[1].Idle {
+	if len(got) != 3 || got[0].Idle || !got[1].Idle || got[2].Idle {
 		t.Errorf("got %+v, want only the second idle", got)
 	}
 }
@@ -670,36 +696,6 @@ func TestFindSession(t *testing.T) {
 	}
 	if w, ok := FindSession(ws, "nope"); ok {
 		t.Errorf("FindSession(nope) = %+v, true", w)
-	}
-}
-
-func TestAgtermMoveArgs(t *testing.T) {
-	r := &recorder{out: `{"ok":true,"result":{}}`}
-	if err := (Agterm{Bin: "agtermctl", Run: r.run}).Move(context.Background(), "s-1", "w-9"); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"session", "move", "w-9", "--target", "s-1", "--json"}
-	if len(r.calls) != 1 || !slices.Equal(r.first(), want) {
-		t.Errorf("ran %q\nwant %q", r.calls, want)
-	}
-	r = &recorder{out: `{"ok":false,"error":"no such workspace"}`}
-	if err := (Agterm{Bin: "agtermctl", Run: r.run}).Move(context.Background(), "s-1", "w-9"); err == nil {
-		t.Error("Move succeeded on ok:false")
-	}
-}
-
-func TestAgtermWorkspaceNew(t *testing.T) {
-	r := &recorder{out: `{"ok":true,"result":{"id":"W-1"}}`}
-	id, err := (Agterm{Bin: "agtermctl", Run: r.run}).WorkspaceNew(context.Background(), "repo")
-	want := []string{"workspace", "new", "--json", "--", "repo"}
-	if err != nil || id != "W-1" || !slices.Equal(r.first(), want) {
-		t.Errorf("id %q err %v, ran %q, want %q", id, err, r.calls, want)
-	}
-	for _, out := range []string{`{"ok":false,"error":"refused"}`, `{"ok":true,"result":{}}`} {
-		r = &recorder{out: out}
-		if _, err := (Agterm{Bin: "agtermctl", Run: r.run}).WorkspaceNew(context.Background(), "repo"); err == nil {
-			t.Errorf("WorkspaceNew succeeded on %s", out)
-		}
 	}
 }
 

@@ -17,6 +17,15 @@ import (
 
 const downUsage = `usage:
   qm down [--yes] [--keep-open]
+
+  --yes        close without asking
+  --keep-open  record the state; close nothing
+
+Records the project's sessions, then closes their tabs, the coordinator's
+last. Under agterm a recorded tab is found by its id in every workspace of
+every window, so a tab dragged to another workspace is still closed; one not
+found while a window could not be read is left alone and said so. Under tmux
+only the project's tmux session is looked in.
 `
 
 func init() {
@@ -27,6 +36,10 @@ func init() {
 // no terminal to ask in without --yes; 2 on bad input, or outside a recorded
 // project.
 func runDown(args []string, stdout, stderr io.Writer) int {
+	if isHelp(args) {
+		_, _ = fmt.Fprint(stdout, downUsage)
+		return 0
+	}
 	err := downMain(args, stdout, stderr)
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):

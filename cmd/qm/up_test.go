@@ -191,7 +191,12 @@ func newUpMachine(t *testing.T) *upMachine {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.root = root
+	// The folder is named as the saved project's label (project), so qm up
+	// does not rename it (up.RenameLabel).
+	m.root = filepath.Join(root, "proj")
+	if err := os.Mkdir(m.root, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	m.fixture(t, "claude.json", filepath.Join(m.claude, ".claude.json"))
 	// Claude Code's sessions folder exists, so a first run can see that no
 	// session runs.
@@ -199,7 +204,8 @@ func newUpMachine(t *testing.T) *upMachine {
 		t.Fatal(err)
 	}
 	swap(t, &upPick, func(string) (launch.Launcher, error) {
-		return launch.Agterm{Bin: "agtermctl", Run: m.term.run}, nil
+		// As launch.PickUp: inside agterm, new tabs open after qm's own.
+		return launch.Agterm{Bin: "agtermctl", Run: m.term.run, Anchor: os.Getenv("AGTERM_SESSION_ID")}, nil
 	})
 	swap(t, &upAgtermCtl, launch.Agterm{Bin: "agtermctl", Run: m.term.run})
 	swapProcs(t, func() ([]claudecode.Proc, error) { return nil, nil })
@@ -313,7 +319,8 @@ func TestUpCLIFirstRun(t *testing.T) {
 	if !slices.Equal(p.ClaudeArgs, []string{"--permission-mode", "acceptEdits"}) || p.Sessions[p.Coordinator.ID].ID != "s-1" {
 		t.Errorf("project = %+v", p)
 	}
-	if !strings.Contains(out.String(), "started coordinator "+p.Coordinator.Name+" (agterm s-1) in workspace "+p.Workspace) {
+	// Under agterm the project has no workspace of its own: no line names one.
+	if !strings.Contains(out.String(), "started coordinator "+p.Coordinator.Name+" (agterm s-1)") || strings.Contains(out.String(), "workspace") {
 		t.Errorf("stdout = %q", out.String())
 	}
 }
@@ -756,6 +763,20 @@ func TestUpNotesInPlan(t *testing.T) {
 	for _, want := range []string{"note: Claude Code's .claude.json not read, every folder counted as not trusted", "note: gh not signed in", "note: Claude Code's sessions folder is missing", "not trusted"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("stdout lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// The lines that say where the project's sessions are: under tmux its
+// workspace (its tmux session), as before; under agterm nothing (a tab stays where it is, new ones open
+// after qm's own).
+func TestWhereTheProjectIs(t *testing.T) {
+	if got := inWorkspace(launch.Tmux{}, "proj"); got != " in workspace proj" {
+		t.Errorf("tmux: %q", got)
+	}
+	for _, l := range []launch.Launcher{launch.Agterm{}, nil} {
+		if got := inWorkspace(l, "proj"); got != "" {
+			t.Errorf("%T: %q", l, got)
 		}
 	}
 }

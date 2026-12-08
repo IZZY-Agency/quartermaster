@@ -31,15 +31,27 @@ func lastAt(at time.Time, context int) transcript.Last {
 // realized" (agterm's own text)
 // while typeFail is positive (counting it down); typed holds the typed texts.
 type fakeAgterm struct {
-	calls    [][]string
-	tree     []launch.SessionRef // sessions of the project's workspace
-	ws       string
+	calls [][]string
+	tree  []launch.SessionRef // sessions of the project's workspace
+	ws    string
+	// other holds the sessions of a second window (win1), in a workspace
+	// named "elsewhere"; otherBad makes that window's tree unreadable.
+	other    []launch.SessionRef
+	otherBad bool
+	split    map[string]bool // tabs split into several panes
 	fail     map[string]bool
 	idle     map[string]bool
 	typeFail int
 	typeErr  error // every session type call fails with it
 	typed    []string
 	n        int
+	// companion lists the tabs that have a companion session; onTree runs
+	// before each tree read, with how many were made before it, so a test
+	// can change the answer between reads.
+	companion map[string]bool
+	onTree    func(before int)
+	trees     int
+	inTree    bool
 }
 
 func (f *fakeAgterm) run(_ context.Context, _ string, args ...string) ([]byte, error) {
@@ -66,14 +78,52 @@ func (f *fakeAgterm) run(_ context.Context, _ string, args ...string) ([]byte, e
 			return nil, errors.New(`agtermctl: {"ok":false,"error":"session not realized"}`)
 		}
 		return ok(map[string]any{})
-	case args[0] == "tree":
-		var ss []map[string]string
-		for _, r := range f.tree {
-			m := map[string]string{"id": r.ID, "name": r.Name}
+	case len(args) >= 2 && args[0] == "window" && args[1] == "list":
+		wins := []any{map[string]any{"id": "win0", "open": true}}
+		if f.other != nil || f.otherBad {
+			wins = append(wins, map[string]any{"id": "win1", "open": true})
+		}
+		return ok(map[string]any{"windows": wins})
+	case args[0] == "tree" && f.onTree != nil && !f.inTree:
+		f.onTree(f.trees)
+		f.trees++
+		f.calls = f.calls[:len(f.calls)-1] // the call below records it
+		f.inTree = true
+		defer func() { f.inTree = false }()
+		return f.run(context.Background(), "", args...)
+	case args[0] == "tree" && slices.Contains(args, "win1"):
+		if f.otherBad {
+			return nil, errors.New("agtermctl: tree failed")
+		}
+		var ss []map[string]any
+		for _, r := range f.other {
+			m := map[string]any{"id": r.ID, "name": r.Name}
 			if f.idle[r.ID] {
 				m["foregroundShell"] = "zsh"
 			}
+			if f.split[r.ID] {
+				m["hasSplit"] = true
+			}
 			ss = append(ss, m)
+			if f.companion[r.ID] {
+				ss = append(ss, map[string]any{"id": r.ID + "-companion", "parent": r.ID})
+			}
+		}
+		return ok(map[string]any{"tree": map[string]any{"workspaces": []any{map[string]any{"name": "elsewhere", "sessions": ss}}}})
+	case args[0] == "tree":
+		var ss []map[string]any
+		for _, r := range f.tree {
+			m := map[string]any{"id": r.ID, "name": r.Name}
+			if f.idle[r.ID] {
+				m["foregroundShell"] = "zsh"
+			}
+			if f.split[r.ID] {
+				m["hasSplit"] = true
+			}
+			ss = append(ss, m)
+			if f.companion[r.ID] {
+				ss = append(ss, map[string]any{"id": r.ID + "-companion", "parent": r.ID})
+			}
 		}
 		return ok(map[string]any{"tree": map[string]any{"workspaces": []any{map[string]any{"name": f.ws, "sessions": ss}}}})
 	}
@@ -86,6 +136,8 @@ func (f *fakeAgterm) verbs() []string {
 	var out []string
 	for _, c := range f.calls {
 		switch {
+		case c[0] == "window":
+			continue // read with every tree: every window is listed
 		case c[0] == "tree":
 			out = append(out, "tree")
 		case c[1] == "new":
@@ -531,7 +583,9 @@ func TestUpReuseFailsFallsBack(t *testing.T) {
 	if o.Err != nil || o.Ref.ID != "s-1" {
 		t.Fatalf("outcome = %+v", o)
 	}
-	want := []string{"tree", "session restore s-coord", "tree", "session type s-old", "session type s-old", "session new w-warm", "session restore s-1", "session close s-old"}
+	// The old tab is read again before its close: still an idle shell of one
+	// pane with no companions.
+	want := []string{"tree", "session restore s-coord", "tree", "session type s-old", "session type s-old", "session new w-warm", "session restore s-1", "tree", "session close s-old"}
 	if got := f.verbs(); !slices.Equal(got, want) {
 		t.Errorf("agtermctl calls = %v, want %v", got, want)
 	}

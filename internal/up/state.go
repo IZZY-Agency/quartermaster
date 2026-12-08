@@ -62,10 +62,15 @@ type AdoptedSession struct {
 // session id to when it was marked finished. The state holds no worker
 // list: workers come from the decision log.
 type Project struct {
-	Version          int                          `json:"version"`
-	ID               string                       `json:"id"`
-	Root             string                       `json:"root"`
-	Workspace        string                       `json:"workspace"`
+	Version   int    `json:"version"`
+	ID        string `json:"id"`
+	Root      string `json:"root"`
+	Workspace string `json:"workspace"`
+	// FormerWorkspaces holds the labels an agterm project had before qm up
+	// renamed it to its folder's name (RenameLabel), oldest first: workers
+	// named then still carry one. Written only when it has entries, so an
+	// older qm still reads the file.
+	FormerWorkspaces []string                     `json:"former_workspaces,omitempty"`
 	Launcher         string                       `json:"launcher"`
 	ClaudeArgs       []string                     `json:"claude_args"`
 	Coordinator      Session                      `json:"coordinator"`
@@ -169,6 +174,23 @@ func WorkspaceName(root string, taken func(string) bool) string {
 		return name + "-" + rootHash(root)[:4]
 	}
 	return name
+}
+
+// FreeWorkspaceName is the name a new project at root is saved under:
+// WorkspaceName, with a longer hash of the root when its hashed name is
+// taken too, so a run again can always name the project.
+func FreeWorkspaceName(root string, taken func(string) bool) string {
+	name := WorkspaceName(root, taken)
+	if taken == nil || !taken(name) {
+		return name
+	}
+	base, h := cleanName(root), rootHash(root)
+	for _, n := range []int{8, 16} {
+		if c := base + "-" + h[:n]; !taken(c) {
+			return c
+		}
+	}
+	return base + "-" + h
 }
 
 func rootHash(root string) string {

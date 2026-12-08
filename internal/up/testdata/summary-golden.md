@@ -8,7 +8,7 @@ this summary lacks. Workers are addressed by their session names, as before.
 ## Workers
 The states are qm up's plan for this run, not what happened: a worker
 whose launch failed is still listed as planned. A worker
-that does not answer may not have started: check the workspace's sessions.
+that does not answer may not have started: check its tab or tmux window.
 
 | name | state | branch | pull request | last activity | context | qm up plan |
 |---|---|---|---|---|---|---|

@@ -5,12 +5,10 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/IZZY-Agency/quartermaster/internal/claudecode"
-	"github.com/IZZY-Agency/quartermaster/internal/launch"
 	"github.com/IZZY-Agency/quartermaster/internal/route"
 )
 
@@ -207,29 +205,6 @@ func TestAdoptWorkersTabRepurposedBeforeConfirmation(t *testing.T) {
 	}
 }
 
-// A planned tab moved to another workspace by the confirmation is not
-// recorded either.
-func TestAdoptWorkersTabMovedBeforeConfirmation(t *testing.T) {
-	w, p := laterWorld(t)
-	ap := w.laterPlan(t, p, adHand)
-	if ap.Project.Sessions[adHand].ID != "s-h" {
-		t.Fatalf("planned ref %+v", ap.Project.Sessions)
-	}
-	ws := w.agterm.ws
-	ws[0].Sessions = slices.DeleteFunc(ws[0].Sessions, func(s launch.SessionRef) bool { return s.ID == "s-h" })
-	ws[1].Sessions = append(ws[1].Sessions, launch.SessionRef{ID: "s-h", Name: "w-hand"})
-	if err := Adopt(context.Background(), &ap, w.deps()); err != nil {
-		t.Fatal(err)
-	}
-	cur, _, _ := LoadID(p.ID)
-	if _, ok := cur.Sessions[adHand]; ok || slices.Contains(w.agterm.calls, "session move s-h") {
-		t.Fatalf("the moved tab was recorded: %v calls %v", cur.Sessions, w.agterm.calls)
-	}
-	if !notesHold(ap.Notes, "its agterm tab s-h is now in workspace other") {
-		t.Fatalf("notes %q", ap.Notes)
-	}
-}
-
 // A tmux window whose pane runs another job in its foreground (TMUX_PANE
 // inherited, say) is not recorded for the worker.
 func TestAdoptTmuxWindowRunningAnotherJobNotRecorded(t *testing.T) {
@@ -321,43 +296,5 @@ func TestAdoptTmuxWindowProbeFailureIsNotDropped(t *testing.T) {
 	other := adopt(t, func(w *adoptWorld) { w.notFg = map[string]bool{"@2": true} })
 	if !other.Dropped[adQM] {
 		t.Errorf("a window that runs another job was not marked dropped: %v", other.Dropped)
-	}
-}
-
-// A planned move whose destination no longer resolves to the planned
-// workspace id by the confirmation (the workspace was renamed or closed, or
-// another one took its name) is dropped with its ref: nothing is moved or
-// pinned, and the worker is adopted with no terminal session.
-func TestAdoptWorkersMoveDestinationChangedBeforeConfirmation(t *testing.T) {
-	for name, change := range map[string]func(ws []launch.Workspace){
-		"renamed":    func(ws []launch.Workspace) { ws[0].Name = "renamed" },
-		"another id": func(ws []launch.Workspace) { ws[0].ID = "ws-9" },
-		"closed":     func(ws []launch.Workspace) { ws[0].Name, ws[0].ID = "", "" },
-	} {
-		t.Run(name, func(t *testing.T) {
-			w, p := laterWorld(t)
-			w.side(t) // 414 sits in workspace other (ws-2)
-			ap := w.laterPlan(t, p, adSide)
-			if len(ap.Moves) != 1 || ap.Moves[0].ToID != "ws-1" || ap.Project.Sessions[adSide].ID != "s-x" {
-				t.Fatalf("plan: moves %+v, refs %+v", ap.Moves, ap.Project.Sessions)
-			}
-			if w.agterm.ws[0].ID != "ws-1" || w.agterm.ws[0].Name != "proj" {
-				t.Fatalf("workspace 0 is %q %q, not the project's", w.agterm.ws[0].ID, w.agterm.ws[0].Name)
-			}
-			change(w.agterm.ws)
-			if err := Adopt(context.Background(), &ap, w.deps()); err != nil {
-				t.Fatal(err)
-			}
-			cur, _, _ := LoadID(p.ID)
-			if _, ok := cur.Sessions[adSide]; ok || len(ap.Moves) != 0 || slices.Contains(ap.Pins, "s-x") {
-				t.Fatalf("refs %v, moves %+v, pins %v: want the move and the ref dropped", cur.Sessions, ap.Moves, ap.Pins)
-			}
-			if slices.ContainsFunc(w.agterm.calls, func(c string) bool { return strings.HasPrefix(c, "session move") }) {
-				t.Fatalf("a tab was moved: %q", w.agterm.calls)
-			}
-			if _, ok := cur.Adopted[adSide]; !ok || !notesHold(ap.Notes, "no longer resolves to the planned workspace") {
-				t.Fatalf("adopted %v, notes %q", cur.Adopted, ap.Notes)
-			}
-		})
 	}
 }

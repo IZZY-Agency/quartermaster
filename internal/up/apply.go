@@ -60,7 +60,7 @@ type Deps struct {
 	Trusted      func(dir string) (bool, error)
 	Run          DirRunner
 	// Stale is the reuse and stale-shell plan shown before asking
-	// (PlanStale); nil makes Apply list the workspace itself.
+	// (PlanStale); nil makes Apply list the terminal itself.
 	Stale *StalePlan
 	// Live reads the running Claude sessions again right before each start,
 	// so a session the user resumed by hand while qm up asked is left, not
@@ -291,7 +291,7 @@ func nonEmpty(s string) []string {
 	return []string{s}
 }
 
-// Stale is a terminal session of the project's workspace that Apply closes
+// Stale is a terminal session of the project's tmux session that Apply closes
 // before starting Step's session: the tmux window recorded for it (a tmux
 // window id restarts with the server, so it is also checked by name).
 type Stale struct {
@@ -303,8 +303,10 @@ type Stale struct {
 // starting anything: Close (tmux windows), in order; Reuse, the idle agterm
 // tab recorded for a session, by the step's session id, which the session is
 // started in; Notes, a recorded tab left open; Warn, warnings by session id
-// (a listing that failed). Listed is set when the workspace was listed;
-// Shown holds the sessions listed, by id.
+// (a listing that failed). Listed is set when the listing was complete, so
+// a recorded session it does not show is gone (under agterm every window
+// was read); Shown holds the sessions listed, by id, also those of a partial
+// listing.
 type StalePlan struct {
 	Close  []Stale
 	Reuse  map[string]launch.SessionRef
@@ -320,9 +322,11 @@ type reuse struct {
 	ref  launch.SessionRef
 }
 
-// PlanStale lists the project's workspace and says what Apply does about the
-// terminal session recorded for each session about to start: an agterm tab
-// that is listed by id and idle is reused (Reuse); one that is busy is left
+// PlanStale lists the terminal (agterm: every tab of every window, found by
+// id wherever it is; tmux: the project's tmux session) and says what Apply
+// does about the terminal session recorded for each session about to start:
+// an agterm tab that is listed by id and idle is reused (Reuse); one not
+// found while an agterm window was not read is left alone with a note; one that is busy is left
 // open with a note and a new tab is opened; one not listed is a new session.
 // A tmux window is closed when its id and name match the record, it has one
 // pane, that pane is dead or runs a shell, and qm opened it (Close): a window
@@ -338,7 +342,10 @@ func PlanStale(ctx context.Context, p *Project, steps []Step, d Deps) *StalePlan
 		return sp
 	}
 	listed, err := d.Lister.Sessions(ctx, p.Workspace)
-	if err != nil {
+	// A partial listing (an agterm window not read) is used for the tabs it
+	// shows; a tab it does not show is not known, so nothing is dropped.
+	partial := errors.Is(err, launch.ErrPartial)
+	if err != nil && !partial {
 		for _, s := range steps {
 			if s.Action == Resume || s.Action == Fresh {
 				sp.Warn[s.SessionID] = append(sp.Warn[s.SessionID], "stale sessions not closed: "+err.Error())
@@ -351,7 +358,7 @@ func PlanStale(ctx context.Context, p *Project, steps []Step, d Deps) *StalePlan
 		// terminal session is neither reused nor closed.
 		steps = slices.DeleteFunc(slices.Clone(steps), func(s Step) bool { return s.Role == RoleCoordinator })
 	}
-	sp.Listed, sp.Shown = true, map[string]launch.SessionRef{}
+	sp.Listed, sp.Shown = !partial, map[string]launch.SessionRef{}
 	for _, l := range listed {
 		sp.Shown[l.ID] = l
 	}
@@ -395,6 +402,8 @@ func PlanStale(ctx context.Context, p *Project, steps []Step, d Deps) *StalePlan
 				sp.Notes = append(sp.Notes, fmt.Sprintf("%s: its window (%s %s) %s: left open, a new window will be opened", oneLine(s.Name), l.Launcher, l.ID, why))
 			case l.Launcher != "agterm":
 				sp.Close = append(sp.Close, Stale{Step: s, Ref: l})
+			case l.Split:
+				sp.Notes = append(sp.Notes, fmt.Sprintf("%s: its tab (agterm %s) is split into several panes: left open, a new tab will be opened", oneLine(s.Name), l.ID))
 			case l.Idle:
 				sp.Reuse[s.SessionID] = l
 				sp.reused = append(sp.reused, reuse{s.Name, l})
@@ -402,7 +411,9 @@ func PlanStale(ctx context.Context, p *Project, steps []Step, d Deps) *StalePlan
 				sp.Notes = append(sp.Notes, fmt.Sprintf("%s: its tab (agterm %s) is busy: left open, a new tab will be opened", oneLine(s.Name), l.ID))
 			}
 		}
-		if !shown && !keepID[rec.ID] {
+		if !shown && !keepID[rec.ID] && partial {
+			sp.Notes = append(sp.Notes, fmt.Sprintf("%s: its tab (%s %s) was not found, and %v: left alone, a new tab will be opened", oneLine(s.Name), rec.Launcher, rec.ID, err))
+		} else if !shown && !keepID[rec.ID] {
 			if why := movedWhy(ctx, d.Lister, p.Workspace, rec); why != "" {
 				sp.Notes = append(sp.Notes, fmt.Sprintf("%s: its window (%s %s): %s: left open, a new window will be opened", oneLine(s.Name), rec.Launcher, rec.ID, why))
 			}
@@ -506,7 +517,7 @@ func staleNow(ctx context.Context, ref launch.SessionRef, d Deps) (gone bool, wh
 }
 
 // pruneStale drops from p.Sessions the refs of launcher kind that the
-// workspace listing of sp no longer shows, except those of live sessions
+// complete listing of sp no longer shows (nothing after a partial one), except those of live sessions
 // (a live session's ref is pinned again, wherever it now is).
 func pruneStale(p *Project, steps []Step, sp *StalePlan, kind string) {
 	if !sp.Listed || kind == "" {
@@ -535,7 +546,8 @@ func repin(ctx context.Context, p *Project, s Step, d Deps) launch.SessionRef {
 }
 
 // start writes the script of a resume or fresh step and, with a launcher,
-// starts it in the project's workspace, records it and saves the state; a new
+// starts it (under agterm right after qm's own tab, under tmux in the
+// project's tmux session), records it and saves the state; a new
 // session's id is saved before it is started (reserve), and withdrawn when the
 // launch fails. With
 // d.Live it first reads the running sessions again: a session that started
@@ -857,7 +869,7 @@ func logStarted(p *Project, sid string, r route.Record, d Deps) error {
 
 // launchStep starts the script of step s: in its recorded idle agterm tab
 // when sp plans to reuse it, else in a new session; reused says which. Right
-// before a reuse it lists the workspace again: a tab no longer listed, or no
+// before a reuse it lists the terminal again: a tab no longer listed, or no
 // longer an idle shell, is left alone (a note) and a new session opened.
 // Only agterm's definite refusal (launch.ErrRefused) falls back to a new
 // session and then closes the old tab, whose failure is a Warning on the
@@ -889,7 +901,11 @@ func launchStep(ctx context.Context, p *Project, s Step, d Deps, sp *StalePlan, 
 	if ref, err = d.Launcher.Spawn(ctx, spec); err != nil {
 		return ref, false, err
 	}
-	if d.Closer != nil {
+	// The old tab is closed only while it is still an idle shell of one pane
+	// with no companions (stillIdle, read again now).
+	if note := stillIdle(ctx, p, d, old); note != "" {
+		ref.Warning = strings.Join(append(nonEmpty(ref.Warning), fmt.Sprintf("stale session %s not closed: %s", old.ID, note)), "; ")
+	} else if d.Closer != nil {
 		if err := d.Closer.Close(ctx, old); err != nil && !errors.Is(err, launch.ErrGone) {
 			ref.Warning = strings.Join(append(nonEmpty(ref.Warning), fmt.Sprintf("stale session %s not closed: %v", old.ID, err)), "; ")
 		}
@@ -897,7 +913,7 @@ func launchStep(ctx context.Context, p *Project, s Step, d Deps, sp *StalePlan, 
 	return ref, false, nil
 }
 
-// stillIdle lists the project's workspace again and says why tab old may not
+// stillIdle lists agterm's tabs again and says why tab old may not
 // be typed into now ("" when it may): it is no longer listed, or no longer
 // an idle shell, or the listing failed. Without a Lister it trusts the plan.
 func stillIdle(ctx context.Context, p *Project, d Deps, old launch.SessionRef) string {
@@ -905,16 +921,25 @@ func stillIdle(ctx context.Context, p *Project, d Deps, old launch.SessionRef) s
 		return ""
 	}
 	listed, err := d.Lister.Sessions(ctx, p.Workspace)
-	if err != nil {
-		return fmt.Sprintf("the workspace was not listed again (%v): its tab (agterm %s) left alone, a new tab opened", err, old.ID)
+	if err != nil && !errors.Is(err, launch.ErrPartial) {
+		return fmt.Sprintf("agterm was not listed again (%v): its tab (agterm %s) left alone, a new tab opened", err, old.ID)
 	}
 	for _, l := range listed {
 		if l.ID == old.ID {
+			if l.Split {
+				return fmt.Sprintf("its tab (agterm %s) is now split into several panes: left open, a new tab opened", old.ID)
+			}
+			if l.Companions {
+				return fmt.Sprintf("its tab (agterm %s) has companion sessions: left open, a new tab opened", old.ID)
+			}
 			if l.Idle {
 				return ""
 			}
 			return fmt.Sprintf("its tab (agterm %s) is no longer an idle shell: left open, a new tab opened", old.ID)
 		}
+	}
+	if err != nil {
+		return fmt.Sprintf("its tab (agterm %s) was not found, and %v: left alone, a new tab opened", old.ID, err)
 	}
 	return fmt.Sprintf("its tab (agterm %s) is no longer listed: a new tab opened", old.ID)
 }
@@ -989,16 +1014,21 @@ func keepRunningRef(ctx context.Context, p *Project, s Step, id string, d Deps) 
 		return
 	}
 	listed, err := d.Lister.Sessions(ctx, p.Workspace)
-	if err != nil {
+	if err != nil && !errors.Is(err, launch.ErrPartial) {
 		return
 	}
+	found := false
 	for _, l := range listed {
 		if l.ID != ref.ID || !sameWindow(ref, l) {
 			continue
 		}
+		found = true
 		if (l.Launcher == "tmux" && !l.Idle) || runsSession(l, id, s.Cwd) {
 			return
 		}
+	}
+	if !found && err != nil {
+		return // not found, and a window was not read: not known
 	}
 	p.drop(s.SessionID)
 	_ = Save(*p)

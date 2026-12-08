@@ -47,6 +47,38 @@ quartermaster acts on each of these: it picks the model and effort from the task
 starts workers with a lean profile, pushes code reading into a cheap explorer
 agent, and sets an explicit model and effort on every review.
 
+### After two weeks of use
+
+The same developer then used quartermaster for 17 days. `qm report --baseline`
+on 2026-12-06 gave these aggregates, at API list prices:
+
+| | Before | With quartermaster |
+|---|---|---|
+| Worker sessions | 239 | 1,115 |
+| Cost | $6,745 | $6,614 |
+| Median cost of one | $13.53 | $5.67 |
+| Median peak context | 403k tokens | 231k tokens |
+
+**These figures do not show a saving, and none is claimed.** The two sides are
+not the same unit: before, a worker session held a whole piece of work; with
+quartermaster a coordinator splits the work, so a worker costs less because it
+does less. The 555 coordinator sessions of those days cost $6,536, and the
+earlier period has no figure to set against that. The earlier sessions have no
+task type either, so nothing compares row by row. "Before" is what Claude Code
+still kept of the earlier sessions on that day: it deletes transcripts after 30
+days.
+
+What the period does show:
+
+- Half of the workers (559) still ran on opus/high, for 55% of the workers'
+  cost; 213 (19%) ran on sonnet or haiku, for 5% of it.
+- The coordinator forced 39% of the picks, most of them to opus/high: the table
+  was overruled often.
+- 14% of the workers compacted at least once. Of the medium tasks the table
+  sent to sonnet/high, 36% did: that row is too weak, or its window too small.
+
+The routing table is being tuned from these figures.
+
 ## Install
 
 With Homebrew (macOS and Linux):
@@ -622,7 +654,7 @@ worker, without permission prompts.
 | `mcp` | `{}` | the catalogue of MCP servers a worker can be given with `--mcp NAME`: `{"NAME": {"config": "<absolute path to a .mcp.json>", "match": ["TEXT", ...]}}`, or `"connector": "<exact address>"` instead of `config` for a claude.ai account connector; NAME is lower-case letters, digits and hyphens; a pattern has 3 to 200 characters. Edit it with `qm mcp`; see [MCP servers for a worker](#mcp-servers-for-a-worker) |
 | `rules` | `{}` | a rule's switch, `on`, `note` or `off`; see [The plugins' rules](#the-plugins-rules) |
 | `read_budget` | `8` | exploration reads a worker may do in one phase |
-| `worker.name_prefix` | `"auto"` | what `qm spawn worker` puts in front of `--name`, as `PREFIX-NAME`, so a worker's tab, `qm status` line and notifications show its project: `auto` is the project's workspace name (the one `qm up` uses for `<workspace>-coord`; before the project has one, the main repository folder's base name; a worker in a linked worktree belongs to the main repository's project), `""` is no prefix. A name that already is the prefix or starts with `PREFIX-` is kept. `qm finish`, `qm up done` and `qm watch` take the bare name as well as the full one, and refuse a bare name that two workers answer to, listing both. A prefix that is not a valid name is skipped with a note |
+| `worker.name_prefix` | `"auto"` | what `qm spawn worker` puts in front of `--name`, as `PREFIX-NAME`, so a worker's tab, `qm status` line and notifications show its project: `auto` is the project's saved name: in agterm the project folder's name (the one a first `qm up` saved and uses for `<name>-coord`, with a short hash when another project already has it), in tmux the project's tmux session; before the project has one, the main repository folder's base name; a worker in a linked worktree belongs to the main repository's project. A project an earlier qm adopted into an agterm workspace of another name keeps that name until its next `qm up`, which renames it once to the folder's name and says so in one line; a worker named under the former name is still found by either name. `""` is no prefix. A name that already is the prefix or starts with `PREFIX-` is kept. `qm finish`, `qm up done` and `qm watch` take the bare name as well as the full one, and refuse a bare name that two workers answer to, listing both. A prefix that is not a valid name is skipped with a note |
 | `project_name_prefix` | `{}` | a short prefix per repository, over `worker.name_prefix`: `{"<repo>": "ut"}`, keyed by the repository's absolute path (its main worktree's); `""` turns the prefix off for that repository; an unusable one is an error naming the key |
 | `worker.handoff_percent` | `85` | the share of its compact window at which a worker is told to finish its step, write a handoff note and report; a whole number from 1 to 99 (another value is shown by `qm status` and the default is used). Lower means shorter, cheaper sessions and more handoffs |
 | `worker.quiet` | `true` | whether a worker `qm spawn worker` starts in agterm is quiet (no status glyph, count or banner on its row; see [Launch profile](#workers)) unless it is spawned `--attended`; `false` makes every worker attended unless it is spawned `--quiet`. A worker recorded before the choice existed follows it when `qm up` restores it |
@@ -701,13 +733,16 @@ qm up note         # from any folder: the projects left without qm down
 qm down            # record the state and close the project's sessions
 ```
 
-**First run.** `qm up` opens a workspace named after the folder and starts
-the coordinator in it. Arguments after `--` are the coordinator's own claude
+**First run.** `qm up` starts the coordinator. In agterm it works in the
+workspace you are in: the coordinator's tab opens right after the tab you ran
+`qm up` from, and qm never creates a workspace or moves a tab; if you want a
+workspace per project, make it and run `qm up` there. In tmux it opens a tmux
+session named after the folder. Arguments after `--` are the coordinator's own claude
 arguments (for example its permission flag); they are kept for later runs, and
 a later `qm up -- ...` replaces them. With none, `up.claude_args` of the config
 is used. The folder must be one Claude Code already trusts. Workers the
-coordinator spawns with `qm spawn worker` open in the same workspace and are
-tied to the project. The coordinator's plugin tells it to run `qm up done NAME`
+coordinator spawns with `qm spawn worker` are tied to the project and open
+right after the coordinator's tab (in tmux, in the project's tmux session). The coordinator's plugin tells it to run `qm up done NAME`
 when it accepts a worker's report as finished (in a coordinator started by
 `qm up`). That also ends the sessions of the name that never ran (a launch
 without an answer, then spawned again), when qm can see all running sessions.
@@ -766,7 +801,7 @@ without them, and `qm up` says so. `--fallback-model` takes the place of a
 tab you ran it from, in place of a new one: qm starts the workers first,
 saves the state and prints its summary, then replaces itself with the
 coordinator, so the tab ends up running it with nothing of qm left behind. In
-agterm the tab is moved into the project's workspace and pinned; it must not
+agterm the tab stays in the workspace it is in, and is pinned; it must not
 be split. In tmux the window must have that one pane, and is renamed after the
 coordinator. qm records the tab only when it sees qm itself running in it, so
 `qm down` closes it last. A tab another project or another session holds is never taken: the
@@ -810,8 +845,12 @@ why the plan shows the cost before you answer.
 
 **qm down.** Records each session's context and last activity in the decision
 log, saves the state, then closes the workers' terminal sessions and the
-coordinator's last, each only while it is still in the project's workspace or
-tmux session. `--keep-open` records and closes nothing; `--yes` skips the
+coordinator's last. In agterm a recorded tab is found by its id in every
+workspace of every window, so a tab you dragged to another workspace is still
+closed; a tab not found while an agterm window could not be read is left alone
+and recorded, and the line says why (a closed agterm window is named: reopen
+it, and the next `qm down` finds the tab). In tmux a window is closed only while it
+is still in the project's tmux session. `--keep-open` records and closes nothing; `--yes` skips the
 question. A session you already closed by hand is not an error, a tab that
 no longer runs its session and now runs something else is left open, and so is
 an agterm tab split into several panes (closing it would end what runs beside
@@ -836,11 +875,18 @@ stays yours and qm never touches it.
 - With `--yes`, or without a terminal, and neither flag, qm refuses and lists
   the sessions: a script never starts a second coordinator by accident.
 - The coordinator must run in the project root; a session running in a
-  subfolder is listed but cannot be adopted. In agterm the project's workspace
-  is the one the coordinator's tab is in, and adopted workers in other
-  workspaces are moved into it (a move restarts nothing). qm records a tab for
-  a session only when agterm shows that session's own claude process in it,
-  and never a tab a project already records for another session.
+  subfolder is listed but cannot be adopted. In agterm adoption moves no tab
+  and makes no workspace: each adopted tab stays in the workspace it is in,
+  and qm records it by its id, found in every agterm window (when a window
+  cannot be read, a tab that is not among those read is not recorded, and a
+  note says so). Sessions of several projects may share a
+  workspace, and two workspaces may carry one name; the project's saved
+  workspace is a label, the folder's name, as a first run saves it. In tmux
+  the project's workspace is the coordinator's tmux session, which must not be
+  another project's, and a worker's window is recorded only in that session.
+  qm records a tab for a session only when agterm shows that session's own
+  claude process in it, and never a tab a project already records for another
+  session.
 - A worker you started by hand keeps its own settings: on a later restore it is
   resumed with its `--model`, `--effort` and permission flags only (never more
   permission than the coordinator has: its saved arguments, lowered to the
@@ -868,13 +914,14 @@ stays yours and qm never touches it.
 - Two adoptions never take the same session: after the confirmation each one
   checks again, under one lock for the machine, which sessions other projects
   hold, and leaves those with a note. When the decision log cannot be
-  written, an adoption saves nothing and moves no tab.
+  written, an adoption saves nothing and pins no tab.
 
 **Terminals.** In agterm, qm pins every session it starts to a plain shell on
 agterm's own restore, so `qm up` is the only thing that restores a session.
 After an agterm restart, `qm up` resumes each session inside the tab agterm
-brought back, so tabs keep their place; a tab that is busy with something else
-is left open and a new one is opened. It checks the tab again right before it
+brought back, found by its id in whatever workspace and window it is, so tabs
+keep their place; a tab that is busy with something else is left open and a
+new one is opened right after the tab `qm up` runs in. It checks the tab again right before it
 types, and clears the line first. qm never closes a tab by its name.
 
 **Tabs in agterm.** A coordinator's tab is tinted `tint.coordinator` (purple, on
@@ -910,8 +957,9 @@ neither stops the launch. A value of the wrong JSON type (`"worker": false`, or
 a `tint` that is not an object) fails the whole config, as for any key; `""` is
 how to turn a tint off. tmux does not tint.
 
-In tmux, the project is a tmux session named after the workspace, with one
-window per Claude session; outside tmux it is created detached and qm prints
+In tmux, the project is a tmux session named after the workspace saved in its
+state, with one window per Claude session (in agterm that saved name is only a
+label, the workers' name prefix); outside tmux it is created detached and qm prints
 the `tmux attach` line. With neither agterm nor tmux (the `launcher` setting
 and `--launcher agterm|tmux` choose one), qm writes a launch script per
 session and prints one line to run in a terminal of your choice; the new

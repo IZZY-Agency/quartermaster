@@ -32,7 +32,10 @@ func CheckClaudeArgs(args []string) error {
 
 // Start is qm up's first run in root (spec 5.4): it checks the arguments
 // (args; nil takes d.Coordinator, an empty list is no arguments) and the
-// folder's trust, names the workspace, starts the coordinator with a new
+// folder's trust, names the workspace (under tmux the project's tmux
+// session; under agterm a label only: the coordinator's tab opens after
+// qm's own, or where agterm puts it, and no workspace is created), starts the
+// coordinator with a new
 // session id, the model of FreshModel and no prompt, and saves the project.
 // Without a launcher it writes the script and saves the project with no terminal session, so the
 // coordinator the printed line starts is the one the next qm up knows; it
@@ -76,7 +79,7 @@ func Start(ctx context.Context, root string, args []string, d Deps) (Project, Ou
 	if err != nil {
 		return Project{}, Outcome{}, err
 	}
-	ws := WorkspaceName(root, func(name string) bool {
+	ws := FreeWorkspaceName(root, func(name string) bool {
 		return slices.ContainsFunc(all, func(o Project) bool { return o.Root != root && o.Workspace == name })
 	})
 	id, err := spawn.NewSessionID()

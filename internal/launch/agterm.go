@@ -17,15 +17,20 @@ type Agterm struct {
 	// Socket, when set, is passed as --socket to every call: the control
 	// socket of the agterm to reach.
 	Socket string
-	// Anchor is the session qm runs in (AGTERM_SESSION_ID). With no workspace
-	// named, a new session is placed right after it, so it lands in the
-	// coordinator's workspace, not in whichever one the front window shows.
+	// Anchor is the session qm runs in (AGTERM_SESSION_ID). Unless a
+	// workspace id is given, a new session is placed right after it, so it
+	// lands beside the tab of the session that starts it, not in whichever
+	// workspace the front window shows. Without an anchor (qm outside
+	// agterm) agterm places it itself.
 	Anchor string
 }
 
 // Spawn creates the session with agtermctl session new (create) and pins it
 // (Pin) so agterm does not restore it by itself; a failed pin is a Warning on
-// the returned ref, not an error. A workspace by name wins over the anchor.
+// the returned ref, not an error. A workspace id wins over the anchor; a
+// workspace name (LaunchSpec.WorkspaceName, the project's tmux session) is
+// ignored: under agterm a project has no workspace of its own, and qm never
+// creates one.
 // With a Tint in the spec the tab is created tinted and what qm set is
 // remembered (the tint memory, see ApplyTint), and expired entries are dropped
 // from it; a tint that cannot be set or remembered never fails the launch: the
@@ -73,8 +78,7 @@ func (a Agterm) Spawn(ctx context.Context, s LaunchSpec) (SessionRef, error) {
 	return ref, nil
 }
 
-// create runs: agtermctl session new [--workspace ID | --workspace-name NAME
-// --create-workspace | --after ANCHOR] --cwd DIR --name NAME --no-select
+// create runs: agtermctl session new [--workspace ID | --after ANCHOR] --cwd DIR --name NAME --no-select
 // --command "/bin/sh SCRIPT" [--tint COLOR --tint-on PLACES] --json, reads
 // the new session id from the response, {"ok":true,"result":{"id":...}}, and
 // pins the session (Pin) at once. An agterm older than --tint refuses the
@@ -88,8 +92,6 @@ func (a Agterm) create(ctx context.Context, s LaunchSpec, tint Tint) (ref Sessio
 		switch {
 		case s.Workspace != "":
 			args = append(args, "--workspace", s.Workspace)
-		case s.WorkspaceName != "":
-			args = append(args, "--workspace-name", s.WorkspaceName, "--create-workspace")
 		case a.Anchor != "":
 			args = append(args, "--after", a.Anchor)
 		}
@@ -238,6 +240,8 @@ func (a Agterm) workspaces(ctx context.Context, window string) ([]Workspace, err
 					Foreground      []string `json:"foreground"`
 					Cwd             string   `json:"cwd"`
 					Split           bool     `json:"split"`
+					HasSplit        bool     `json:"hasSplit"`
+					Parent          string   `json:"parent"`
 					Tint            string   `json:"tint"`
 					TintOn          []string `json:"tintOn"`
 				} `json:"sessions"`
@@ -247,57 +251,59 @@ func (a Agterm) workspaces(ctx context.Context, window string) ([]Workspace, err
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, fmt.Errorf("agterm: %s tree: unexpected result: %w", a.Bin, err)
 	}
+	// A tab is a parent when a session of the window names it as its parent:
+	// agterm closes the companions with it.
+	parents := map[string]bool{}
+	for _, w := range res.Tree.Workspaces {
+		for _, s := range w.Sessions {
+			if s.Parent != "" {
+				parents[s.Parent] = true
+			}
+		}
+	}
 	var out []Workspace
 	for _, w := range res.Tree.Workspaces {
 		ws := Workspace{ID: w.ID, Name: w.Name}
 		for _, s := range w.Sessions {
-			ws.Sessions = append(ws.Sessions, SessionRef{Launcher: "agterm", ID: s.ID, Name: s.Name, Idle: s.ForegroundShell != "", Foreground: strings.Join(s.Foreground, " "), Cwd: s.Cwd, Split: s.Split, Tint: readTint(s.Tint, s.TintOn)})
+			// A hidden split reports split false; hasSplit says a second pane
+			// exists, shown or hidden.
+			ws.Sessions = append(ws.Sessions, SessionRef{Launcher: "agterm", ID: s.ID, Name: s.Name, Idle: s.ForegroundShell != "", Foreground: strings.Join(s.Foreground, " "), Cwd: s.Cwd, Split: s.Split || s.HasSplit, Companions: parents[s.ID], Tint: readTint(s.Tint, s.TintOn)})
 		}
 		out = append(out, ws)
 	}
 	return out, nil
 }
 
-// Sessions returns the sessions of the workspace called workspaceName (none
-// when there is no such workspace), from one Workspaces read.
+// ErrPartial: a listing read some of agterm's windows but not all. The
+// sessions read come with it; a session not among them is not known, never
+// gone, so nothing is closed, dropped or reopened because it is missing.
+var ErrPartial = errors.New("not every agterm window was read")
+
+// Sessions returns the sessions of every workspace of every open agterm
+// window: under agterm a recorded tab is found by its id wherever it is, so
+// workspaceName (the project's saved workspace, a label only) narrows
+// nothing. When a window could not be read, the sessions read come with an
+// error matching ErrPartial; nothing read at all is a plain error.
 func (a Agterm) Sessions(ctx context.Context, workspaceName string) ([]SessionRef, error) {
-	wss, err := a.Workspaces(ctx)
+	wss, err := a.AllWorkspaces(ctx)
+	if err != nil && !errors.Is(err, ErrPartial) {
+		return nil, err
+	}
+	return flatten(wss), err
+}
+
+// AllWorkspaces reads the workspaces of every open agterm window. When a
+// window, or the window list, could not be read, the workspaces read come
+// with an error matching ErrPartial; nothing read at all is a plain error.
+func (a Agterm) AllWorkspaces(ctx context.Context) ([]Workspace, error) {
+	wss, complete, why, err := a.allWorkspaces(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var refs []SessionRef
-	for _, w := range wss {
-		if w.Name == workspaceName {
-			refs = append(refs, w.Sessions...)
-		}
+	if !complete {
+		return wss, fmt.Errorf("agterm: %w: %v", ErrPartial, why)
 	}
-	return refs, nil
-}
-
-// Move runs: agtermctl session move WORKSPACE_ID --target SESSION_ID --json.
-func (a Agterm) Move(ctx context.Context, sessionID, workspaceID string) error {
-	if _, err := a.call(ctx, "session move", "session", "move", workspaceID, "--target", sessionID, "--json"); err != nil {
-		return fmt.Errorf("agterm: %w", err)
-	}
-	return nil
-}
-
-// WorkspaceNew runs: agtermctl workspace new --json -- NAME (a name that
-// starts with a dash is not read as a flag), and returns the new
-// workspace's id from the response, {"ok":true,"result":{"id":...}}
-// (verified live).
-func (a Agterm) WorkspaceNew(ctx context.Context, name string) (string, error) {
-	raw, err := a.call(ctx, "workspace new", "workspace", "new", "--json", "--", name)
-	if err != nil {
-		return "", fmt.Errorf("agterm: %w", err)
-	}
-	var res struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(raw, &res); err != nil || res.ID == "" {
-		return "", fmt.Errorf("agterm: %s workspace new returned no workspace id", a.Bin)
-	}
-	return res.ID, nil
+	return wss, nil
 }
 
 var _ Reuser = Agterm{}

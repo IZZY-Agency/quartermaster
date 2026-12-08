@@ -3,6 +3,7 @@ package up
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +22,7 @@ type hereFake struct {
 	panes    int
 	paneSess string
 	calls    []string
-	failMove bool
+	wssErr   error // what the listing answers beside wss (a partial read)
 	failPin  bool
 	notQM    bool // the tmux pane's foreground is not qm
 	recs     []route.Record
@@ -34,18 +35,7 @@ const hereArgv = "qm up --here"
 func (f *hereFake) term(agtermID, tmuxPane, prefer string) HereTerm {
 	return HereTerm{
 		AgtermSession: agtermID, TmuxPane: tmuxPane, Prefer: prefer,
-		Workspaces: func(context.Context) ([]launch.Workspace, error) { return f.wss, nil },
-		NewWorkspace: func(_ context.Context, name string) (string, error) {
-			f.calls = append(f.calls, "workspace new "+name)
-			return "ws-new", nil
-		},
-		Move: func(_ context.Context, id, ws string) error {
-			f.calls = append(f.calls, "move "+id+" "+ws)
-			if f.failMove {
-				return errors.New("move refused")
-			}
-			return nil
-		},
+		Workspaces: func(context.Context) ([]launch.Workspace, error) { return f.wss, f.wssErr },
 		Pin: func(_ context.Context, id string) error {
 			f.calls = append(f.calls, "pin "+id)
 			if f.failPin {
@@ -94,25 +84,55 @@ func TestHereAgtermTabInProjectWorkspaceIsRecordedAndPinned(t *testing.T) {
 	}
 }
 
-func TestHereAgtermTabElsewhereIsMovedIntoTheWorkspace(t *testing.T) {
-	f := &hereFake{wss: []launch.Workspace{
-		{ID: "w0", Name: "scratch", Sessions: tab("t1")},
-		{ID: "w1", Name: "repo", Sessions: tab("t9")},
-	}}
+// Under agterm the tab stays in the workspace it is open in: no move, and no
+// workspace is created, whichever workspace that is.
+func TestHereAgtermTabStaysInTheWorkspaceItIsIn(t *testing.T) {
+	theirs := Project{ID: "other-70d61259", Root: "/r/other", Workspace: "theirs"}
+	for name, tc := range map[string]struct {
+		wss   []launch.Workspace
+		all   []Project
+		first bool
+	}{
+		"another workspace than the saved one":      {wss: []launch.Workspace{{ID: "w0", Name: "scratch", Sessions: tab("t1")}, {ID: "w1", Name: "repo", Sessions: tab("t9")}}},
+		"no workspace of the saved name, first run": {wss: []launch.Workspace{{ID: "w0", Name: "scratch", Sessions: tab("t1")}}, first: true},
+		"the workspace another project saved":       {wss: []launch.Workspace{{ID: "w9", Name: "theirs", Sessions: tab("t1")}, {ID: "w1", Name: "repo"}}, all: []Project{theirs}},
+		"two workspaces of the saved name":          {wss: []launch.Workspace{{ID: "w0", Name: "scratch", Sessions: tab("t1")}, {ID: "w1", Name: "repo"}, {ID: "w2", Name: "repo"}}},
+		"one of two workspaces of one name":         {wss: []launch.Workspace{{ID: "w1", Name: "repo", Sessions: tab("t1")}, {ID: "w2", Name: "repo"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &hereFake{wss: tc.wss, all: tc.all}
+			p := hereProject()
+			ref, note := f.term("t1", "", "agterm").Resolve(context.Background(), p, []string{"c1"}, tc.first)
+			want := launch.SessionRef{Launcher: "agterm", ID: "t1", Name: "tab t1", Adopted: true}
+			if ref != want || note != "" {
+				t.Errorf("ref %+v note %q, want %+v", ref, note, want)
+			}
+			if !slices.Equal(f.calls, []string{"pin t1"}) {
+				t.Errorf("calls = %v, want only the pin: no move, no workspace created", f.calls)
+			}
+			if p.Workspace != "repo" {
+				t.Errorf("saved workspace changed to %q", p.Workspace)
+			}
+		})
+	}
+}
+
+// A tab found in a window read is taken even when another window was not read.
+func TestHereAgtermTabFoundInAPartialListingIsTaken(t *testing.T) {
+	f := &hereFake{wss: []launch.Workspace{{ID: "w0", Name: "scratch", Sessions: tab("t1")}}, wssErr: fmt.Errorf("agterm: %w: window x was not read", launch.ErrPartial)}
 	ref, note := f.term("t1", "", "agterm").Resolve(context.Background(), hereProject(), []string{"c1"}, false)
 	if ref.ID != "t1" || note != "" {
 		t.Errorf("ref %+v note %q", ref, note)
 	}
-	if !slices.Equal(f.calls, []string{"move t1 w1", "pin t1"}) {
-		t.Errorf("calls = %v, want the move into w1 then the pin", f.calls)
-	}
 }
 
-func TestHereAgtermCreatesTheWorkspaceWhenMissing(t *testing.T) {
-	f := &hereFake{wss: []launch.Workspace{{ID: "w0", Name: "scratch", Sessions: tab("t1")}}}
-	ref, _ := f.term("t1", "", "agterm").Resolve(context.Background(), hereProject(), []string{"c1"}, true)
-	if ref.ID != "t1" || !slices.Equal(f.calls, []string{"workspace new repo", "move t1 ws-new", "pin t1"}) {
-		t.Errorf("ref %+v calls %v", ref, f.calls)
+// A tab not found while a window was not read is not recorded, and the note
+// says why.
+func TestHereAgtermTabNotFoundInAPartialListingIsNotTaken(t *testing.T) {
+	f := &hereFake{wss: []launch.Workspace{{ID: "w0", Name: "scratch", Sessions: tab("t9")}}, wssErr: fmt.Errorf("agterm: %w: window x was not read", launch.ErrPartial)}
+	ref, note := f.term("t1", "", "agterm").Resolve(context.Background(), hereProject(), []string{"c1"}, false)
+	if ref.ID != "" || !strings.Contains(note, "window x was not read") || len(f.calls) != 0 {
+		t.Errorf("ref %+v note %q calls %v", ref, note, f.calls)
 	}
 }
 
@@ -125,10 +145,6 @@ func TestHereAgtermRefusals(t *testing.T) {
 		tab  string
 		want string
 	}{
-		"another project's workspace": {
-			wss: []launch.Workspace{{ID: "w9", Name: "theirs", Sessions: tab("t1")}, {ID: "w1", Name: "repo"}},
-			all: []Project{other}, tab: "t1", want: "another qm up project",
-		},
 		"another project's tab": {
 			wss: []launch.Workspace{{ID: "w0", Name: "scratch", Sessions: tab("tX")}, {ID: "w1", Name: "repo"}},
 			all: []Project{other}, tab: "tX", want: "recorded for another session",
@@ -136,10 +152,6 @@ func TestHereAgtermRefusals(t *testing.T) {
 		"another session of this project": {
 			wss: []launch.Workspace{{ID: "w0", Name: "scratch", Sessions: tab("tW")}, {ID: "w1", Name: "repo"}},
 			all: []Project{mine}, tab: "tW", want: "recorded for another session",
-		},
-		"several workspaces of the name": {
-			wss: []launch.Workspace{{ID: "w0", Name: "scratch", Sessions: tab("t1")}, {ID: "w1", Name: "repo"}, {ID: "w2", Name: "repo"}},
-			tab: "t1", want: "2 workspaces named repo",
 		},
 		"tab not listed": {
 			wss: []launch.Workspace{{ID: "w1", Name: "repo", Sessions: tab("t9")}},
@@ -164,10 +176,8 @@ func TestHereAgtermRefusals(t *testing.T) {
 			if ref.ID != "" || !strings.Contains(note, tc.want) {
 				t.Errorf("ref %+v note %q, want no ref and a note with %q", ref, note, tc.want)
 			}
-			for _, c := range f.calls {
-				if strings.HasPrefix(c, "move") || strings.HasPrefix(c, "workspace new") {
-					t.Errorf("refused tab still acted on: %v", f.calls)
-				}
+			if len(f.calls) != 0 {
+				t.Errorf("refused tab still acted on: %v", f.calls)
 			}
 		})
 	}
@@ -190,14 +200,6 @@ func TestHereAgtermTabRecordedForTheCoordinatorsOwnSessionIsFine(t *testing.T) {
 	ref, note := f.term("t1", "", "agterm").Resolve(context.Background(), hereProject(), []string{"c1", "c0"}, false)
 	if ref.ID != "t1" || note != "" {
 		t.Errorf("ref %+v note %q: the coordinator's earlier session's tab is the coordinator's", ref, note)
-	}
-}
-
-func TestHereAgtermMoveFailureRecordsNothing(t *testing.T) {
-	f := &hereFake{wss: []launch.Workspace{{ID: "w0", Name: "scratch", Sessions: tab("t1")}, {ID: "w1", Name: "repo"}}, failMove: true}
-	ref, note := f.term("t1", "", "agterm").Resolve(context.Background(), hereProject(), []string{"c1"}, false)
-	if ref.ID != "" || !strings.Contains(note, "move refused") {
-		t.Errorf("ref %+v note %q", ref, note)
 	}
 }
 

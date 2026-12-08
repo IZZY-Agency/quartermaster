@@ -36,9 +36,9 @@ func TestRenderKeepsNamesOnTheirLine(t *testing.T) {
 
 	adopt := func(s string) AdoptPlan {
 		return AdoptPlan{
-			Moves: []AdoptMove{{Name: s, SessionID: s, From: s, To: s}},
-			Left:  []AdoptCandidate{{Name: s, SessionID: s, Cwd: s, Subfolder: true}, {Name: s, SessionID: s}},
-			Notes: []string{s},
+			Project: Project{ID: s, Root: s, Workspace: s},
+			Left:    []AdoptCandidate{{Name: s, SessionID: s, Cwd: s, Subfolder: true}, {Name: s, SessionID: s}},
+			Notes:   []string{s},
 		}
 	}
 	checkPlain(t, "adopt plan", RenderAdopt(adopt(bad)), strings.Count(RenderAdopt(adopt("a")), "\n"))

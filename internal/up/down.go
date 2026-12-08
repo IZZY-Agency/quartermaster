@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -18,8 +19,11 @@ import (
 // Terminals lists and closes terminal sessions by launcher (agterm, tmux),
 // whichever launcher qm would pick now.
 type Terminals interface {
-	// Sessions lists the sessions of launcher's workspace (agterm) or tmux
-	// session called workspaceName.
+	// Sessions lists launcher's sessions: under agterm every tab of every
+	// window (workspaceName, the project's saved workspace, is a label
+	// there), with an error matching launch.ErrPartial beside the tabs read
+	// when a window was not read; under tmux the windows of the tmux session
+	// called workspaceName.
 	Sessions(ctx context.Context, launcher, workspaceName string) ([]launch.SessionRef, error)
 	// PaneRuns says whether listed tmux window ref (of one pane) runs
 	// session sessionID's process in its foreground.
@@ -63,13 +67,16 @@ func untint(ctx context.Context, terms Terminals, refs map[string]launch.Session
 // session (finished, untrusted) that still has a recorded terminal session
 // is closed too, with no Record.
 //
-// Before closing, Down lists the project's workspace (agterm) or tmux
-// session once per launcher and again right before each close, and closes only a recorded session still in
-// it, through the listed ref: a tmux window id restarts with the server, so
-// an id alone may name a window of another tmux session. A recorded session
-// the listing no longer shows is dropped from p.Sessions, whatever session
-// it belongs to. A listing that fails closes nothing of that launcher (the
-// Outcome's Err). A session the launcher says is gone (launch.ErrGone) is
+// Before closing, Down lists agterm's tabs (in every window: a tab is found
+// by its id wherever it is) or the project's tmux session once per launcher
+// and again right before each close, and closes only a recorded session
+// still listed, through the listed ref: a tmux window id restarts with the
+// server, so an id alone may name a window of another tmux session. A
+// recorded session the listing no longer shows is dropped from p.Sessions,
+// whatever session it belongs to. A listing that fails closes nothing of
+// that launcher (the Outcome's Err). A partial agterm listing (a window not
+// read) closes the tabs it shows; one it does not show is not known, never
+// gone: it is neither closed nor dropped, and the Outcome's Err says why. A session the launcher says is gone (launch.ErrGone) is
 // not an error; a failed close is the Outcome's Err and the rest go on. A
 // closed session is dropped from p.Sessions. A nil terms closes nothing.
 //
@@ -94,8 +101,24 @@ func untint(ctx context.Context, terms Terminals, refs map[string]launch.Session
 // when it was closed or failed to close.
 func Down(ctx context.Context, p *Project, steps []Step, terms Terminals, keepOpen bool) []Outcome {
 	now := time.Now().UTC()
+	before := p.earlierCloses(steps) // for a tab not known, which keeps its marker
 	p.markClosed(steps, now, !keepOpen && terms != nil)
 	p.DownAt = now
+	// agterm is listed before the first save, so a tab not known (a partial
+	// listing does not show it) never gets this run's marker, even when qm
+	// is interrupted before the closes. tmux is listed where it always was,
+	// after the save.
+	var listed map[string]map[string]launch.SessionRef
+	var listErr map[string]error
+	if !keepOpen && terms != nil {
+		var partial map[string]map[string]launch.SessionRef
+		listed, listErr, partial = listRecorded(ctx, p, terms, func(l string) bool { return l == "agterm" })
+		for id, ref := range p.Sessions {
+			if notKnownRef(ref, partial) {
+				p.keepMarker(id, before)
+			}
+		}
+	}
 	var outs []Outcome
 	for _, s := range steps {
 		if s.Action == Skip {
@@ -122,7 +145,9 @@ func Down(ctx context.Context, p *Project, steps []Step, terms Terminals, keepOp
 	if keepOpen {
 		return outs
 	}
-	listed, listErr := listRecorded(ctx, p, terms)
+	others, othersErr, _ := listRecorded(ctx, p, terms, func(l string) bool { return l != "agterm" })
+	maps.Copy(listed, others)
+	maps.Copy(listErr, othersErr)
 	// A tmux window moved to another session or renamed by hand is no longer
 	// listed as the recorded one: it is left open, and said so.
 	moved := map[string]launch.SessionRef{}
@@ -158,7 +183,7 @@ func Down(ctx context.Context, p *Project, steps []Step, terms Terminals, keepOp
 			continue
 		}
 		if err := listErr[ref.Launcher]; err != nil {
-			outs[i].Err = errors.Join(outs[i].Err, fmt.Errorf("%s: %s %s not closed: the workspace %s was not listed: %w", outs[i].Step.Name, ref.Launcher, ref.ID, p.Workspace, err))
+			outs[i].Err = errors.Join(outs[i].Err, fmt.Errorf("%s: %s %s not closed: %s: %w", outs[i].Step.Name, ref.Launcher, ref.ID, notListed(p, ref, err, false), err))
 			continue
 		}
 		// The workspace is listed again right before this close (as qm up
@@ -167,7 +192,12 @@ func Down(ctx context.Context, p *Project, steps []Step, terms Terminals, keepOp
 		// the window. A window that is no longer the recorded one is gone.
 		l, found, err := relisted(ctx, p, ref, terms)
 		if err != nil {
-			outs[i].Err = errors.Join(outs[i].Err, fmt.Errorf("%s: %s %s not closed: the workspace %s was not listed again: %w", outs[i].Step.Name, ref.Launcher, ref.ID, p.Workspace, err))
+			outs[i].Err = errors.Join(outs[i].Err, fmt.Errorf("%s: %s %s not closed: %s: %w", outs[i].Step.Name, ref.Launcher, ref.ID, notListed(p, ref, err, true), err))
+			if errors.Is(err, launch.ErrPartial) {
+				// Not known: it is not recorded as closed by this qm down.
+				p.keepMarker(id, before)
+				changed = true
+			}
 			continue
 		}
 		if !found {
@@ -277,6 +307,47 @@ func (p *Project) markClosed(steps []Step, now time.Time, closes bool) {
 	}
 }
 
+// earlierCloses are the close markers p had before this qm down, by session
+// id, for the steps about to be recorded: p.Closed, or for the state of an
+// older qm (DownAt and no Closed) DownAt for each session started before it,
+// as closedByDown reads them.
+func (p *Project) earlierCloses(steps []Step) map[string]time.Time {
+	if p.Closed != nil || p.DownAt.IsZero() {
+		return maps.Clone(p.Closed)
+	}
+	out := map[string]time.Time{}
+	for _, s := range steps {
+		if !s.Started.After(p.DownAt) {
+			out[s.SessionID] = p.DownAt
+		}
+	}
+	return out
+}
+
+// keepMarker gives session id the close marker it had before this qm down
+// (before), none when it had none: its tab is not known, so this run does
+// not record it as closed.
+func (p *Project) keepMarker(id string, before map[string]time.Time) {
+	if at, had := before[id]; had {
+		p.Closed[id] = at
+	} else {
+		delete(p.Closed, id)
+	}
+}
+
+// notKnownRef says whether recorded agterm tab ref is not known after the
+// first listing: a partial listing (a window not read) does not show it. A
+// listing that failed outright keeps the rule qm down always had: a session
+// known not to run is recorded as closed (closed_test.go, "no listing").
+func notKnownRef(ref launch.SessionRef, partial map[string]map[string]launch.SessionRef) bool {
+	if ref.Launcher != "agterm" || ref.ID == "" {
+		return false
+	}
+	byID, ok := partial[ref.Launcher]
+	_, shown := byID[ref.ID]
+	return ok && !shown
+}
+
 // ClearDown forgets what qm down recorded, for a qm up that restores p. It
 // reports whether there was anything to forget, which the caller then saves.
 func (p *Project) ClearDown() bool {
@@ -285,12 +356,13 @@ func (p *Project) ClearDown() bool {
 	return had
 }
 
-// relisted lists recorded session rec's workspace again and returns the
+// relisted lists recorded session rec's launcher again and returns the
 // listed window that is rec (same id, and for tmux the same name), found false
-// when none is.
+// when none is. A partial agterm listing that does not show rec is its error
+// (matching launch.ErrPartial): rec is not known, never gone.
 func relisted(ctx context.Context, p *Project, rec launch.SessionRef, terms Terminals) (l launch.SessionRef, found bool, err error) {
 	refs, err := terms.Sessions(ctx, rec.Launcher, p.Workspace)
-	if err != nil {
+	if err != nil && !errors.Is(err, launch.ErrPartial) {
 		return l, false, err
 	}
 	for _, r := range refs {
@@ -299,7 +371,24 @@ func relisted(ctx context.Context, p *Project, rec launch.SessionRef, terms Term
 			return r, true, nil
 		}
 	}
-	return l, false, nil
+	return l, false, err
+}
+
+// notListed says why recorded session rec could not be looked for (err, from
+// its launcher's listing; again: the listing right before its close): agterm
+// not read, or the tab not among the windows read; the tmux session not read.
+func notListed(p *Project, rec launch.SessionRef, err error, again bool) string {
+	switch {
+	case rec.Launcher == "tmux" && again:
+		return "the workspace " + p.Workspace + " was not listed again"
+	case rec.Launcher == "tmux":
+		return "the workspace " + p.Workspace + " was not listed"
+	case errors.Is(err, launch.ErrPartial):
+		return "not found, and not every agterm window was read, so whether it is still open is not known"
+	case again:
+		return rec.Launcher + " was not listed again"
+	}
+	return rec.Launcher + " was not listed"
 }
 
 // LeftOpen is the warning on a terminal session qm down leaves open.
@@ -334,22 +423,53 @@ func movedWhy(ctx context.Context, finder any, workspace string, rec launch.Sess
 	return launch.Moved(rec, places)
 }
 
-// DownListing lists the project's workspace once per launcher its recorded
-// sessions ran in, as Down does, for showing what Down will do: the listed
-// sessions by launcher and id (a launcher whose listing failed is absent).
+// DownListing lists once each launcher the project's recorded sessions ran
+// in, as Down does, for showing what Down will do: the listed sessions by
+// launcher and id (a launcher whose listing failed is absent). A partial
+// agterm listing gives the tabs it shows, and each recorded tab it does not
+// show as not known (WillClose says so); so does each recorded tab of an
+// agterm whose listing failed, which Down does not close.
 func DownListing(ctx context.Context, p *Project, terms Terminals) map[string]map[string]launch.SessionRef {
-	listed, _ := listRecorded(ctx, p, terms)
+	listed, failed, partial := listRecorded(ctx, p, terms, nil)
+	if err := failed["agterm"]; err != nil {
+		byID := map[string]launch.SessionRef{}
+		for _, ref := range p.Sessions {
+			if ref.Launcher == "agterm" && ref.ID != "" {
+				byID[ref.ID] = launch.SessionRef{Launcher: "agterm", ID: ref.ID, Name: ref.Name, Warning: "not known: agterm was not listed (" + err.Error() + ")"}
+			}
+		}
+		listed["agterm"] = byID
+	}
+	for l, byID := range partial {
+		for _, ref := range p.Sessions {
+			if _, seen := byID[ref.ID]; ref.Launcher == l && ref.ID != "" && !seen {
+				byID[ref.ID] = launch.SessionRef{Launcher: l, ID: ref.ID, Name: ref.Name, Warning: notKnown}
+			}
+		}
+		listed[l] = byID
+	}
 	return listed
 }
 
+// notKnown marks, in DownListing, a recorded tab a partial listing did not
+// show.
+const notKnown = "not known: not every agterm window was read, so whether it is still open is not known"
+
 // WillClose says what Down does with session ref of step s, given listed
 // from DownListing: true when it closes it; false with why when it does not.
+// It is a preview, read before qm down asks: Down lists again and checks
+// each tab right before its close, so a tab can still change between the two
+// (a window reopened, a pane split meanwhile), and Down acts on what it reads
+// then, not on what was shown.
 func WillClose(s Step, ref launch.SessionRef, listed map[string]map[string]launch.SessionRef) (bool, string) {
 	byID, ok := listed[ref.Launcher]
 	if !ok {
 		return true, ""
 	}
 	l, there := byID[ref.ID]
+	if there && strings.HasPrefix(l.Warning, "not known: ") {
+		return false, l.Warning
+	}
 	if there && !sameWindow(ref, l) {
 		return false, leftOpen + launch.Renamed(ref, l)
 	}
@@ -373,7 +493,7 @@ func WillClose(s Step, ref launch.SessionRef, listed map[string]map[string]launc
 // closed: closing it would end what runs beside the session. Nor is a tmux
 // window linked into another tmux session too, which would lose it.
 func closable(s Step, l launch.SessionRef) bool {
-	if l.Launcher == "agterm" && l.Split || l.Linked {
+	if l.Launcher == "agterm" && (l.Split || l.Companions) || l.Linked {
 		return false
 	}
 	if s.Action != Leave {
@@ -418,19 +538,23 @@ func RunsOther(l launch.SessionRef, ids []string, cwd string, live bool) bool {
 	return cwd == "" || l.Cwd == "" || realPath(l.Cwd) != realPath(cwd)
 }
 
-// listRecorded lists the project's workspace once for each launcher a
-// recorded session of p ran in: the listed sessions by launcher and id, and
-// the listings that failed.
-func listRecorded(ctx context.Context, p *Project, terms Terminals) (map[string]map[string]launch.SessionRef, map[string]error) {
-	listed := map[string]map[string]launch.SessionRef{}
-	failed := map[string]error{}
+// listRecorded lists once each launcher a recorded session of p ran in (of
+// them, those of says yes to; nil: all): the
+// listed sessions by launcher and id, the listings that failed, and the
+// partial agterm listings apart (what they do not show is not known, so
+// nothing is dropped by them, and each tab is looked for again right before
+// its close).
+func listRecorded(ctx context.Context, p *Project, terms Terminals, of func(launcher string) bool) (listed map[string]map[string]launch.SessionRef, failed map[string]error, partial map[string]map[string]launch.SessionRef) {
+	listed = map[string]map[string]launch.SessionRef{}
+	failed = map[string]error{}
+	partial = map[string]map[string]launch.SessionRef{}
 	for _, ref := range p.Sessions {
 		l := ref.Launcher
-		if ref.ID == "" || listed[l] != nil || failed[l] != nil {
+		if ref.ID == "" || listed[l] != nil || failed[l] != nil || partial[l] != nil || of != nil && !of(l) {
 			continue
 		}
 		refs, err := terms.Sessions(ctx, l, p.Workspace)
-		if err != nil {
+		if err != nil && !errors.Is(err, launch.ErrPartial) {
 			failed[l] = err
 			continue
 		}
@@ -441,9 +565,13 @@ func listRecorded(ctx context.Context, p *Project, terms Terminals) (map[string]
 				byID[r.ID] = r
 			}
 		}
+		if err != nil {
+			partial[l] = byID
+			continue
+		}
 		listed[l] = byID
 	}
-	return listed, failed
+	return listed, failed, partial
 }
 
 // pruneUnlisted drops from p.Sessions (remembering it in p.Dropped) every
@@ -467,6 +595,13 @@ func pruneUnlisted(p *Project, listed map[string]map[string]launch.SessionRef, k
 // sameWindow says whether listed session l is the recorded session rec. A
 // tmux window id restarts with the tmux server, so an id may name another
 // window by now: a tmux window is the same only with the same name too.
+// SameTerminal says whether recorded terminal sessions a and b are one: the
+// same launcher and id, and for a tmux window, whose id restarts with the
+// server, the same name.
+func SameTerminal(a, b launch.SessionRef) bool {
+	return a.Launcher == b.Launcher && sameWindow(a, b)
+}
+
 func sameWindow(rec, l launch.SessionRef) bool {
 	if rec.ID != l.ID {
 		return false

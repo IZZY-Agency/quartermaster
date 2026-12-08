@@ -56,7 +56,10 @@ const upUsage = `usage:
              qm up, else the one session in the project root that no worker
              Record names. On a project with state: adopt running sessions
              it does not hold as workers (it asks which; with --yes or no
-             terminal only the ones a worker Record names), restart nothing
+             terminal only the ones a worker Record names), restart nothing.
+             In agterm a tab adopted stays in its workspace (found by its id,
+             never moved); in tmux the coordinator's tmux session is the
+             project's
   --adopt-coordinator ID
              first run: adopt the session with this id (or a unique prefix)
              as the coordinator; implies --adopt
@@ -66,13 +69,19 @@ const upUsage = `usage:
              and the state saved: qm is replaced by it, and qm down closes
              this tab last. Needs a terminal; only when a coordinator starts
              (a first run, or a restore that resumes or restarts it). The
-             config's up.coordinator_tab "here" does the same
+             config's up.coordinator_tab "here" does the same. Under agterm
+             the tab stays in the workspace it is in
   --new-tab  start the coordinator in a new tab (the default), whatever the
              config says
   --         what follows is the coordinator's claude arguments, replacing the
              saved ones (leave it out to keep them); qm up sets --resume,
              --continue, --session-id, --name and --print itself, so they are
              refused
+
+Under agterm a project has no workspace of its own: qm up never moves a tab
+or creates a workspace. New tabs (the coordinator's, the workers') open right
+after the tab qm up runs in, and a recorded tab is found by its id in every
+workspace of every window. Under tmux the project is a tmux session.
 `
 
 func init() {
@@ -106,7 +115,7 @@ var (
 	// this run is not agterm (a live session's recorded ref still is).
 	upAgtermPin = launch.Agterm{Bin: "agtermctl", Run: launch.Exec}.Pin
 	// upTmuxWindow is the tmux window holding pane (TMUX_PANE).
-	// upAgtermCtl and upTmuxCtl list, move and pin terminal sessions for an
+	// upAgtermCtl and upTmuxCtl list and pin terminal sessions for an
 	// adoption, whatever launcher was picked.
 	upAgtermCtl = launch.Agterm{Bin: "agtermctl", Run: launch.Exec}
 	upTmuxCtl   = launch.Tmux{Bin: "tmux", Run: launch.Exec}
@@ -452,6 +461,11 @@ func upRunLocked(o upOptions, cfg config.Config, stdout, stderr io.Writer) error
 		if o.argsGiven || o.full {
 			return fmt.Errorf("%w: on a project with state, --adopt adopts workers only: it does not go with --full or coordinator arguments after --", errUsage)
 		}
+		if !o.dryRun {
+			if err := upRenameLabel(&p, nil, recs, stdout); err != nil {
+				return err
+			}
+		}
 		return spawnsResult(upAdoptLater(&p, recs, o, upDeps(nil, running, exe, cfg), stdout, stderr), spawnsOK)
 	}
 	l, pickErr := upPick(choice)
@@ -480,6 +494,9 @@ func upRunLocked(o upOptions, cfg config.Config, stdout, stderr io.Writer) error
 	printNotes(stdout, recovered)
 	if recErr != nil {
 		printErr(stderr, "qm up", recErr)
+	}
+	if err := upRenameLabel(&p, l, recs, stdout); err != nil {
+		return err
 	}
 	if err := upRestore(&p, recs, o, d, pickErr, stdout, stderr); err != nil {
 		return err
@@ -540,7 +557,7 @@ func upHere(l launch.Launcher) func(context.Context, *up.Project, []string, bool
 		AgtermSession: upEnv("AGTERM_SESSION_ID"), TmuxPane: upEnv("TMUX_PANE"), Prefer: prefer,
 		Argv:       strings.Join(upArgv, " "),
 		Cwd:        upHereCwd(),
-		Workspaces: a.Workspaces, NewWorkspace: a.WorkspaceNew, Move: a.Move, Pin: a.Pin,
+		Workspaces: a.AllWorkspaces, Pin: a.Pin,
 		PaneOf: t.PaneOf, WindowPanes: ad.WindowPanes,
 		// The pane's foreground is qm itself: its tty is qm's and qm's
 		// process group is the tty's foreground group.
@@ -572,6 +589,36 @@ func whereLine(o upOptions, would bool) string {
 		return "the coordinator " + verb + " in this tab, once the rest is done"
 	}
 	return "the coordinator " + verb + " in a new tab"
+}
+
+// upRenameLabel renames, once, the label of agterm project p to its folder's
+// name (up.RenameLabel), unless l, the launcher this run starts its sessions
+// with (nil: none, as for an adoption), is tmux, where the workspace is the
+// tmux session. Under agterm the label is the workers' name prefix: a
+// project adopted into a workspace of another name took that name.
+func upRenameLabel(p *up.Project, l launch.Launcher, recs []route.Record, stdout io.Writer) error {
+	if _, tmux := l.(launch.Tmux); tmux {
+		return nil
+	}
+	former, err := up.RenameLabel(p, up.RecordedTabs(*p, recs))
+	if err != nil {
+		return err
+	}
+	if former != "" {
+		printLine(stdout, "project %s: the workers' names now start with %s, the project folder's name, not %s; a worker named before is still found by either name", p.ID, p.Workspace, former)
+	}
+	return nil
+}
+
+// inWorkspace is " in workspace WS" under tmux, where the project is the
+// tmux session named by its workspace (the words qm always printed there);
+// "" under agterm, where a project has no workspace of its own (a tab stays
+// where it is, and new ones open after qm's own).
+func inWorkspace(l launch.Launcher, ws string) string {
+	if _, ok := l.(launch.Tmux); !ok {
+		return ""
+	}
+	return " in workspace " + ws
 }
 
 // restoreWhere is whereLine for a restore: the coordinator's earlier tab
@@ -730,10 +777,16 @@ func upStartFirst(root string, o upOptions, d up.Deps, stdout, stderr io.Writer)
 	}
 	model := up.FreshModel(args, d)
 	if o.dryRun {
-		where, line := "in a new workspace", whereLine(o, true)
+		_, tmux := d.Launcher.(launch.Tmux)
+		where, line := "in a new tab", whereLine(o, true)
+		if tmux {
+			where = "in a new workspace"
+		}
 		switch {
-		case o.here:
+		case o.here && tmux:
 			where = "in the project's workspace (under tmux, this tab's tmux session)"
+		case o.here:
+			where = "in this tab, which stays in the workspace it is in"
 		case d.Launcher == nil:
 			line = "the coordinator would start from its launch line, run in a terminal of your choice"
 		}
@@ -751,7 +804,7 @@ func upStartFirst(root string, o upOptions, d up.Deps, stdout, stderr io.Writer)
 	}
 	if err == nil && out.Here {
 		warn(stderr, out)
-		printLine(stdout, "project %s: starting coordinator %s in this tab (%s) in workspace %s%s", p.ID, out.Step.Name, hereRef(out.Ref), p.Workspace, modelSuffix(out.Model))
+		printLine(stdout, "project %s: starting coordinator %s in this tab (%s)%s%s", p.ID, out.Step.Name, hereRef(out.Ref), inWorkspace(d.Launcher, p.Workspace), modelSuffix(out.Model))
 		o.setPending(p.Root, out)
 		return nil
 	}
@@ -765,7 +818,7 @@ func upStartFirst(root string, o upOptions, d up.Deps, stdout, stderr io.Writer)
 		return err
 	}
 	warn(stderr, out)
-	printLine(stdout, "project %s: started coordinator %s (%s %s) in workspace %s%s", p.ID, out.Step.Name, out.Ref.Launcher, out.Ref.ID, p.Workspace, modelSuffix(out.Model))
+	printLine(stdout, "project %s: started coordinator %s (%s %s)%s%s", p.ID, out.Step.Name, out.Ref.Launcher, out.Ref.ID, inWorkspace(d.Launcher, p.Workspace), modelSuffix(out.Model))
 	attachHint(stdout, d.Launcher, p.Workspace, 1)
 	return nil
 }
@@ -847,7 +900,11 @@ func upRestore(p *up.Project, recs []route.Record, o upOptions, d up.Deps, pickE
 		// The config's "here" is not applied: no coordinator starts.
 		o.here, d.Here = false, nil
 	}
-	printLine(stdout, "project %s (%s), workspace %s, launcher %s", p.ID, p.Root, p.Workspace, launcherNote(d.Launcher))
+	session := ""
+	if _, ok := d.Launcher.(launch.Tmux); ok {
+		session = ", workspace " + p.Workspace
+	}
+	printLine(stdout, "project %s (%s)%s, launcher %s", p.ID, p.Root, session, launcherNote(d.Launcher))
 	_, _ = fmt.Fprint(stdout, up.Render(steps, now))
 	printNotes(stdout, notes)
 	if n := upUnheldNote(p, recs, procs); n != "" {
@@ -1372,7 +1429,8 @@ func upLabelTabs(ctx context.Context, cands []up.AdoptCandidate) {
 	if len(cands) == 0 {
 		return
 	}
-	if wss, err := upAgtermCtl.Workspaces(ctx); err == nil {
+	// Every window's tabs; a partial read labels the ones it read.
+	if wss, err := upAgtermCtl.AllWorkspaces(ctx); err == nil || errors.Is(err, launch.ErrPartial) {
 		up.LabelTabs(ctx, cands, wss, upTermOf)
 	}
 }
@@ -1531,7 +1589,7 @@ func upUnheldNote(p *up.Project, recs []route.Record, procs []claudecode.Proc) s
 func upAdoptDeps(d up.Deps, claudeDir string) up.AdoptDeps {
 	a, t := upAgtermCtl, upTmuxCtl
 	return up.AdoptDeps{
-		Workspaces: a.Workspaces, Move: a.Move, Pin: a.Pin, PaneOf: t.PaneOf,
+		Workspaces: a.AllWorkspaces, Pin: a.Pin, PaneOf: t.PaneOf,
 		TermOf:      func(pid int) (claudecode.TermEnv, error) { return upTermOf(context.Background(), pid) },
 		WindowPanes: t.WindowPanes,
 		PaneRuns: func(ctx context.Context, windowID string, pid int) (bool, error) {
@@ -1628,7 +1686,12 @@ func upAdopt(root string, all []up.Project, det up.Detected, claudeDir string, o
 		return err
 	}
 	printNotes(stdout, append(ap.Notes[planned:], tintAdopted(o.cfg, &ap)...))
-	_, err = fmt.Fprintf(stdout, "project %s: adopted coordinator %s and %d worker(s) in workspace %s; nothing restarted\n", ap.Project.ID, plain.Line(ap.Project.Coordinator.Name), len(ap.Workers), plain.Line(ap.Project.Workspace))
+	where := " in workspace " + plain.Line(ap.Project.Workspace)
+	if ap.Project.Launcher == "agterm" {
+		// The saved workspace is a label: no tab was moved into it.
+		where = ""
+	}
+	_, err = fmt.Fprintf(stdout, "project %s: adopted coordinator %s and %d worker(s)%s; nothing restarted\n", ap.Project.ID, plain.Line(ap.Project.Coordinator.Name), len(ap.Workers), where)
 	return err
 }
 

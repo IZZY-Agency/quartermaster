@@ -11,11 +11,12 @@ import (
 
 	"github.com/IZZY-Agency/quartermaster/internal/claudecode"
 	"github.com/IZZY-Agency/quartermaster/internal/config"
+	"github.com/IZZY-Agency/quartermaster/internal/launch"
 	"github.com/IZZY-Agency/quartermaster/internal/spawn"
 )
 
 // NamePrefixAuto is the value of worker.name_prefix that means the project's
-// workspace name; it is the default.
+// own name (AutoPrefix); it is the default.
 const NamePrefixAuto = "auto"
 
 // mainRoot is the folder of the main worktree of root's repository, root
@@ -43,9 +44,9 @@ func configuredPrefix(cfg config.Config, root string) (prefix string, ok bool) {
 // PrefixName is the name a worker spawned from dir gets: name with the
 // project's prefix in front, PREFIX-NAME. The prefix is, in order, the
 // project's project_name_prefix entry; else, unless worker.name_prefix is "",
-// the project's workspace name: workspace when the caller knows it (the
-// project the worker is tied to), else the one in the project's state, else
-// the base name of the main repository's folder.
+// the project's own name: workspace when the caller knows it (AutoPrefix of
+// the project the worker is tied to), else AutoPrefix of the project in
+// dir's state, else the base name of the main repository's folder.
 //
 // projectRoot is the root of the project the worker is tied to, "" when it is
 // tied to none: the configured prefix is then read from the same project
@@ -89,7 +90,7 @@ func PrefixName(cfg config.Config, dir, workspace, projectRoot, name string) (fu
 	ws := workspace
 	if ws == "" {
 		if p, ok, err := ProjectFor(dir); err == nil && ok {
-			ws = p.Workspace
+			ws = AutoPrefix(p)
 		}
 	}
 	if ws == "" {
@@ -120,18 +121,95 @@ func joinPrefix(prefix, name string) (full, why string) {
 }
 
 // Prefixes are the prefixes a worker of project p may carry: its configured
-// one and its workspace name. They are all tried when a bare name is
-// resolved, whatever the config says now, so a worker spawned under another
-// setting is still found.
+// one, its AutoPrefix (the saved workspace), and the labels qm up renamed it
+// from (FormerWorkspaces, newest first). They are all tried when a bare name
+// is resolved, whatever the config says now, so a worker spawned under
+// another setting, or before a rename, is still found.
 func Prefixes(cfg config.Config, p Project) []string {
 	var out []string
 	if c, ok := configuredPrefix(cfg, p.Root); ok && c != "" {
 		out = append(out, c)
 	}
-	if p.Workspace != "" && !slices.Contains(out, p.Workspace) {
-		out = append(out, p.Workspace)
+	names := []string{AutoPrefix(p)}
+	for i := len(p.FormerWorkspaces) - 1; i >= 0; i-- {
+		names = append(names, p.FormerWorkspaces[i])
+	}
+	for _, n := range names {
+		if n != "" && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
 	}
 	return out
+}
+
+// AutoPrefix is the prefix worker.name_prefix auto gives the workers of
+// project p: its saved workspace. Under tmux that is the project's tmux
+// session; under agterm a label, unique among the saved projects, which qm
+// up sets once to the folder's name (RenameLabel) for a project adopted into
+// a workspace of another name. It reads nothing but p, so it never changes
+// for a project until its next qm up.
+func AutoPrefix(p Project) string {
+	return p.Workspace
+}
+
+// ownLabel says whether label is a name WorkspaceName gives the project at
+// root: its folder's plain name, or that name, "-" and a non-empty start of
+// the root's hash (the forms taken when a shorter one was another
+// project's), whatever length WorkspaceName picks.
+func ownLabel(root, label string) bool {
+	plain := WorkspaceName(root, nil)
+	if label == plain {
+		return true
+	}
+	h, ok := strings.CutPrefix(label, plain+"-")
+	return ok && h != "" && strings.HasPrefix(rootHash(root), h)
+}
+
+// RenameLabel renames, once, the label of agterm project p when it is not a
+// name WorkspaceName gives p's folder (a project adopted before 0.6.3 may
+// carry the name of a workspace the user shares between projects): to
+// FreeWorkspaceName(p.Root, taken), taken being another saved project's
+// label, computed and saved under AdoptLock, as a first run names its
+// project. The former label is kept in FormerWorkspaces. It returns the
+// former label, "" when nothing was renamed. A tmux project is never
+// renamed: there the workspace is the tmux session; nor, for now, is a
+// project with a tmux window among held (its recorded terminal sessions,
+// RecordedTabs), which is in the tmux session the label names. The caller
+// holds p's Lock; p is saved.
+func RenameLabel(p *Project, held map[string]launch.SessionRef) (former string, err error) {
+	if p.Launcher != "agterm" || p.Workspace == "" || ownLabel(p.Root, p.Workspace) {
+		return "", nil
+	}
+	for _, refs := range []map[string]launch.SessionRef{held, p.Sessions} {
+		for _, ref := range refs {
+			if ref.Launcher == "tmux" {
+				return "", nil
+			}
+		}
+	}
+	unlock, err := AdoptLock()
+	if err != nil {
+		return "", fmt.Errorf("label not renamed: %w", err)
+	}
+	defer unlock()
+	all, err := All()
+	if err != nil {
+		return "", fmt.Errorf("label not renamed: %w", err)
+	}
+	name := FreeWorkspaceName(p.Root, func(n string) bool {
+		return slices.ContainsFunc(all, func(o Project) bool { return o.Root != p.Root && o.Workspace == n })
+	})
+	renamed := *p
+	renamed.Workspace = name
+	renamed.FormerWorkspaces = slices.Clone(p.FormerWorkspaces)
+	if p.Workspace != "" && !slices.Contains(renamed.FormerWorkspaces, p.Workspace) {
+		renamed.FormerWorkspaces = append(renamed.FormerWorkspaces, p.Workspace)
+	}
+	if err := Save(renamed); err != nil {
+		return "", fmt.Errorf("label not renamed: %w", err)
+	}
+	former, *p = p.Workspace, renamed
+	return former, nil
 }
 
 // NamedWorker is a worker as ResolveName reads it: its name, the name it was
@@ -175,7 +253,10 @@ func ResolveName(ws []NamedWorker, input string, prefixes []string) (full string
 	byName := map[string][]NamedWorker{}
 	for _, w := range ws {
 		meant := w.Name == input
-		if w.Name == input && (w.Base != "" && w.Base != w.Name || w.Base == "" && hasPrefix(input)) {
+		// A name of the project's form, the one the worker carries, is a full
+		// one: also when it was typed in full at spawn (Base = Name), say
+		// under a former label, beside a newer worker that has it as Base.
+		if w.Name == input && (w.Base != "" && w.Base != w.Name || hasPrefix(input)) {
 			return input, true, nil // a full name, whatever else the bare one means
 		}
 		switch {

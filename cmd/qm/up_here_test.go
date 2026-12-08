@@ -47,10 +47,19 @@ func TestUpHereRestoreStartsTheCoordinatorLastInThisTab(t *testing.T) {
 	m.worker(t, p, "w1")
 	swap(t, &upExec, func(script string) error {
 		*execd = append(*execd, script)
-		if !hasCall(m.term.calls, "session new --workspace-name proj --create-workspace --cwd "+m.root+" --name w1") {
+		// The worker's tab opens right after this one, in whatever workspace
+		// this tab is: no workspace by name.
+		if !hasCall(m.term.calls, "session new --after t-here --cwd "+m.root+" --name w1") {
 			t.Errorf("exec before the worker started: calls %v", m.term.calls)
 		}
-		if hasCall(m.term.calls, "session new --workspace-name proj --create-workspace --cwd "+m.root+" --name proj-coord") {
+		if slices.ContainsFunc(m.term.calls, func(c string) bool {
+			return strings.Contains(c, "--workspace-name") || strings.Contains(c, "workspace new") || strings.Contains(c, "session move")
+		}) {
+			t.Errorf("a workspace was named, created or moved into: %v", m.term.calls)
+		}
+		if slices.ContainsFunc(m.term.calls, func(c string) bool {
+			return strings.HasPrefix(c, "session new ") && strings.Contains(c, " --name proj-coord ")
+		}) {
 			t.Errorf("the coordinator was launched in a new tab: %v", m.term.calls)
 		}
 		after := loadProject(t, m.root)
@@ -88,8 +97,9 @@ func TestUpHereRestoreStartsTheCoordinatorLastInThisTab(t *testing.T) {
 	}
 }
 
-// A first run: the workspace is created, this tab moved into it and pinned,
-// the state saved with it, and the coordinator exec'd; no tab is opened.
+// A first run: this tab stays in the workspace it is in (none is created,
+// nothing moved) and is pinned, the state saved with it, and the coordinator
+// exec'd; no tab is opened.
 func TestUpHereFirstRun(t *testing.T) {
 	m, execd := hereMachine(t)
 	var out, errb bytes.Buffer
@@ -97,7 +107,7 @@ func TestUpHereFirstRun(t *testing.T) {
 		t.Fatalf("exit %d, stdout %q stderr %q", code, out.String(), errb.String())
 	}
 	p := loadProject(t, m.root)
-	want := []string{"workspace new --json -- " + p.Workspace, "session move w-new --target t-here --json", "session restore --none --target t-here --json"}
+	want := []string{"session restore --none --target t-here --json"}
 	if got := m.term.acted(); !slices.Equal(got, want) {
 		t.Errorf("agtermctl calls = %v, want %v", got, want)
 	}

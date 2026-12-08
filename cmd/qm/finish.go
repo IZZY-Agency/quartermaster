@@ -205,9 +205,12 @@ func finishWorker(stdout, stderr io.Writer, id, where, name string, c up.Candida
 // closeWorkerTabs closes worker name's terminal sessions tabs (by session id;
 // c is the worker, for its folder) with up.CloseFinished under the project's
 // lock, and says what it closed or left, and why. A session in idleOnly is
-// closed only in an idle shell, running or not. closed says whether it
-// closed one; failed whether a part of it failed (said on stderr). It is for
-// a worker already marked done, which stays marked whatever fails here.
+// closed only in an idle shell, running or not. tabs were read under an
+// earlier hold of the lock: a session whose tab the project no longer holds
+// now (dropped or replaced meanwhile, by a qm down or a qm up) is left
+// alone. closed says whether it closed one; failed whether a part of it
+// failed (said on stderr). It is for a worker already marked done, which
+// stays marked whatever fails here.
 func closeWorkerTabs(stdout, stderr io.Writer, id, name string, c up.Candidate, tabs map[string]launch.SessionRef, idleOnly map[string]bool) (closed, failed bool) {
 	// A session not seen running is closed only in an idle shell, which
 	// is safe whether or not it runs elsewhere.
@@ -223,6 +226,12 @@ func closeWorkerTabs(stdout, stderr io.Writer, id, name string, c up.Candidate, 
 		printErr(stderr, "qm: worker "+name+"'s terminal session not closed", errors.Join(err, errors.New("the project was not read")))
 		return false, true
 	}
+	recs, err := readUpRecords(io.Discard)
+	if err != nil {
+		printErr(stderr, "qm: worker "+name+"'s terminal session not closed: the decision log was not read", err)
+		return false, true
+	}
+	held := up.RecordedTabs(p, recs)
 	ctx, cancel := context.WithTimeout(context.Background(), finishStepTimeout)
 	defer cancel()
 	for _, s := range slices.Sorted(maps.Keys(tabs)) {
@@ -230,6 +239,11 @@ func closeWorkerTabs(stdout, stderr io.Writer, id, name string, c up.Candidate, 
 		if ref.ID == "" {
 			continue
 		}
+		if h, ok := held[s]; !ok || !up.SameTerminal(ref, h) {
+			printLine(stdout, "worker %s: its %s %s is left alone: the project no longer holds it for this worker", name, ref.Launcher, ref.ID)
+			continue
+		}
+		ref = held[s] // as the project records it now
 		step := up.Step{Candidate: c, Action: up.Skip}
 		step.SessionID = s
 		// A running session is closed in the tab that runs it.

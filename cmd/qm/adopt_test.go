@@ -251,8 +251,11 @@ func TestUpAdoptAsks(t *testing.T) {
 	if !ok || p.Coordinator.ID != adoptCoordID || !p.Coordinator.Adopted || p.Adopted[adoptHandID].Name != "w-hand" {
 		t.Fatalf("state %+v", p)
 	}
-	if p.Sessions[adoptCoordID].ID != "s-c" || p.Workspace != "proj" {
+	if p.Sessions[adoptCoordID].ID != "s-c" || p.Workspace != up.WorkspaceName(m.root, nil) {
 		t.Fatalf("terminal %+v, workspace %s", p.Sessions, p.Workspace)
+	}
+	if !strings.Contains(out, "adopted coordinator proj-coord and 1 worker(s); nothing restarted") {
+		t.Fatalf("output:\n%s", out)
 	}
 	if len(m.term.calls) != 0 {
 		t.Fatalf("a session was started: %q", m.term.calls)
