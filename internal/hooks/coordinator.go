@@ -256,7 +256,7 @@ func removeIfStill(path string, age time.Duration) {
 
 // agentReviewDetail is the Detail of the review Record an Agent review logs:
 // its verdict and findings are not known to qm.
-const agentReviewDetail = `{"verdict":"agent","p1":0,"p2":0,"p3":0}`
+const agentReviewDetail = `{"verdict":"` + reviewin.AgentVerdict + `","p1":0,"p2":0,"p3":0}`
 
 // errNoReviewDiff: qm cannot size the review from cwd. cwd is not in a git
 // repository, the repository has no base (reviewin.Base), cwd is on the

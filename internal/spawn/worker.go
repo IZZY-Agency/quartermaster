@@ -105,6 +105,9 @@ type Result struct {
 	// default colour is used.
 	Tint     launch.Tint
 	TintNote string
+	// LimitNote, in a dry run of a review session only, says that the round
+	// limit would refuse the spawn (reviewin.LimitError.Preview).
+	LimitNote string
 }
 
 // ErrInput marks bad input: the request, or a routing input route rejects.
@@ -163,9 +166,20 @@ func Worker(ctx context.Context, req WorkerRequest, deps Deps) (Result, error) {
 	if err != nil {
 		return res, err
 	}
+	// A review session is a review round: past the round limit it is refused
+	// as qm spawn review is, before Jev is asked.
+	if req.Type == "review" {
+		if res.LimitNote, err = checkRoundLimit(req, deps); err != nil {
+			return res, err
+		}
+	}
 	d, round, err := Route(ctx, req, repo, deps)
 	if err != nil {
 		return res, err
+	}
+	// Said, not acted on: the pick and the launch are the same without it.
+	if deps.Config.HandoffWarning() {
+		d.HandoffWarning = route.HandoffSignal(d, req.Type, req.Size)
 	}
 	// Set at once: the judgment's errors are told whatever fails after it.
 	res.Decision = d
@@ -201,7 +215,7 @@ func Worker(ctx context.Context, req WorkerRequest, deps Deps) (Result, error) {
 		attended = &a
 	}
 	d.Attended = attended
-	p.Quiet = QuietIn(l, *attended)
+	p.Quiet, p.Attended = QuietIn(l, *attended), *attended
 	p.Launch = inst.Launcher()
 	d.Profile = &p
 	d.Reasons = append(append(d.Reasons, notes...), why)
@@ -426,6 +440,29 @@ func Route(ctx context.Context, req WorkerRequest, repo string, deps Deps) (rout
 		d.Table = &t
 	}
 	return d, round, nil
+}
+
+// checkRoundLimit is the round limit's verdict on the round of a review
+// session: that of the branch checked out in req.Cwd (reviewin.RoundsAt).
+// Past the limit, with no go, it is a *reviewin.LimitError; a dry run is not
+// refused, and gets the note that says it would be. A bad review.round_limit
+// leaves the default in force (qm spawn says so); with no limit nothing is
+// counted.
+func checkRoundLimit(req WorkerRequest, deps Deps) (note string, err error) {
+	limit, _ := deps.Config.RoundLimit()
+	if limit == 0 {
+		return "", nil
+	}
+	rounds, err := reviewin.RoundsAt(req.Cwd)
+	if err != nil {
+		return "", fmt.Errorf("counting the review rounds for the round limit: %w", err)
+	}
+	err = reviewin.CheckLimit(rounds, limit, deps.Getenv("QM_ROLE") != "")
+	var refused *reviewin.LimitError
+	if req.DryRun && errors.As(err, &refused) {
+		return refused.Preview("qm spawn worker"), nil
+	}
+	return "", err
 }
 
 // decide routes the request: --type review with the review table (its round

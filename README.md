@@ -185,8 +185,8 @@ every other type, the first row of this table that matches wins:
 |---|---|---|
 | 1 | `--force m/e --why TEXT` | what you forced; the reason is logged |
 | 2 | the privacy gate kept the brief local, or it or Jev failed | the hint, lowered to at most opus/high (no hint: opus/high) |
-| 3 | research (Jev's role, or `--type research`) | sonnet/medium; opus/medium if the design is left open |
-| 4 | risk, and size L or the design left open | opus/xhigh |
+| 3 | research (Jev's role, or `--type research`) | opus/high |
+| 4 | risk, and size L or the design left open | opus/high |
 | 5 | risk | opus/high |
 | 6 | `--type ui`, or visual quality is central | opus/medium |
 | 7 | size S, and docs, release-paperwork or mostly mechanical | sonnet/low |
@@ -214,6 +214,11 @@ Jev off". When the gate or Jev fails, the reason names which one in fixed words
 ("the privacy gate failed", "Jev did not answer"); their own error text, which
 can quote the brief, is printed on the terminal of the command and never logged.
 
+Rows 4 and 5 (`risk-big` and `risk`) pick the same tier. They stay two rows: the
+decision log keeps each pick's row name, and the report's `OVERRIDES` table
+counts them apart. Without Jev, a pick that only the hint made `risk-big` counts
+there as `risk`, the table's pick without the hint.
+
 Fable is never picked by the table; it is only available with `--force`.
 
 With `--force` the brief is still judged, for the record: the privacy gate and
@@ -230,9 +235,9 @@ tiers.
 
 **Downshift.** When your Claude 5-hour usage is known and above 90%, a decision for a brief
 without risk, that is not forced, not local and not the `ui` row, moves one step
-down this ladder: opus/medium, sonnet/high, sonnet/medium, sonnet/low. The
-usage comes from the status-line wrapper (`qm statusline`); a limit file older
-than an hour counts as unknown, and nothing is shifted.
+down this ladder: opus/high, opus/medium, sonnet/high, sonnet/medium,
+sonnet/low. The usage comes from the status-line wrapper (`qm statusline`); a
+limit file older than an hour counts as unknown, and nothing is shifted.
 
 **Launch profile.** `qm spawn worker` starts the worker with `--model` and
 `--effort` from the decision; `--autocompact` set to 250,000 tokens for Sonnet
@@ -254,12 +259,33 @@ red count nor a banner; `qm watch` clears any count left on its row at each
 look, while the tab still runs the worker and is not split. The coordinator
 does the tending: the tint `qm watch` gives the row
 stays, and so do the coordinator's own row and the Questions row.
-`--attended` starts a worker the way any session you tend runs (for a session
-you will work in yourself); `--quiet` forces quiet when `worker.quiet` is
-`false`. The choice is kept in the decision, and `qm up` restores the worker
+`--attended` starts a worker the way any session you tend runs: for a worker
+the owner asked for, or one the owner will talk to or whose questions they
+answer. A worker the coordinator starts on its own to carry out its plan stays
+quiet. `--quiet` forces quiet when `worker.quiet` is
+`false`. `qm spawn worker`, its `--dry-run` and `qm route worker` print the
+kind in a line after the decision, `attended: ...` or `quiet: ...`, with what
+it means and the flag for the other kind, and the table of `qm status` and
+`qm watch` marks an attended worker's state `(attended)` (`qm status --json`:
+`"attended"`). A running worker keeps its kind: it is fixed when its
+`claude` starts. The choice is kept in the decision, and `qm up` restores the worker
 the same way. With tmux, or no launcher, nothing changes.
 The decision line names the worker's MCP servers, or says it has none.
 The decision is appended to the decision log.
+
+When the worker is likely to hand off to a successor (pass
+`worker.handoff_percent` of its window), `qm spawn worker` and `qm route worker`
+say so in one line on stderr, `warning: likely to hand off to a successor: ...`:
+for size L of type `feature`, `ui` or `migration`, or the row `m` or `risk-big`
+(a forced pick, row `force`, counts only by its type and size; a review is
+never warned). The line names the signal and the share of such workers that
+handed off, as measured on 2026-12-08: 63% in row `risk-big` (when the row
+picked opus/xhigh), 55% for a size L feature, 39% in row `m`, and half of all
+the spawns the rule flags. It is a warning only: the pick, the launch and the
+exit code are the same. Split such a brief into parts with their own pull
+requests when the parts are independent, or go on and expect a handoff. The
+decision log records the signal (`handoff_warning`), and
+`qm route worker --json` shows it as that field.
 
 ### MCP servers for a worker
 
@@ -503,6 +529,47 @@ fail; Codex reads the same files under its read-only sandbox.
 severity, file, line, scenario and fix), or run `qm spawn review --status ID`
 later. A review that takes longer than 45 minutes fails.
 
+A reviewer that finds its task or environment broken (a change file missing, a
+tool that fails, a prompt that contradicts the code) names each such thing in
+the `problems` of its findings, one line each (a repeated one is kept once);
+the section after the prompt asks for that. qm prints them with the findings,
+counts them on the review's record and logs each as a
+[problem](#problems-with-a-task-qm-problem). A review with problems and no
+findings is not a clean review: its output says so, since the reviewer may not
+have read the whole change.
+
+A branch's reviews stop after `review.round_limit` rounds (3 by default, `0`
+for no limit) until the coordinator gives a go. The limit counts the reviews qm
+started for the branch since it began: every `qm spawn review` that ended with
+a verdict, fix rounds (`--diff A..B`) included, and every review session
+(`qm spawn worker --type review`). A review that failed is not counted, and
+neither `--round` nor `--base` changes the count: `--round` sets the row a
+review is routed by, and the limit counts against the default base. Reviews
+run as Claude Code Agent calls are outside the limit, though routing counts
+them as rounds (so the round in a decision's reasons can be higher than the
+one the limit names): the `reviewer-model` rule finds such a call by the word
+"review" in its description, so a limit there would stop a multi-agent review
+in your own session on a word.
+
+A round past the limit is refused before a reviewer starts, and before
+anything is asked, logged or spent. The refusal names the round and the limit,
+and tells the worker to send its coordinator the open findings, each with what
+it would do about it, and to wait for the go. The coordinator rules on each
+finding (fix it, or decline it with the reason written on the pull request),
+and when the fixes need a check gives the go with `qm allow-round --repo DIR`,
+DIR being the folder of the branch under review. A go is for the next round of
+that branch: it lets that one round run, whichever of the two commands runs
+it, and is recorded in the decision log; the round after it needs a new go.
+When the next round is not refused, `qm allow-round` says that no go is needed
+and records nothing. It refuses in a session qm started (`QM_ROLE` set), so a
+worker does not give itself the go; like the coordinator's hooks, it reads the
+variable, which a session could clear: a rule of the workflow, not a lock. A
+session no coordinator started (you, running `qm spawn review` yourself) is its
+own coordinator: the refusal says so, and you give the go yourself. `qm route
+review`, `qm route worker --type review` and `qm spawn worker --type review
+--dry-run` say in a warning when the round would be refused, and route it all
+the same.
+
 ### Without Jev
 
 With no TypeSafe key, every Jev question is read as "no" (not as uncertain, which
@@ -523,8 +590,8 @@ do not block) or `off`; a rule not listed is on.
 |---|---|---|
 | `raw-launch-gate` | both | denies a raw `codex` run (`exec`, `review` or a prompt), a worker started by hand in agterm or tmux, or a raw `claude` launch, also behind wrappers such as `env`, `sudo`, `xargs` or `eval`; says "use qm spawn". It is a guard rail for a cooperating session, not a sandbox: a command inside an interpreter's string (`python3 -c`) is not read |
 | `reviewer-model` | both | sets the model and effort of a review sub-agent that has none |
-| `ask-gate` | coordinator | denies a question to you that Jev judges answerable from the context, cheap to undo and not a product ruling (needs a TypeSafe key); `off` turns off this judgment only, not `question-list`. A question or reply that names the id of a question of this project that you [set aside to discuss](#a-question-set-aside-to-discuss) is never denied: you asked for that conversation |
-| `question-list` | coordinator | after the `ask-gate`'s judgment lets a question through (or Jev is off, or `ask-gate` is), denies an `AskUserQuestion` call, or blocks the stop of a reply whose last line is a question, once, when the turn was started by something other than you: another session's message, a background task's notice, a notice that a session went idle. It says, in one sentence, to file the question with `qm ask FILE` (see [Questions to the owner](#questions-to-the-owner-qm-ask)) and to carry on with what does not depend on it. A turn you started (your own message, a slash command, a message you typed while it ran) keeps its questions in the conversation. The turn's origin is read from the transcript's last user message that is not a tool result, a meta line or a companion of another message, by its `origin` or `turnOrigin` field (older Claude Code versions have neither: by the wrapper of the notices, anything else counting as you); when it cannot be told (no transcript, a turn start that was compacted away or lies beyond the last 4 MB or in an unreadable last line, an origin Claude Code calls unknown) the question goes through, and so it does outside a `qm up` project, where `qm ask` would fail. A question is let through once it has been filed: the stop passes when the reply names an id that a successful `qm ask` of this turn printed (matched to its tool call, so a file or a README that shows the words does not count), and an `AskUserQuestion` call this gate already denied in the turn (told by its sentence in that call's error) is not denied twice. A reply (read whole) or a call that names the id of a question of this project that is [in discussion](#a-question-set-aside-to-discuss) now passes too, since you asked to talk about it; an id of a question that waits for you, one already answered or another project's does not count; `stop_hook_active` lets the stop through, as for the other stop rules. It needs no TypeSafe key and no network, runs in the coordinator only (a sub-agent's call is never gated, and workers keep asking their coordinator), and in `note` mode only says it (a stop is let through and logged). With `ask-gate` in `note` and this rule `on`, a refusal of Jev is only said, and a question Jev refuses in a turn something else started still goes to the list |
+| `ask-gate` | coordinator, attended worker | denies a question to you that Jev judges answerable from the context, cheap to undo and not a product ruling (needs a TypeSafe key); `off` turns off this judgment only, not `question-list`. A question or reply that names the id of a question of this project that you [set aside to discuss](#a-question-set-aside-to-discuss) is never denied: you asked for that conversation |
+| `question-list` | coordinator, attended worker | after the `ask-gate`'s judgment lets a question through (or Jev is off, or `ask-gate` is), denies an `AskUserQuestion` call, or blocks the stop of a reply whose last line is a question, once, when the turn was started by something other than you: another session's message, a background task's notice, a notice that a session went idle. It says, in one sentence, to file the question with `qm ask FILE` (see [Questions to the owner](#questions-to-the-owner-qm-ask)) and to carry on with what does not depend on it. A turn you started (your own message, a slash command, a message you typed while it ran) keeps its questions in the conversation. The turn's origin is read from the transcript's last user message that is not a tool result, a meta line or a companion of another message, by its `origin` or `turnOrigin` field (older Claude Code versions have neither: by the wrapper of the notices, anything else counting as you); when it cannot be told (no transcript, a turn start that was compacted away or lies beyond the last 4 MB or in an unreadable last line, an origin Claude Code calls unknown) the question goes through, and so it does outside a `qm up` project, where `qm ask` would fail. A question is let through once it has been filed: the stop passes when the reply names an id that a successful `qm ask` of this turn printed (matched to its tool call, so a file or a README that shows the words does not count), and an `AskUserQuestion` call this gate already denied in the turn (told by its sentence in that call's error) is not denied twice. A reply (read whole) or a call that names the id of a question of this project that is [in discussion](#a-question-set-aside-to-discuss) now passes too, since you asked to talk about it; an id of a question that waits for you, one already answered or another project's does not count; `stop_hook_active` lets the stop through, as for the other stop rules. It needs no TypeSafe key and no network, runs in the coordinator and in [attended workers](#questions-from-an-attended-worker) (a sub-agent's call is never gated, and quiet workers keep asking their coordinator), and in `note` mode only says it (a stop is let through and logged). With `ask-gate` in `note` and this rule `on`, a refusal of Jev is only said, and a question Jev refuses in a turn something else started still goes to the list |
 | `watch-gate` | coordinator | at the end of the project's coordinator's turn, when workers that work, wait or are silent have no running [qm watch](#watching-workers-qm-watch) to wake it (a project watch, or a watch by name that covers the worker), or when questions of the project are [open](#the-watch-waits-for-answers) and no watch of the whole project runs (a watch by name waits for no answer), refuses the stop once, with one sentence: how many workers are unwatched, how many questions are open (those [in discussion](#a-question-set-aside-to-discuss) counted apart, and still waited for), and to run `qm watch` in the background. A question folder that cannot be read counts no question. It lets the stop through when the next stop follows (`stop_hook_active`), outside a `qm up` project, in a worker or any session that is not the project's coordinator (the coordinator is found by its session id, or by its name in `QM_SESSION_NAME`, which a `/clear` or a compaction keeps; the project comes from `QM_PROJECT_ID`, else from the session's folder the way `qm finish` finds it, so a coordinator that `qm up --adopt` took over and has not restarted is gated too; until its next restart it is found by its session id alone (a side session with the same name is never gated), so a `/clear` or a compaction, which changes the id, lifts the gate until the restart), when the workers or the project cannot be read (no process list, a broken state file), when `watch.silent_minutes` or `watch.checkin_minutes` is wrong (`qm watch` would not start either), or when the reading takes more than 6 seconds; it makes no network call. A watch counts wherever it runs: one started in a terminal, with no notifier, covers the workers but cannot wake the coordinator, and a name given to `qm watch` is read once, so a worker spawned later under the same bare name is not covered by it. In `note` mode it only logs |
 | `feedback`, `feedback-deliver` | coordinator | when your message states a lasting rule no written rule covers, tells the coordinator to save it; never saves anything itself (needs a TypeSafe key) |
 | `merge-note` | coordinator | after a `gh pr merge` that succeeded, when exactly one worker of the project is on that pull request (told from the branch the command names, the folder it ran in, or its number against the pull request links in the workers' transcripts; no network), tells the coordinator to run `qm finish NAME`; with none or several it says nothing |
@@ -536,7 +603,8 @@ do not block) or `off`; a rule not listed is on.
 | `lsp-note` | worker | notes that the LSP tool is there when a search looks like a symbol lookup |
 | `write-note` | worker | notes that `Edit` is for changes to a large existing file |
 | `context-limit` | worker | at 85% of the compact window (`worker.handoff_percent`), tells the worker to finish the step, write a handoff note and send the coordinator a message |
-| `turn-start`, `turn-stop` | worker | record, silently and in their own files, whether the worker's turn is open and, when it ended, how many background tasks (with their types) and scheduled wakeups were pending, never their text, for [qm watch](#watching-workers-qm-watch); they act only in workers (`QM_ROLE=worker`) |
+| `turn-start`, `turn-stop` | worker | record, silently and in their own files, whether the worker's turn is open and, when it ended, how many background tasks (with their types) and scheduled wakeups were pending, never their text, for [qm watch](#watching-workers-qm-watch); they act only in workers (`QM_ROLE=worker`). A worker's Stop runs `worker-stop`: the worker's `ask-gate` and `wait-gate` first, then `turn-stop` only when neither blocks the stop, so a stop a gate refuses (the worker carries on in the same turn) is never recorded as an end; `worker-stop` is a hook that chains those rules, not a rule of its own: the list of rules leaves it out, the list of hooks has it |
+| `wait-gate` | worker | in an [attended worker](#questions-from-an-attended-worker), refuses the stop once while a question it filed is open (and not a set-aside it was already told of) and no `qm questions wait` of its runs, with one sentence: run `qm questions wait` in the background. It lets the stop through when the next stop follows, in a quiet worker, outside a `qm up` project and when the list cannot be read |
 
 The `read-budget` and `raw-launch-gate` rules, after blocking work three times
 in one phase, soften to a note for the rest of the phase or 30 minutes,
@@ -557,7 +625,10 @@ coordinator one `SendMessage` of one or two lines, and goes on without waiting
 for an answer, when its plan is made (what will change), when the pull request
 is open (its number), at the end of each review round (the findings and what it
 does with them), and at once when it is blocked or the task turns out different
-from, or larger than, the brief. Its final report stays as it was.
+from, or larger than, the brief. When its task or environment is broken, it
+runs [`qm problem`](#problems-with-a-task-qm-problem) and goes on with the
+work that does not need what is broken, messaging the coordinator only when it
+is blocked. Its final report stays as it was.
 
 The launch gate, `pattern-kill`, `qm-kill` and `force-push` read a command with
 the same shell reader, and share its limits. One of them: a `case` statement
@@ -658,6 +729,7 @@ worker, without permission prompts.
 | `project_name_prefix` | `{}` | a short prefix per repository, over `worker.name_prefix`: `{"<repo>": "ut"}`, keyed by the repository's absolute path (its main worktree's); `""` turns the prefix off for that repository; an unusable one is an error naming the key |
 | `worker.handoff_percent` | `85` | the share of its compact window at which a worker is told to finish its step, write a handoff note and report; a whole number from 1 to 99 (another value is shown by `qm status` and the default is used). Lower means shorter, cheaper sessions and more handoffs |
 | `worker.quiet` | `true` | whether a worker `qm spawn worker` starts in agterm is quiet (no status glyph, count or banner on its row; see [Launch profile](#workers)) unless it is spawned `--attended`; `false` makes every worker attended unless it is spawned `--quiet`. A worker recorded before the choice existed follows it when `qm up` restores it |
+| `worker.handoff_warning` | `true` | whether `qm spawn worker` and `qm route worker` warn, in one line, when a worker is likely to hand off to a successor (see [Workers](#workers)) and the decision log records it; `false` says and records nothing |
 | `worker_window` | `{"sonnet": 250000, "opus": 400000, "fable": 400000}` | each worker model's auto-compact window, in tokens |
 | `typesafe_api_key` | unset | the TypeSafe key; the `TYPESAFE_API_KEY` environment variable wins, and `qm init` never stores a key it read from there |
 | `launcher` | `"auto"` | `auto`, `agterm` or `tmux` |
@@ -671,6 +743,7 @@ worker, without permission prompts.
 | `watch.waiting_minutes` | `60` | minutes a worker may wait on a task of its own (state `waiting`) before `qm watch` reports it once, as `waited N min on its own task` (state `long-wait`), not as silent; a whole number of at least 0 (`0` means no bound; a negative number is an error `qm watch` and the Workers section show) |
 | `watch.done_reminder_minutes` | `30` | minutes a worker must have been stopped, and reported, before `qm watch` adds a line naming the command that closes it (`qm up done NAME`); a whole number of at least 0 (`0` means no reminder; a negative number is an error `qm watch` shows) |
 | `watch.silent_minutes` | `10` | minutes without a write to the transcript of a worker whose turn is running, after which `qm watch` and `qm status` call it silent (a `waiting` worker is bound by `watch.waiting_minutes` instead); a whole number of at least 1 (`0` or a negative number is an error `qm watch` and the Workers section show; a value of the wrong type, like any key's, fails the whole config) |
+| `review.round_limit` | `3` | the last review round of a branch that runs without the coordinator's go, `qm allow-round` (see [Reviews](#reviews)); a whole number of at least 0 (`0` means no limit; a negative number is an error `qm spawn review` shows, and the default holds) |
 | `codex.usage_read` | `true` | whether qm asks Codex for its current usage (`codex app-server`) before a review, before a second try under another account and in `qm status`, and which account a keyring's login is of; `false` reads only the sessions Codex saved |
 | `tint.worker` | `"teal"` | the colour of the sidebar icon of a worker's tab in agterm; a colour name agterm accepts (`red`, `orange`, `yellow`, `green`, `blue`, `purple`, `gray`, `teal`, `pink`, `brown`, `indigo`, `mint`) or `#rrggbb`; `""` for no tint |
 | `tint.coordinator`, `tint.stopped`, `tint.silent`, `tint.gone` | `"purple"`, `"orange"`, `"yellow"`, `"red"` | the colours, on the icon and the name, of a coordinator's tab and, by `qm watch`, of the tab of a worker that stopped, went silent or is gone (same values) |
@@ -1322,7 +1395,8 @@ of 809 questions a coordinator left on screen, 516 had at least one machine
 turn on top before the owner next wrote. The [`question-list`](#the-plugins-rules)
 rule enforces it, with a switch of its own (`question-list` in `rules`, `on`,
 `note` or `off`), apart from the `ask-gate`'s, so turning one off keeps the
-other. A worker's question goes to its coordinator, as before.
+other. A quiet worker's question goes to its coordinator, as before; a worker
+you asked for files its own (see below).
 
 The coordinator's `spawning` skill (rule 10) says how to write the file: a
 title, the context, the options, its own pick and the reason, what the answer
@@ -1331,6 +1405,67 @@ options for a question about looks. It carries on with whatever does not
 depend on the answer meanwhile, withdraws a question that no longer matters
 (`qm questions withdraw`), and records an answer on its issue. Until the watch
 reports them, answers show in `qm questions --all`.
+
+### Questions from an attended worker
+
+A worker you asked for (attended: started with `--attended`, or with
+`worker.quiet` false; `qm status` marks it) puts its questions to you on the
+same list, under the same rule and gate as the coordinator: a question in a
+turn you started in its tab stays in its conversation; one in any other turn
+(its brief, a message from the coordinator, a task's notice) goes to the
+list. qm starts such a worker with `QM_ATTENDED=1`, its hooks run the
+`ask-gate` and `question-list` rules, and `qm ask` records its session name
+as the question's `asker`. The page (in the row's metadata and under the
+selected question), `qm questions`, `qm questions ID` and the coordinator's
+restart summary say `asked by` it; the coordinator's own questions say
+nothing, and so does every question filed before 0.7.0.
+
+The answer goes back to the worker that asked, not to the coordinator. After
+filing, the worker runs `qm questions wait` in the background: it takes the
+page's answers from the coordinator pane's mailbox (as the watch does), and
+ends with the first answer to one of its questions, in the watch's form, or
+the first it was set aside to discuss; its end wakes the worker. Each is told
+once: the wait claims it in `.told.json` in the project's questions folder
+first. A question set aside is discussed in the worker's conversation and
+settled there with `qm questions settle`. The worker's
+[`wait-gate`](#the-plugins-rules) refuses its stop once while a question of
+its is open and no wait runs. The coordinator's watch neither ends on such an
+answer nor reports it as the coordinator's; once the worker was told, it
+prints the ruling once, without a notice and without ending, for the
+coordinator to know:
+
+```
+question 0tbxk2a of api-worker answered: Retry a failed import three times or five?
+  choice: 1. three tries
+  told: api-worker, which acts on it; nothing for you to do
+```
+
+A question is the worker's while its wait runs (and the worker is not gone)
+or it is in a turn, working or silent in a long call (its stop gate then
+starts the wait). When neither holds (the worker ended or stopped, or was
+resumed idle after a restart) and the worker was not told yet, the
+coordinator's watch reports the answer or the set-aside as the coordinator's
+own, with `asker: api-worker no longer waits for it; the question is yours`,
+claiming it told first (`.told.json` records who claimed each mark), so a
+wait started later does not repeat it, and a claim cut short is reported by
+the next look. A set-aside the worker was told stays in its conversation
+while the worker lives, stopped included (you may be talking to it), and
+becomes the coordinator's once the worker is gone. A turn woken by a
+background task's end is not recorded as a turn, so an answer that comes
+in such a turn, with no wait running, goes to the coordinator. If `.told.json` is damaged, the marks read are none and a reset floor is kept, so a mark lost to the damage is not told again. The reset costs one thing: an answer given before it and not yet told is never told, so the call that sets the damaged file aside (`qm questions wait` or the watch) prints one stderr line, once, saying the marks started again, where the damaged file was kept, and to check `qm questions --all`. A worker
+that hands off names its open questions in its handoff note; a successor
+started under the same name takes them over with its own wait.
+
+A quiet worker is unchanged: it asks the coordinator by message, and `qm ask`
+refuses it ("ask the coordinator by message"). In any session qm started,
+`qm answer` and `qm questions discuss` are refused (they are yours), and an
+attended worker settles or withdraws only its own questions.
+
+A wait whose worker session ended (`CLAUDE_PID`, else its `claude` ancestor,
+is gone: a crash, a tab closed) ends without telling anyone, so the watch
+takes its questions over (with no session found at all, the wait says so on stderr and cannot notice an end); a second wait for the same worker is refused while
+one runs. The coordinator decides what
+it can and files the rest, which keeps the list to what is yours to rule on.
 
 ### The Questions page in agterm
 
@@ -1410,12 +1545,46 @@ read, so the page keeps showing what it sent as sent. Without
 agterm none of this runs, and `qm questions` in a terminal is the whole
 interface.
 
+## Problems with a task: qm problem
+
+A worker that finds its task or environment broken (a file the brief names is
+missing, a tool fails without an error, a credential does not work, the brief
+contradicts the code) records it, once, with one command:
+
+```
+qm problem "gh pr create fails without an error and opens no pull request"
+```
+
+The text names what is broken, on one line of at most 500 characters, with no
+secret value and no file contents: it goes to the decision log, a record of
+kind `problem` with the time, the repository and branch, the `qm up` project
+(`QM_PROJECT_ID`, else the folder's) and the session's name (`QM_SESSION_NAME`).
+`qm problem` always answers with the same line: the
+problem is recorded; go on with the work that does not need what is broken, and
+message the coordinator only when you are blocked. Any session of a project
+can run it, the coordinator too.
+
+These reports are the evidence for what to fix in qm and in the briefs; a
+message to the coordinator alone is lost when its session ends. A reviewer
+reports the same in the `problems` of its findings (see [Reviews](#reviews)),
+and the review job logs each one as a `problem` record with type `review` and
+the review's id as its name.
+
+[`qm watch`](#watching-workers-qm-watch) reports each new problem of the
+project once, like a worker's stop: `NAME reported a problem: TEXT`, or
+`review ID on branch BRANCH reported a problem: TEXT` for a reviewer's. The
+notifier gets the line without the text. A restarted watch does not report it
+again; the marks are kept with the answers'. A watch with names reports only
+its workers' problems. [`qm report`](#the-report-qm-report) lists the problems
+of its days, the same one grouped.
+
 ## The report: qm report
 
 `qm report` reads your decision log and Claude Code's transcripts, and asks `gh`
 about each pull request it finds, so a long log takes a few minutes. It prints
-the workers by tier and one by one, the coordinator sessions, and the guard
-rules that were softened. `--since DAY` limits it to the decisions on or after a
+the workers by tier and one by one, the coordinator sessions, the guard
+rules that were softened, and how often the guards that soften fired.
+`--since DAY` limits it to the decisions on or after a
 day. `--baseline` first prints medians per task type from the worker transcripts
 that started before `--before` (default: the day of your first decision record),
 then flags each worker below opus/high that had more review rounds, or more P1
@@ -1434,6 +1603,27 @@ there are. With `--since`, a worker belongs to the day of its first decision:
 one decided before that day is left out, sessions `qm up` started for it later
 included. The baseline's other medians are per transcript, and count each
 session.
+
+**Guard counts.** The `GUARD COUNTS` section says, for `read-budget` and
+`raw-launch-gate`, how many calls each denied, how many it only noted (in note
+mode, or once softened), how often it softened, and in how many sessions. The
+decision log keeps one record per denial or note, with the rule and nothing of
+the session's text. `no data` means nothing is recorded: a rule that never
+fired in those days, or denials and notes from before qm logged them, when only
+the softenings were kept. When the days mix both, a line under the table says
+how many softenings have no denials logged behind them (a softening follows
+three denials of its rule in its session): those predate the logging, so the
+denials and notes are a lower bound for those days.
+
+**Problems.** The `PROBLEMS` section lists what sessions and reviewers found
+broken in their task or environment in those days (see
+[qm problem](#problems-with-a-task-qm-problem)). The same problem reported
+again, in another case or spacing or without its closing full stop, is one
+row: `COUNT` is how many times it was reported, `SESSIONS` from how many
+sessions, told apart by repository and name (a review counts as one, by its
+id), `FROM` whether it came from `qm problem`
+(`session`), a reviewer (`review`) or both, then its latest wording. The most
+reported come first. `no data` means none was recorded.
 
 **Overrides.** The `OVERRIDES` section says, for each row of the worker table
 and of the review table, how often its pick was not taken:
@@ -1550,7 +1740,8 @@ questions from outside.
 | `qm status [--json]` | what is on and off and why: providers, rules, compact windows, Claude limits, Codex, and the project's workers |
 | `qm route worker\|review ...` | print the decision a spawn would make; writes no log |
 | `qm spawn worker ...` | route, launch a worker and log it (`--dry-run` launches nothing); `--mcp NAME` gives it a catalogue MCP server |
-| `qm spawn review ...` | route, run a review and return structured findings |
+| `qm spawn review ...` | route, run a review and return structured findings; a round past `review.round_limit` needs a go |
+| `qm allow-round [--repo DIR]` | the coordinator's go for one more review round of the branch in DIR past the round limit; see [Reviews](#reviews) |
 | `qm report [--since DAY] [--baseline [--before DAY] [--project TEXT]]` | what workers cost and how their reviews went, by tier and by worker, and which table rows were overridden; see [The report](#the-report-qm-report) |
 | `qm mcp list`, `qm mcp add NAME (--url URL\|--file FILE\|--from-claude SERVER\|--connector ADDRESS) [--match TEXT]...`, `qm mcp remove NAME` | the catalogue of MCP servers workers can be given; see [MCP servers for a worker](#mcp-servers-for-a-worker) |
 | `qm statusline [-- COMMAND]` | record Claude's usage limits from the status line, then run your own status-line command |
@@ -1559,6 +1750,7 @@ questions from outside.
 | `qm ask FILE` | file a question to the owner; see [Questions to the owner](#questions-to-the-owner-qm-ask) |
 | `qm questions [--all] [--json] [ID]`, `qm questions withdraw ID --why TEXT` | list, show or withdraw the project's questions to the owner |
 | `qm answer ID [--choice N] [--note TEXT]` | answer a question from a terminal |
+| `qm problem TEXT` | record a problem with the task or its environment; see [Problems with a task](#problems-with-a-task-qm-problem) |
 | `qm version` | print the version and commit |
 
 `qm hook NAME` and `qm feedback-analyze` are run by the plugins; you never run

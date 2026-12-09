@@ -23,12 +23,14 @@ import (
 	"github.com/IZZY-Agency/quartermaster/internal/limits"
 	"github.com/IZZY-Agency/quartermaster/internal/paths"
 	"github.com/IZZY-Agency/quartermaster/internal/policy"
+	"github.com/IZZY-Agency/quartermaster/internal/problem"
 	"github.com/IZZY-Agency/quartermaster/internal/reviewin"
 	"github.com/IZZY-Agency/quartermaster/internal/route"
 )
 
-// FindingsSchema is the JSON Schema every review reply must match: a verdict
-// and a list of findings (severity, file, line, scenario, fix). It is
+// FindingsSchema is the JSON Schema every review reply must match: a verdict,
+// a list of findings (severity, file, line, scenario, fix) and a list of the
+// problems the reviewer found with its task or environment. It is
 // embedded so an installed qm, which has no source tree, can hand it to
 // Codex (preflight F18).
 //
@@ -66,6 +68,10 @@ type ReviewJob struct {
 	Repo     string            `json:"repo"`
 	Decision route.Decision    `json:"decision"`
 	Record   route.Record      `json:"record"`
+	// UpProject is the qm up project of the session that started the review,
+	// "" for none: the problems the reviewer reports are tied to it, so the
+	// project's watch tells the coordinator.
+	UpProject string `json:"up_project,omitempty"`
 }
 
 // Finding is one review finding.
@@ -81,16 +87,24 @@ type Finding struct {
 type Findings struct {
 	Verdict  string    `json:"verdict"`
 	Findings []Finding `json:"findings"`
+	// Problems are what the reviewer found broken in its task or environment
+	// (a change file missing, a tool that fails), one line each: no findings.
+	Problems []string `json:"problems,omitempty"`
 }
 
 // Detail is the review record's Detail: compact JSON with the verdict and the
-// count of findings at each severity.
+// count of findings at each severity, then the count of problems when there
+// are any.
 func (f Findings) Detail() string {
 	n := map[string]int{}
 	for _, x := range f.Findings {
 		n[x.Severity]++
 	}
-	return fmt.Sprintf(`{"verdict":%q,"p1":%d,"p2":%d,"p3":%d}`, f.Verdict, n["P1"], n["P2"], n["P3"])
+	s := fmt.Sprintf(`{"verdict":%q,"p1":%d,"p2":%d,"p3":%d`, f.Verdict, n["P1"], n["P2"], n["P3"])
+	if len(f.Problems) > 0 {
+		s += fmt.Sprintf(`,"problems":%d`, len(f.Problems))
+	}
+	return s + "}"
 }
 
 // ReviewsDir is the folder that holds the review jobs, <state>/reviews.
@@ -340,7 +354,24 @@ func (r ReviewRunner) Run(ctx context.Context, dir string) error {
 	if err := declog.AppendDecision(d, rec); err != nil {
 		_, _ = fmt.Fprintf(log, "qm: %v\n", err)
 	}
+	logProblems(job, f.Problems, log)
 	return writeStatus(dir, StatusDone)
+}
+
+// logProblems logs each problem the reviewer reported as a problem record:
+// the review's id as its name, the project, branch and qm up project of the
+// job. A record that cannot be written is said in the job's log.
+func logProblems(job ReviewJob, problems []string, log io.Writer) {
+	now := time.Now().UTC()
+	for _, p := range problems {
+		err := declog.Append(route.Record{
+			Time: now, Kind: problem.Kind, Type: problem.FromReview, Name: job.ID,
+			Project: job.Record.Project, Branch: job.Record.Branch, UpProject: job.UpProject, Detail: p,
+		})
+		if err != nil {
+			_, _ = fmt.Fprintf(log, "qm: %v\n", err)
+		}
+	}
 }
 
 // jobLog names the log of the job in dir, under qm's state folder, for a
@@ -586,15 +617,26 @@ func (r ReviewRunner) runClaude(ctx context.Context, dir, repo string, t route.T
 
 // ParseFindings reads a review reply and checks it against FindingsSchema:
 // every field present with its type, no other field, known verdict and
-// severities. A reply wrapped in a Markdown code fence is accepted.
+// severities. A reply wrapped in a Markdown code fence is accepted. The one
+// field that may be missing is problems: a reviewer that leaves out an empty
+// list has still reviewed. Each problem is kept on one line, cut to
+// problem.MaxLen characters; an empty one is dropped.
 func ParseFindings(b []byte) (Findings, error) {
 	b = unfence(bytes.TrimSpace(b))
 	var top map[string]json.RawMessage
 	if err := strictUnmarshal(b, &top); err != nil {
 		return Findings{}, fmt.Errorf("findings: %w", err)
 	}
-	if err := exactKeys(top, "verdict", "findings"); err != nil {
+	keys := []string{"verdict", "findings"}
+	if _, ok := top["problems"]; ok {
+		keys = append(keys, "problems")
+	}
+	if err := exactKeys(top, keys...); err != nil {
 		return Findings{}, fmt.Errorf("findings: %w", err)
+	}
+	problems, err := parseProblems(top["problems"])
+	if err != nil {
+		return Findings{}, fmt.Errorf("findings: problems: %w", err)
 	}
 	var f Findings
 	if err := json.Unmarshal(top["verdict"], &f.Verdict); err != nil {
@@ -629,7 +671,33 @@ func ParseFindings(b []byte) (Findings, error) {
 		}
 		f.Findings = append(f.Findings, x)
 	}
+	f.Problems = problems
 	return f, nil
+}
+
+// parseProblems reads a reply's problems list (raw is nil when the reply has
+// none): each one a string, cleaned and cut, the empty ones and the repeated
+// ones dropped; nil for none.
+func parseProblems(raw json.RawMessage) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, errors.New("not a list")
+	}
+	var out []string
+	for i, item := range items {
+		var p string
+		// A null would decode as "" and be dropped unseen.
+		if bytes.Equal(bytes.TrimSpace(item), []byte("null")) || json.Unmarshal(item, &p) != nil {
+			return nil, fmt.Errorf("problems[%d] is not a string", i)
+		}
+		if p = problem.Cut(p); p != "" && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 // unfence strips a Markdown code fence around b, if there is one. A reply

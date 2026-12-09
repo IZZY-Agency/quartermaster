@@ -180,6 +180,14 @@ func withoutHint(j WorkerJudgments, row string, tier Tier, in WorkerInput, jevOf
 	return &TablePick{Row: tableRow, Tier: t}
 }
 
+// The research row's tier for an open design up to 0.6.3, and the one the
+// downshift made of it (it keeps the row). HintOnly reads Records of that time,
+// so these do not follow the table or the ladder.
+var (
+	oldResearchOpen     = Tier{"opus", "medium"}
+	oldResearchOpenDown = Tier{"sonnet", "high"}
+)
+
 // HintOnly says whether only the coordinator's hint can have decided d, a
 // worker decision of that size: with Jev off nothing else leaves a design
 // open. It is for a Record from before the table's pick was kept.
@@ -191,11 +199,10 @@ func HintOnly(d Decision, size string) bool {
 	case "m-open":
 		return true
 	case "research":
-		// The open design's tier, or the one the downshift makes of it: the
-		// downshift keeps the row.
-		open := Tier(policy.WorkerTiers["research-open"])
-		down, _ := downshift(open)
-		return d.Tier == open || d.Tier == down
+		// A later Record with no table pick can have the old open tier only by
+		// stepping down from the research row's own, and says so.
+		return d.Tier == oldResearchOpenDown ||
+			d.Tier == oldResearchOpen && !slices.Contains(d.Reasons, ReasonDownshift)
 	case "risk-big":
 		return size != "L"
 	}
@@ -223,8 +230,6 @@ func WorkerTable(j WorkerJudgments, in WorkerInput) (Tier, string) {
 	// Either signal makes a research worker: Jev's role, or --type research.
 	research := j.Role == "research" || in.Type == "research"
 	switch {
-	case research && designOpen:
-		return Tier(policy.WorkerTiers["research-open"]), "research"
 	case research:
 		return Tier(policy.WorkerTiers["research"]), "research"
 	case risk && (in.Size == "L" || designOpen):

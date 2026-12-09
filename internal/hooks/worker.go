@@ -66,6 +66,9 @@ type call struct {
 	gate route.Gater
 	// softened is set when this call softened the rule for the phase.
 	softened bool
+	// fired is the guard verdict this call gave, deny or note, to log; ""
+	// when guardDeny was not called.
+	fired string
 	// end is when Handle stops waiting for the rule and lets the action pass.
 	end time.Time
 }
@@ -97,10 +100,16 @@ type rule struct {
 	also        string
 	stateful    bool
 	coordinator bool
-	usesJev     bool
-	needsKey    bool
-	track       func(*State, Input)
-	run         func(*call) (result, error)
+	// attended runs a coordinator rule in an attended worker too (#186): one
+	// the owner asked for, whose questions to the owner go on the list.
+	attended bool
+	// chain runs these rules in order instead, and stops at the first that
+	// gives output (a stop it blocks): what follows does not run.
+	chain    []string
+	usesJev  bool
+	needsKey bool
+	track    func(*State, Input)
+	run      func(*call) (result, error)
 }
 
 // rules holds every hook by name; hooks.json entries call them as
@@ -118,9 +127,14 @@ var rules = map[string]rule{
 	// and its lock: qm watch reads them.
 	"turn-start": {run: turnStart},
 	"turn-stop":  {run: turnStop},
+	// An attended worker's stop while its question waits (waitgate.go).
+	"wait-gate": {run: waitGate},
+	// A worker's Stop: its gates first, and the turn's end recorded only when
+	// none blocks it, so a blocked stop never reads as a stopped worker.
+	"worker-stop": {chain: []string{"ask-gate", "wait-gate", "turn-stop"}},
 	// Coordinator rules (coordinator.go); reviewer-model is in both plugins.
 	"reviewer-model":   {usesJev: true, run: reviewerModel},
-	"ask-gate":         {coordinator: true, usesJev: true, also: "question-list", run: askGate},
+	"ask-gate":         {coordinator: true, attended: true, usesJev: true, also: "question-list", run: askGate},
 	"feedback":         {coordinator: true, needsKey: true, run: feedback},
 	"feedback-deliver": {coordinator: true, needsKey: true, run: feedbackDeliver},
 	"merge-note":       {coordinator: true, run: mergeNote},
@@ -132,9 +146,25 @@ var rules = map[string]rule{
 func Names() []string {
 	out := make([]string, 0, len(rules))
 	for n, r := range rules {
+		if len(r.chain) > 0 {
+			continue // a hook of rules, with no switch of its own
+		}
 		out = append(out, n)
 		if r.also != "" {
 			out = append(out, r.also)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Hooks lists every name qm hook takes, sorted: the rules (Names) and the
+// hooks that chain them (worker-stop).
+func Hooks() []string {
+	out := Names()
+	for n, r := range rules {
+		if len(r.chain) > 0 {
+			out = append(out, n)
 		}
 	}
 	sort.Strings(out)
@@ -180,24 +210,63 @@ func Handle(name string, stdin io.Reader, cfg config.Config) []byte {
 				done <- nil
 			}
 		}()
-		out, err := handle(name, r, in, cfg, end)
-		if err != nil {
-			logRecord(in, "error", name, "", err.Error())
-			out = nil
-		}
-		done <- out
+		done <- handleChain(name, r, in, cfg, end)
 	}()
 	select {
 	case out := <-done:
 		return out
 	case <-deadline:
 		logRecord(in, "error", name, "", fmt.Sprintf("timed out after %v", hookTimeout))
+		if len(r.chain) > 0 {
+			// No rule blocked in time, so the action passes: the chain's last
+			// rule (turn-stop) still runs, so the stop is recorded.
+			last := r.chain[len(r.chain)-1]
+			_ = runRule(last, rules[last], in, cfg, time.Now().Add(hookTimeout))
+		}
 		return nil
 	}
 }
 
+// handleChain runs rule r, or each rule of its chain in order until one
+// gives output; an error is logged under the rule's name and passes.
+func handleChain(name string, r rule, in Input, cfg config.Config, end time.Time) []byte {
+	if len(r.chain) == 0 {
+		out, err := handle(name, r, in, cfg, end)
+		if err != nil {
+			logRecord(in, "error", name, "", err.Error())
+			return nil
+		}
+		return out
+	}
+	for _, n := range r.chain {
+		if out := runRule(n, rules[n], in, cfg, end); out != nil {
+			return out
+		}
+	}
+	return nil
+}
+
+// runRule is handleChain for one rule of a chain: a panic is logged under
+// its name and passes, so the rules after it still run.
+func runRule(name string, r rule, in Input, cfg config.Config, end time.Time) (out []byte) {
+	defer func() {
+		if p := recover(); p != nil {
+			logRecord(in, "error", name, "", fmt.Sprintf("panic: %v", p))
+			out = nil
+		}
+	}()
+	return handleChain(name, r, in, cfg, end)
+}
+
+// attendedWorker says whether this session is a worker qm started attended
+// (QM_ATTENDED=1): a quiet worker asks the coordinator, which files what it
+// cannot decide, and that filter keeps the list short.
+func attendedWorker() bool {
+	return os.Getenv("QM_ROLE") == "worker" && os.Getenv("QM_ATTENDED") == "1"
+}
+
 func handle(name string, r rule, in Input, cfg config.Config, end time.Time) ([]byte, error) {
-	if r.coordinator && os.Getenv("QM_ROLE") != "" {
+	if r.coordinator && os.Getenv("QM_ROLE") != "" && (!r.attended || !attendedWorker()) {
 		return nil, nil
 	}
 	mode := ruleMode(cfg, name)
@@ -234,8 +303,13 @@ func handle(name string, r rule, in Input, cfg config.Config, end time.Time) ([]
 	if err != nil {
 		return nil, err
 	}
+	// Side effects run after the state lock is released. The record holds
+	// the rule and the verdict only: a noting guard can fire on many calls of
+	// a session, and no text of the session belongs in the log.
+	if c.fired != "" {
+		logRecord(in, "guard", name, c.fired, "")
+	}
 	if c.softened {
-		// Side effects run after the state lock is released.
 		logRecord(in, "guard", name, "softened", "")
 		if nerr := Notify(cfg, sessionName(in), fmt.Sprintf("%s softened after %d denials", name, softenAfter)); nerr != nil {
 			logRecord(in, "error", name, "", nerr.Error())
@@ -300,9 +374,10 @@ var clock = time.Now
 // guardDeny denies with reason, counting the denial for the phase: the
 // softenAfter-th denial softens the rule for the rest of the phase, or for
 // softenFor, whichever ends first, during which it only notes. In note mode
-// nothing is counted.
+// nothing is counted. Each verdict is marked in c.fired for the log.
 func (c *call) guardDeny(rule, reason string) result {
 	if c.mode == "note" {
+		c.fired = "note"
 		return result{deny: reason}
 	}
 	now := clock()
@@ -312,8 +387,10 @@ func (c *call) guardDeny(rule, reason string) result {
 		delete(c.st.SoftAt, rule)
 	}
 	if c.st.Soft[rule] {
+		c.fired = "note"
 		return result{note: reason}
 	}
+	c.fired = "deny"
 	c.st.Denials[rule]++
 	if c.st.Denials[rule] >= softenAfter {
 		c.st.Soft[rule] = true

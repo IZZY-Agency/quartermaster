@@ -66,6 +66,16 @@
             "timeout": 25
           }
         ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v qm >/dev/null 2>&1 || exit 0; exec qm hook ask-gate",
+            "timeout": 25
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -106,7 +116,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "command -v qm >/dev/null 2>&1 || exit 0; exec qm hook turn-stop",
+            "command": "command -v qm >/dev/null 2>&1 || exit 0; exec qm hook worker-stop",
             "timeout": 25
           }
         ]

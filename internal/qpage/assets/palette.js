@@ -91,7 +91,7 @@ function primary(q) {
   // with the pick unseen.
   var wn = (S.note[q.id] || "").trim() ? ", with the note" : "";
   if (S.pick[q.id] != null) return { label: "Answer" + wn, disabled: false };
-  if (q.rec != null) return { label: "Accept the coordinator's pick" + wn, disabled: false };
+  if (q.rec != null) return { label: "Accept " + whose(q) + " pick" + wn, disabled: false };
   return { label: "Choose an option", disabled: true };
 }
 function answerText(q, d) { return d.choice >= 0 ? q.opts[d.choice] : q.opts.length ? "with your own answer" : "with a note"; }
@@ -117,6 +117,11 @@ function build() {
   document.addEventListener("focusout", function () { setTimeout(syncKeys, 0); });
 }
 
+// Who asked q, for the words that name them: an attended worker by its name
+// (q.asker), else the coordinator.
+function forWhom(q) { return q && q.asker ? q.asker : "the coordinator"; }
+function whose(q) { return q && q.asker ? q.asker + "'s" : "the coordinator's"; }
+
 function syncRows(moved) {
   var v = visible(), key = v.map(function (q) { return q.id + (inDisc(q) ? "~" : ""); }).join("|"), q = current();
   if (key !== rowKey) {
@@ -131,7 +136,7 @@ function syncRows(moved) {
     });
   }
   E.rows.hidden = !v.length; E.empty.hidden = !!v.length;
-  if (!QS.length) { E.emptyTitle.textContent = "No open questions."; E.emptyText.textContent = "The coordinator's questions to you appear here."; }
+  if (!QS.length) { E.emptyTitle.textContent = "No open questions."; E.emptyText.textContent = "Questions to you from the coordinator, and from the workers you asked for, appear here."; }
   else { E.emptyTitle.textContent = "No question matches."; E.emptyText.textContent = "Press Esc in the filter to clear it and see all of them."; }
   v.forEach(function (x) {
     var li = document.getElementById("row-" + x.id), done = S.done[x.id], talk = inDisc(x), sel = x === q,
@@ -145,6 +150,7 @@ function syncRows(moved) {
       if (done) m.innerHTML = ICONS.check; else m.appendChild(h("i"));
       m.title = done ? "Answered" : talk ? "In discussion" : x.blocking ? "Blocks work" : "Waiting for you";
       side.textContent = "";
+      if (x.asker) side.appendChild(h("span", { text: "asked by " + x.asker }));
       if (done) side.appendChild(h("span", { text: "answered" }));
       else if (talk) { side.appendChild(h("span", { text: "in the conversation" })); side.appendChild(h("span", { text: age(x) })); }
       else {
@@ -166,7 +172,7 @@ function syncPreview() {
   if (key !== prevKey) {
     prevKey = key; E.preview.textContent = "";
     var a = age(q), when = talk ? (age(q, aside.since) === "now" ? "in discussion since just now" : "in discussion since " + age(q, aside.since)) : a === "now" ? "asked just now" : "waiting " + a;
-    var metaLine = h("div", { class: "meta" }, h("span", { class: "mono", text: q.ref }), h("span", { text: when }),
+    var metaLine = h("div", { class: "meta" }, h("span", { class: "mono", text: q.ref }), q.asker ? h("span", { text: "asked by " + q.asker }) : null, h("span", { text: when }),
       q.blocking ? h("span", { class: "blocks", text: q.blocks ? "blocks " + q.blocks : "blocks work" }) : q.blocks ? h("span", { text: "for " + q.blocks }) : null,
       q.link ? (q.link.href ? h("a", { id: "link", href: q.link.href, text: q.link.label }) : h("span", { text: q.link.label })) : null);
     E.preview.appendChild(h("h2", { text: q.title })); E.preview.appendChild(metaLine);
@@ -179,13 +185,13 @@ function syncPreview() {
       E.opts = noteOnly(q) ? null : h("div", { id: "opts", class: "opts", role: "radiogroup", tabindex: "0", "aria-label": "Options" }, q.opts.map(function (o, i) {
         return h("div", { class: "opt", role: "radio", id: "opt-" + i, onclick: function () { choose(q, i); } },
           h("span", { class: "radio" }),
-          h("span", { class: "txt" }, o, i === q.rec ? h("span", { class: "why" }, h("b", { class: "pick", text: "Coordinator's pick" }), q.why ? "  " + q.why : null) : null),
+          h("span", { class: "txt" }, o, i === q.rec ? h("span", { class: "why" }, h("b", { class: "pick", text: q.asker ? q.asker + "'s pick" : "Coordinator's pick" }), q.why ? "  " + q.why : null) : null),
           h("kbd", { text: String(i + 1) }));
       }).concat([h("div", { class: "opt", role: "radio", id: "opt-" + q.opts.length, onclick: function () { choose(q, OWN); } },
         h("span", { class: "radio" }), h("span", { class: "txt", text: "My own answer" }), h("kbd", { text: "0" }))]));
       if (E.opts) E.preview.appendChild(E.opts);
       if (noteOpen) {
-        var ta = h("textarea", { id: "note", "aria-label": "Note for the coordinator", placeholder: noteOnly(q) ? "Your answer for the coordinator" : "A note for the coordinator" });
+        var ta = h("textarea", { id: "note", "aria-label": "Note for " + forWhom(q), placeholder: noteOnly(q) ? "Your answer for " + forWhom(q) : "A note for " + forWhom(q) });
         ta.value = S.note[q.id] || "";
         ta.addEventListener("input", function () { S.note[q.id] = ta.value; S.err = null; sync(); });
         E.preview.appendChild(ta);
@@ -208,8 +214,8 @@ function syncPreview() {
   if (nf) {
     // The field is the answer itself while "My own answer" is chosen, else a note to the option.
     var own = noteOnly(q) || S.pick[q.id] === OWN;
-    nf.placeholder = own ? "Your answer for the coordinator" : "A note for the coordinator";
-    nf.setAttribute("aria-label", own ? "Your answer for the coordinator" : "Note for the coordinator");
+    nf.placeholder = own ? "Your answer for " + forWhom(q) : "A note for " + forWhom(q);
+    nf.setAttribute("aria-label", own ? "Your answer for " + forWhom(q) : "Note for " + forWhom(q));
   }
   if (E.go) {
     var p = primary(q); E.go.textContent = p.label; E.go.disabled = p.disabled;

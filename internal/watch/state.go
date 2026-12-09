@@ -125,9 +125,10 @@ type Row struct {
 	Wrote time.Time `json:"-"`
 	// Spawned: qm started the worker (its Record holds the decision); a
 	// hand-started worker never is. Attended is the decision's choice (nil:
-	// none recorded, the config's default).
+	// none recorded, the config's default); the table marks an attended
+	// worker, and qm status --json shows the choice.
 	Spawned  bool  `json:"-"`
-	Attended *bool `json:"-"`
+	Attended *bool `json:"attended,omitempty"`
 }
 
 // Workers is the unfinished workers of project p (design 3.1): the workers
@@ -437,14 +438,22 @@ func (r Row) ContextText() string {
 }
 
 // Table writes rows as the workers table, indented two spaces; labels adds
-// "(label)" to a row's state, by session id. A stopped or gone row with a
+// "(label)" to a row's state, by session id, and a worker the owner attends
+// gets "(attended)" (both: "(label, attended)"). A stopped or gone row with a
 // handoff note gets a second line naming it, home written as ~.
 func Table(rows []Row, labels map[string]string, home string) string {
 	lines := [][]string{{"NAME", "STATE", "SINCE", "CONTEXT", "MODEL", "FOLDER"}}
 	for _, r := range rows {
-		state := string(r.State)
+		var marks []string
 		if l := labels[r.SessionID]; l != "" {
-			state += " (" + l + ")"
+			marks = append(marks, l)
+		}
+		if r.Spawned && r.Attended != nil && *r.Attended {
+			marks = append(marks, "attended")
+		}
+		state := string(r.State)
+		if len(marks) > 0 {
+			state += " (" + strings.Join(marks, ", ") + ")"
 		}
 		lines = append(lines, []string{plain.Line(r.Name), plain.Line(state), r.SinceText(), r.ContextText(), plain.Line(r.Model), plain.Line(r.Folder)})
 	}

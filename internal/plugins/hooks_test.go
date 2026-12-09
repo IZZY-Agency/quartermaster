@@ -69,7 +69,7 @@ func hookName(t *testing.T, h hookEntry) string {
 		t.Errorf("%s %s: command %q is not %q<name>", h.Event, h.Matcher, h.Command, pathGuard)
 		return ""
 	}
-	known := hooks.Names()
+	known := hooks.Hooks()
 	if i := sort.SearchStrings(known, m[1]); i == len(known) || known[i] != m[1] {
 		t.Errorf("%s %s: unknown hook %q", h.Event, h.Matcher, m[1])
 	}
@@ -86,13 +86,14 @@ func TestHooksJSONCommands(t *testing.T) {
 			"PostToolUse Agent reviewer-model",
 			"PreToolUse Agent explorer-model",
 			"PreToolUse Agent reviewer-model",
+			"PreToolUse AskUserQuestion ask-gate",
 			"PreToolUse Bash force-push",
 			"PreToolUse Bash pattern-kill",
 			"PreToolUse Bash raw-launch-gate",
 			"PreToolUse Grep|Bash lsp-note",
 			"PreToolUse Read|Grep|Bash|Write|Edit read-budget",
 			"PreToolUse Write write-note",
-			"Stop  turn-stop",
+			"Stop  worker-stop",
 			"UserPromptSubmit  turn-start",
 		},
 		"qm-coordinator": {

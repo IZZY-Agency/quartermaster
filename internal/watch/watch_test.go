@@ -57,10 +57,16 @@ type fake struct {
 	doing    func(Row) (string, string)
 	// qs are the question folder's readings in order (the last one repeats);
 	// nil reads no questions. qerr, when set, fails every reading.
-	qs       [][]questions.Question
-	qcall    int
-	qerr     error
-	out, err bytes.Buffer
+	qs    [][]questions.Question
+	qcall int
+	qerr  error
+	// told is the project's told marks (questions.Told); nil reads none.
+	told questions.ToldMarks
+	// waiters are the askers whose qm questions wait runs.
+	waiters map[string]bool
+	// claimHook runs before each told claim: another waiter's claim.
+	claimHook func()
+	out, err  bytes.Buffer
 }
 
 func (f *fake) deps() Deps {
@@ -91,10 +97,27 @@ func (f *fake) deps() Deps {
 		},
 		Doing:     f.doing,
 		Questions: f.questions(),
-		Answers:   &f.answers,
-		Home:      "/hd/me",
-		Out:       &f.out,
-		Err:       &f.err,
+		Told: func(context.Context) (questions.ToldMarks, error) {
+			return f.told, nil
+		},
+		Waiter: func(name string) bool { return f.waiters[name] },
+		ClaimTold: func(_ context.Context, key string, stamp int64) (bool, string, error) {
+			if f.claimHook != nil {
+				f.claimHook()
+			}
+			if f.told == nil {
+				f.told = questions.ToldMarks{}
+			}
+			if got, told := f.told.Get(key, stamp); told {
+				return false, got.By, nil
+			}
+			f.told[key] = questions.ToldMark{At: stamp, By: questions.ByWatch}
+			return true, questions.ByWatch, nil
+		},
+		Answers: &f.answers,
+		Home:    "/hd/me",
+		Out:     &f.out,
+		Err:     &f.err,
 	}
 }
 

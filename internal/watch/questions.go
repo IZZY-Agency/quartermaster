@@ -135,6 +135,9 @@ func (w *watcher) reportDiscussions(ctx context.Context, asides []questions.Ques
 			return n, errTimeout
 		}
 		since := q.Discussion.Since.UnixNano()
+		if !w.claimTakeover(ctx, q, questions.DiscussionKey(q.ID), since) {
+			continue
+		}
 		claimed := false
 		err := w.answerStore().Update(ctx, func(m Marks) bool {
 			// Reported already, or answered since this reading (a question
@@ -157,7 +160,7 @@ func (w *watcher) reportDiscussions(ctx context.Context, asides []questions.Ques
 			continue
 		}
 		n++
-		w.print(DiscussText(q))
+		w.print(DiscussText(q) + takeoverLine(q))
 		if err := w.d.Notify(ctx, fmt.Sprintf("question %s set aside to discuss", plain.Line(q.ID))); err != nil && ctx.Err() == nil {
 			_, _ = fmt.Fprintf(w.d.Err, "qm watch: %s\n", plain.Text(err.Error()))
 		}
@@ -199,6 +202,12 @@ func (w *watcher) reportAnswers(ctx context.Context, answers []questions.Questio
 		if left, ok := w.left(w.start); ok && left <= 0 {
 			return n, errTimeout
 		}
+		if m, err := w.answerStore().Load(); err == nil && m.answerReported(q) {
+			continue // another watch's, told already
+		}
+		if !w.claimTakeover(ctx, q, questions.AnswerKey(q.ID), q.AnsweredAt.UnixNano()) {
+			continue
+		}
 		claimed := false
 		err := w.answerStore().Update(ctx, func(m Marks) bool {
 			if m.answerReported(q) {
@@ -222,7 +231,7 @@ func (w *watcher) reportAnswers(ctx context.Context, answers []questions.Questio
 			continue
 		}
 		n++
-		w.print(AnswerText(q))
+		w.print(AnswerText(q) + takeoverLine(q))
 		if err := w.d.Notify(ctx, answerNotice(q)); err != nil && ctx.Err() == nil {
 			_, _ = fmt.Fprintf(w.d.Err, "qm watch: %s\n", plain.Text(err.Error()))
 		}
@@ -238,7 +247,7 @@ func (w *watcher) reportAnswers(ctx context.Context, answers []questions.Questio
 // and its issue, each without control characters.
 func AnswerText(q questions.Question) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "question %s answered: %s\n", plain.Line(q.ID), plain.Line(q.Title))
+	fmt.Fprintf(&b, "question %s%s answered: %s\n", plain.Line(q.ID), ofAsker(q), plain.Line(q.Title))
 	a := q.Answer
 	if a == nil {
 		return b.String()
@@ -261,6 +270,14 @@ func AnswerText(q questions.Question) string {
 		fmt.Fprintf(&b, "  issue: %s\n", plain.Line(q.Issue))
 	}
 	return b.String()
+}
+
+// ofAsker is " of NAME" for a worker's question, "" for the coordinator's.
+func ofAsker(q questions.Question) string {
+	if q.ByCoordinator() {
+		return ""
+	}
+	return " of " + plain.Line(q.Asker)
 }
 
 // indented is s with each line plain and each after the first indented by

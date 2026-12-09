@@ -42,6 +42,19 @@ moved off the table's pick, to a stronger or a weaker tier, and the tier they
 went to most often. A pick logged without the table's pick is not guessed:
 it is counted as not recorded.
 
+GUARD COUNTS: for read-budget and raw-launch-gate, the calls each denied, the
+calls it only noted (note mode, or once softened), its softenings, and the
+sessions they came from. Records from before every denial and note was logged
+hold only the softenings: their denials and notes show "no data". When the
+days mix both, a line under the table counts the softenings with no denials
+logged behind them, and says the denials and notes are a lower bound.
+
+PROBLEMS: what sessions (qm problem) and reviewers (a review's problems)
+found broken in their task or environment. The same problem reported again,
+in any case or spacing, is one row: how many times, from how many sessions (a
+review counts as one), and from whom (session, review or both), most reported
+first, in its latest wording.
+
 n/a or "no data" marks a figure with nothing recorded behind it; it is not 0.
 `
 

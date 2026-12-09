@@ -25,6 +25,9 @@ var ErrUnknownName = errors.New("unknown worker")
 type Snapshot struct {
 	Rows []Row
 	Note string
+	// Problems are the problems the project's sessions and reviewers recorded
+	// (Problems), reported or not.
+	Problems []Problem
 }
 
 // Mark is what watches reported about one worker: the stop (its turn's
@@ -217,6 +220,18 @@ type Deps struct {
 	// from Marks: a watch of an older qm rewrites Marks without that field.
 	// Nil keeps them in Marks.
 	Answers MarkStore
+	// Told reads the project's told marks (questions.Told): which answers
+	// and set-asides of workers' questions were told, and by whom (#186).
+	// Nil reads none.
+	Told func(ctx context.Context) (questions.ToldMarks, error)
+	// Waiter says whether a qm questions wait of the worker named name
+	// runs (questions.WaiterRuns). Nil: none runs.
+	Waiter func(name string) bool
+	// ClaimTold claims a told mark for the watch (questions.ClaimTold with
+	// ByWatch) before it reports a worker's question as the coordinator's,
+	// so a waiter and the watch never both tell it; holder is who holds the
+	// mark. Nil claims nothing.
+	ClaimTold func(ctx context.Context, key string, stamp int64) (claimed bool, holder string, err error)
 	// Notify sends an event line through the user's notifier.
 	Notify func(ctx context.Context, text string) error
 	Home   string
@@ -319,7 +334,7 @@ func (w *watcher) run(ctx context.Context) error {
 		// The marks, their lock and the notifier run under the one deadline
 		// of the whole watch.
 		lctx, cancel := w.bound(ctx, start)
-		done, err := w.step(lctx, rows, observed, first)
+		done, err := w.step(lctx, rows, s.Problems, observed, first)
 		cancel()
 		if err == nil {
 			w.tint(ctx, rows, observed) // after the report, so it delays none
@@ -336,11 +351,11 @@ func (w *watcher) run(ctx context.Context) error {
 	}
 }
 
-// step is one check's work on rows: it clears the marks live workers
-// supersede, and reports the events it claims. done says the watch is over
-// (something was reported, or nothing is left to wait for). An error is ctx's
-// (an interrupt, or the timeout as errTimeout).
-func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, first bool) (done bool, err error) {
+// step is one check's work on rows and the project's problems: it clears the
+// marks live workers supersede, and reports the events it claims. done says
+// the watch is over (something was reported, or nothing is left to wait for).
+// An error is ctx's (an interrupt, or the timeout as errTimeout).
+func (w *watcher) step(ctx context.Context, rows []Row, problems []Problem, observed time.Time, first bool) (done bool, err error) {
 	marks, err := w.d.Marks.Load()
 	if err != nil {
 		_, _ = fmt.Fprintf(w.d.Err, "qm watch: marks not read: %s\n", plain.Text(err.Error()))
@@ -357,15 +372,21 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 	}
 	open := openQuestions(qs)
 	var answers, asides []questions.Question
-	if len(qs) > 0 {
+	var probs []Problem
+	if len(qs) > 0 || len(problems) > 0 {
 		answered := marks
 		if w.d.Answers != nil {
 			if answered, err = w.d.Answers.Load(); err != nil {
 				answered = Marks{}
 			}
 		}
-		answers = newAnswers(qs, answered)
-		asides = newDiscussions(qs, answered)
+		mine, told := w.coordinatorsQuestions(ctx, qs, rows)
+		answers = newAnswers(mine, answered)
+		asides = newDiscussions(mine, answered)
+		probs = w.newProblems(problems, answered)
+		if err := w.reportRulings(ctx, newRulings(qs, told, answered)); err != nil {
+			return false, err
+		}
 	}
 	if len(open) > 0 {
 		w.waitedAnswers = true
@@ -404,7 +425,7 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 			w.print(QuestionsLine(open))
 		}
 	}
-	if len(events) > 0 || len(answers) > 0 || len(asides) > 0 {
+	if len(events) > 0 || len(answers) > 0 || len(asides) > 0 || len(probs) > 0 {
 		claimed, err := w.report(ctx, events)
 		if err == nil {
 			var n int
@@ -414,6 +435,11 @@ func (w *watcher) step(ctx context.Context, rows []Row, observed time.Time, firs
 		if err == nil {
 			var n int
 			n, err = w.reportDiscussions(ctx, asides)
+			claimed += n
+		}
+		if err == nil {
+			var n int
+			n, err = w.reportProblems(ctx, probs)
 			claimed += n
 		}
 		if claimed > 0 {
@@ -554,6 +580,9 @@ type watcher struct {
 	d     Deps
 	start time.Time
 	noted bool
+	// orphans are this look's workers' set-asides told to an asker that is
+	// gone: the coordinator's now, though a waiter claimed them (#186).
+	orphans map[string]bool
 	// awaited: named workers reported stopped at the first check, by session id
 	// (their stop's time), still waited for to start; awaiting says the last
 	// check kept waiting for one.

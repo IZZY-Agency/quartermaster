@@ -14,6 +14,7 @@ import (
 	"github.com/IZZY-Agency/quartermaster/internal/config"
 	"github.com/IZZY-Agency/quartermaster/internal/launch"
 	"github.com/IZZY-Agency/quartermaster/internal/route"
+	"github.com/IZZY-Agency/quartermaster/internal/spawn"
 )
 
 // The decision line says "attended" for an attended worker, nothing more
@@ -80,7 +81,7 @@ func TestRouteWorkerAttended(t *testing.T) {
 			if code := run(append(base, tc.args...), &out, &errOut); code != 0 {
 				t.Fatalf("exit %d, stderr %q", code, errOut.String())
 			}
-			if strings.Contains(out.String(), "attended") != tc.attended {
+			if line, _, _ := strings.Cut(out.String(), "\n"); strings.Contains(line, "attended") != tc.attended {
 				t.Errorf("line %q, want attended shown: %v", out.String(), tc.attended)
 			}
 		})
@@ -206,5 +207,58 @@ func TestRouteReviewWorkerAttended(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), ", attended)") {
 		t.Errorf("line %q does not say attended", out.String())
+	}
+}
+
+// qm route worker and qm spawn worker --dry-run say, in a line of their own,
+// which kind of worker they start and what it means, with the flag that
+// gives the other kind.
+func TestWorkerKindLine(t *testing.T) {
+	routeHermetic(t)
+	for _, k := range []string{"QM_PROJECT_ID", "QM_WORKSPACE", "AGTERM_SESSION_ID", "TMUX", "CLAUDE_PID"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(t.TempDir(), "claude"))
+	t.Setenv("QM_WORKER_PLUGIN", t.TempDir())
+	brief := routeFile(t, t.TempDir(), "brief.md", "Fix a typo in the README.\n")
+	for _, cmd := range [][]string{
+		{"route", "worker", "--repo", t.TempDir()},
+		{"spawn", "worker", "--hint", "sonnet/low", "--name", "typo", "--cwd", routeRepo(t), "--dry-run"},
+	} {
+		for _, tc := range []struct {
+			flag, want, other string
+		}{
+			{"--attended", "attended: ", "--quiet"},
+			{"--quiet", "quiet: ", "--attended"},
+		} {
+			args := append(slices.Clone(cmd), "--brief", brief, "--type", "docs", "--size", "S", tc.flag)
+			var out, errOut bytes.Buffer
+			if code := run(args, &out, &errOut); code != 0 {
+				t.Fatalf("%s %s: exit %d, stderr %q", cmd[0], tc.flag, code, errOut.String())
+			}
+			var line string
+			for l := range strings.Lines(out.String()) {
+				if strings.HasPrefix(l, tc.want) {
+					line = l
+				}
+			}
+			if line == "" || !strings.Contains(line, tc.other) || !strings.Contains(line, "agterm") {
+				t.Errorf("%s %s: no %q line naming %s and agterm:\n%s", cmd[0], tc.flag, tc.want, tc.other, out.String())
+			}
+		}
+	}
+}
+
+// The line of a started worker says its kind as well.
+func TestReportStartedSaysTheKind(t *testing.T) {
+	yes := true
+	var out, errOut bytes.Buffer
+	res := spawn.Result{Ref: launch.SessionRef{Launcher: "agterm", ID: "s1", Name: "qm-w"}}
+	res.Decision = route.Decision{Tier: route.Tier{Model: "opus", Effort: "high"}, Row: "risk", Attended: &yes}
+	if err := reportStarted(res, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "\nattended: ") {
+		t.Errorf("output:\n%s", out.String())
 	}
 }

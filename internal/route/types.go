@@ -95,6 +95,10 @@ type Profile struct {
 	// It is decided for each launch (an unattended worker in agterm) and not
 	// recorded; Decision.Attended is the recorded choice.
 	Quiet bool `json:"-"`
+	// Attended is the launch's Decision.Attended: the worker's line then
+	// says so (QM_ATTENDED), and its questions to the owner go on the list.
+	// Not recorded, as Quiet.
+	Attended bool `json:"-"`
 	// Launch is what a launch line of the day says: never written to a
 	// Record, set by whoever builds the line.
 	Launch Launcher `json:"-"`
@@ -167,6 +171,11 @@ type Decision struct {
 	// local-error, and a row the hint moved with Jev off. A Record logged
 	// before it was kept has none.
 	Table *TablePick `json:"table,omitempty"`
+	// HandoffWarning, for a worker, is the signal of the handoff warning
+	// shown at its spawn (HandoffSignal: "feature/L", "row m"...), set only
+	// when it was shown. A Record from before the warning, or with the
+	// warning switched off, has none.
+	HandoffWarning string `json:"handoff_warning,omitempty"`
 	// Errors is the full text of the failures behind a fixed reason, for the
 	// stderr of the person who ran the command. It may quote the brief or the
 	// review prompt, so it is never written: not to the log, a job or --json.
@@ -192,10 +201,16 @@ func (d Decision) IsAttended(quietDefault bool) bool {
 	return !quietDefault
 }
 
-// Record is one line of the decision log. Kind: worker|review|guard|error.
+// Record is one line of the decision log. Kind:
+// worker|review|guard|error|question|up|problem, or go (the coordinator's go
+// for a review round past the round limit, its Round the round it was given
+// for, as the limit counts rounds: reviewin.Rounds).
 // Project is the repository's top-level path and Branch its current branch;
 // review rounds are counted per project and branch. For a review record,
-// Detail is compact JSON: {"verdict":"...","p1":n,"p2":n,"p3":n}. Session is
+// Detail is compact JSON: {"verdict":"...","p1":n,"p2":n,"p3":n}, with
+// "problems":n when the reviewer reported any. For a problem record (package
+// problem), Detail is the problem's text and Name the session's name, or the
+// review's id when Type is "review". Session is
 // the Claude session id of the session the record came from (a coordinator's,
 // for a hook); ClaudeSession, on a worker record, is the session id qm gave
 // the worker it launched (claude --session-id), which names its transcript.

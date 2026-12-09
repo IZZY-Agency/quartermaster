@@ -172,14 +172,14 @@ func Summary(in SummaryInput) string {
 				if n := strings.TrimSpace(q.Discussion.Note); n != "" {
 					note = "; the owner's note: " + oneLine(n)
 				}
-				fmt.Fprintf(&b, "- %s (in discussion for %s): %s%s\n", q.ID, questions.Age(in.Now.Sub(q.Discussion.Since)), oneLine(q.Title), note)
+				fmt.Fprintf(&b, "- %s (in discussion for %s%s): %s%s\n", q.ID, questions.Age(in.Now.Sub(q.Discussion.Since)), askedBy(q), oneLine(q.Title), note)
 				continue
 			}
 			blocking := ""
 			if q.Blocking {
 				blocking = ", blocking"
 			}
-			fmt.Fprintf(&b, "- %s (%s%s): %s\n", q.ID, questions.Age(in.Now.Sub(q.Created)), blocking, oneLine(q.Title))
+			fmt.Fprintf(&b, "- %s (%s%s%s): %s\n", q.ID, questions.Age(in.Now.Sub(q.Created)), blocking, askedBy(q), oneLine(q.Title))
 		}
 	}
 
@@ -302,6 +302,15 @@ func cut(s string, n int) string {
 		return string(r[:n])
 	}
 	return s
+}
+
+// askedBy is ", asked by NAME" for an attended worker's question (#186),
+// "" for the coordinator's.
+func askedBy(q questions.Question) string {
+	if q.ByCoordinator() {
+		return ""
+	}
+	return ", asked by " + oneLine(q.Asker)
 }
 
 // WriteSummary writes text to <state>/up/<projectID>/summary-<unixnano>.md,

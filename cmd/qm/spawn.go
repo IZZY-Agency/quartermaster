@@ -27,6 +27,11 @@ const spawnUsage = `usage:
   qm spawn review --status ID [--wait]
 
 --mcp and --without-mcp take ` + mcpFlagHelp + `.
+` + attendedHelp + `
+
+A review round of a branch past review.round_limit (3 by default), by qm spawn
+review or a worker of --type review, is refused until the coordinator gives
+its go for one more round: qm allow-round [--repo DIR].
 `
 
 // runSpawn launches a worker or a review after routing it.
@@ -192,14 +197,20 @@ func spawnWorker(args []string, stdout, stderr io.Writer) error {
 			return claudecode.Trusted(cj, dir)
 		},
 	}
+	if req.Type == "review" {
+		roundLimit(cfg, stderr, "qm spawn") // a bad value is said; the default holds
+	}
 	res, err := spawn.Worker(context.Background(), req, deps)
 	printErrors(stderr, "qm spawn", res.Decision)
 	if err != nil {
 		if res.Ref.ID != "" {
 			printLine(stdout, "started %s %s (%s)", res.Ref.Launcher, res.Ref.ID, res.Ref.Name)
+			printHandoffWarning(stderr, "qm spawn", res.Decision)
 		}
 		return err
 	}
+	// The handoff warning comes after what was started: a stderr nobody
+	// reads any more (SIGPIPE) never hides a worker that runs.
 	if req.DryRun {
 		trust := ""
 		if res.TrustNote != "" {
@@ -208,10 +219,16 @@ func spawnWorker(args []string, stdout, stderr io.Writer) error {
 		if res.TintNote != "" {
 			printLine(stderr, "qm spawn: note: %s", res.TintNote)
 		}
-		_, err = fmt.Fprintf(stdout, "%s\nname: %s\nlauncher: %s\n%stint: %s\nbrief: %s, to be copied to %s\nscript (dry run, not written):\n%s", decisionLine(res.Decision), plain.Line(req.Name), plain.Line(res.LauncherNote), trust, plain.Line(tintLine(res.Tint)), plain.Line(req.Brief), plain.Line(res.BriefPath), res.Script)
+		if res.LimitNote != "" {
+			printLine(stderr, "qm spawn: warning: %s", res.LimitNote)
+		}
+		_, err = fmt.Fprintf(stdout, "%s\n%sname: %s\nlauncher: %s\n%stint: %s\nbrief: %s, to be copied to %s\nscript (dry run, not written):\n%s", decisionLine(res.Decision), kindLine(res.Decision), plain.Line(req.Name), plain.Line(res.LauncherNote), trust, plain.Line(tintLine(res.Tint)), plain.Line(req.Brief), plain.Line(res.BriefPath), res.Script)
+		printHandoffWarning(stderr, "qm spawn", res.Decision)
 		return err
 	}
-	return reportStarted(res, stdout, stderr)
+	err = reportStarted(res, stdout, stderr)
+	printHandoffWarning(stderr, "qm spawn", res.Decision)
+	return err
 }
 
 // spawnerTie says why the session running qm spawn worker is not one of
@@ -254,7 +271,7 @@ func reportStarted(res spawn.Result, stdout, stderr io.Writer) error {
 	if res.Ref.Warning != "" {
 		printLine(stderr, "qm spawn: warning: %s", res.Ref.Warning)
 	}
-	_, err := fmt.Fprintf(stdout, "started %s %s (%s)\n%s\nwatch it: qm watch\n", res.Ref.Launcher, plain.Line(res.Ref.ID), plain.Line(res.Ref.Name), decisionLine(res.Decision))
+	_, err := fmt.Fprintf(stdout, "started %s %s (%s)\n%s\n%swatch it: qm watch\n", res.Ref.Launcher, plain.Line(res.Ref.ID), plain.Line(res.Ref.Name), decisionLine(res.Decision), kindLine(res.Decision))
 	return err
 }
 

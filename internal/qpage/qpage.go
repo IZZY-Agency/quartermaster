@@ -47,6 +47,10 @@ type Item struct {
 	Link     *Link    `json:"link"`
 	Done     *Done    `json:"done"`
 	Aside    *Aside   `json:"aside"`
+	// Asker is the attended worker that asked (#186), "" for the
+	// coordinator: the page says "asked by" it and names it where it would
+	// name the coordinator.
+	Asker string `json:"asker"`
 }
 
 // Aside is a question set aside to discuss: since when (RFC 3339) and the
@@ -105,7 +109,7 @@ func Items(qs []questions.Question, since time.Time) []Item {
 		it := Item{
 			ID: q.ID, Ref: q.ID, Title: q.Title, Ctx: q.Context, Opts: []string{},
 			Why: q.PickReason, Blocks: q.Blocks, Blocking: q.Blocking,
-			Created: q.Created.UTC().Format(time.RFC3339), Done: done,
+			Created: q.Created.UTC().Format(time.RFC3339), Done: done, Asker: q.Asker,
 		}
 		if q.Issue != "" {
 			it.Ref = q.Issue

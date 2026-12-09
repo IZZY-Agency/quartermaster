@@ -596,6 +596,11 @@ func PlainResumeScript(args []string, env map[string]string, name, sessionID, cw
 // agterm whose hooks no longer read the variable paints the row as before.
 const quietEnv = "AGTERM_STATUS_WRAPPER=true"
 
+// AttendedEnv is set to 1 in an attended worker's environment: one the owner
+// asked for, whose questions to the owner go on the question list (#186). A
+// quiet worker, and one started before 0.7.0, has it unset.
+const AttendedEnv = "QM_ATTENDED"
+
 // notifChannelKey and notifChannelOff are the Claude Code setting a quiet
 // worker's --settings carries, which turns its terminal notifications off.
 // The launch guard takes the key with this value only.
@@ -625,6 +630,9 @@ func claudeLine(p route.Profile, t route.Tier, name string, brief briefFile, qmD
 	w = append(w, "QM_ROLE=worker", "QM_SESSION_NAME="+name)
 	if p.Quiet {
 		w = append(w, quietEnv)
+	}
+	if p.Attended {
+		w = append(w, AttendedEnv+"=1")
 	}
 	env := p.Env
 	if brief.path != "" {

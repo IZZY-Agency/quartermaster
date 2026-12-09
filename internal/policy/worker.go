@@ -109,19 +109,19 @@ var WorkerQuestions = map[string]Question{
 
 // WorkerTiers is the tier of each worker-table row; the conditions are in
 // route.WorkerTable. The force and local rows take their tier from the
-// coordinator, and research-open is the research row when design is open.
+// coordinator. risk-big picks what risk does and keeps its own name, so that
+// the decision log still tells the two apart.
 var WorkerTiers = map[string]Tier{
-	"local":         {"opus", "high"}, // the local row without a hint
-	"research":      {"sonnet", "medium"},
-	"research-open": {"opus", "medium"},
-	"risk-big":      {"opus", "xhigh"},
-	"risk":          {"opus", "high"},
-	"ui":            {"opus", "medium"},
-	"s-light":       {"sonnet", "low"},
-	"s":             {"sonnet", "medium"},
-	"m-open":        {"opus", "medium"},
-	"l":             {"opus", "medium"},
-	"m":             {"sonnet", "high"},
+	"local":    {"opus", "high"}, // the local row without a hint
+	"research": {"opus", "high"},
+	"risk-big": {"opus", "high"},
+	"risk":     {"opus", "high"},
+	"ui":       {"opus", "medium"},
+	"s-light":  {"sonnet", "low"},
+	"s":        {"sonnet", "medium"},
+	"m-open":   {"opus", "medium"},
+	"l":        {"opus", "medium"},
+	"m":        {"sonnet", "high"},
 }
 
 // LocalCap is the highest tier the local rows take from the coordinator's
@@ -134,6 +134,7 @@ const DownshiftAbove = 90.0
 
 // DownshiftLadder lists the tiers a downshift steps through, strongest first.
 var DownshiftLadder = []Tier{
+	{"opus", "high"},
 	{"opus", "medium"},
 	{"sonnet", "high"},
 	{"sonnet", "medium"},

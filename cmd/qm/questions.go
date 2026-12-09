@@ -40,6 +40,12 @@ The ask gate runs first: a question answerable from its context, cheap to
 undo and not a product ruling is refused. A question about looks needs a
 link to mockups. The ask-gate rule's switch applies: off runs no judgment,
 note only logs. The project is found as qm up done finds it.
+
+The coordinator files questions, and so does a worker the owner asked for
+(attended, QM_ATTENDED=1): its question records its name as the asker, and
+it then runs qm questions wait in the background for the answer. A quiet
+worker, or a reviewer, is refused: it asks the coordinator by message, and
+the coordinator decides what it can and files the rest.
 `
 
 const questionsUsage = `usage:
@@ -51,6 +57,7 @@ const questionsUsage = `usage:
   qm questions --panel
   qm questions collect [--hook]
   qm questions rows
+  qm questions wait
 
 Lists the project's open questions to the owner, blocking first, then oldest
 first, the ones in discussion last (marked "discuss"); --all adds answered and
@@ -60,11 +67,16 @@ Answer one with qm answer.
 
   discuss  the owner's: sets an open question aside to discuss it in the
            conversation, with an optional note (what D does on the page). It
-           stays open; the watch tells the coordinator once
-  settle   the coordinator's: records the ruling the owner gave in the
+           stays open; the asker is told once (the coordinator by its
+           watch, an attended worker by its qm questions wait)
+  settle   the asker's: records the ruling the owner gave in the
            conversation on a question in discussion; --note (required) is the
            ruling in the owner's words or a faithful summary, --choice the
            option it chose. Any other open question is answered with qm answer
+  wait     an attended worker's: waits for the questions it filed, and ends
+           with the first answer (the choice, the note, what it blocked) or
+           set-aside, each told once; run it in the background, and its end
+           wakes the worker. A worker's question shows its asker ("asked by")
 
 In agterm, while a question is open, a Questions row under the coordinator's
 row shows them as a page; qm keeps it after every change to the list.
@@ -199,6 +211,11 @@ func askMain(args []string, stdout, stderr io.Writer) error {
 	if err := d.Validate(); err != nil {
 		return err
 	}
+	asker, err := askerHere()
+	if err != nil {
+		printLine(stderr, "qm ask: %s", err)
+		return errRefused
+	}
 	p, err := questionsProject()
 	if err != nil {
 		return err
@@ -228,13 +245,19 @@ func askMain(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 	}
-	q, err := questions.File(p.ID, d, time.Now())
+	if asker != "" {
+		detail["by"] = "worker"
+	}
+	q, err := questions.FileBy(p.ID, asker, d, time.Now())
 	if err != nil {
 		return err
 	}
 	logQuestion(stderr, p, "filed", q.ID, detail)
 	printLine(stdout, "filed question %s: %s", q.ID, q.Title)
 	printLine(stdout, "the owner sees it in qm questions, and answers with qm answer %s", q.ID)
+	if asker != "" {
+		printLine(stdout, "run qm questions wait in the background (Bash with run_in_background): it ends with the answer and wakes you")
+	}
 	refreshPage(stderr, p, &q)
 	return nil
 }
@@ -321,6 +344,8 @@ func questionsMain(args []string, stdout, stderr io.Writer) error {
 			return collectMain(args[1:], stdout, stderr)
 		case "rows":
 			return rowsMain(args[1:], stderr)
+		case "wait":
+			return waitMain(args[1:], stdout, stderr)
 		}
 	}
 	var all, asJSON, panel bool
@@ -385,7 +410,11 @@ func questionsMain(args []string, stdout, stderr io.Writer) error {
 			case q.Blocking:
 				mark = "blocking"
 			}
-			printLine(stdout, "%-10s %4s %-9s %s", q.ID, questions.Age(now.Sub(q.Created)), mark, q.Title)
+			by := ""
+			if !q.ByCoordinator() {
+				by = " (asked by " + q.Asker + ")"
+			}
+			printLine(stdout, "%-10s %4s %-9s %s%s", q.ID, questions.Age(now.Sub(q.Created)), mark, q.Title, by)
 		}
 	}
 	for _, err := range bad {
@@ -426,6 +455,9 @@ func optionText(q questions.Question, n int) string {
 func showQuestion(w io.Writer, q questions.Question, now time.Time) {
 	printLine(w, "%s: %s", q.ID, q.Title)
 	printLine(w, "state: %s, filed %s ago (%s)", q.State, questions.Age(now.Sub(q.Created)), q.Created.UTC().Format(time.RFC3339))
+	if !q.ByCoordinator() {
+		printLine(w, "asked by: %s", q.Asker)
+	}
 	if ctx := strings.TrimSpace(q.Context); ctx != "" {
 		_, _ = fmt.Fprintln(w)
 		for l := range strings.SplitSeq(ctx, "\n") {
@@ -508,6 +540,9 @@ func withdrawMain(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := askersOnly(p.ID, pos[0]); err != nil {
+		return err
+	}
 	q, err := questions.Withdraw(p.ID, pos[0], why, time.Now())
 	if err != nil {
 		return err
@@ -544,6 +579,9 @@ func answerMain(args []string, stdout, stderr io.Writer) error {
 	}
 	p, err := questionsProject()
 	if err != nil {
+		return err
+	}
+	if err := ownersOnly("qm answer"); err != nil {
 		return err
 	}
 	q, err := questions.AnswerQuestion(p.ID, pos[0], choice, note, "terminal", time.Now())
@@ -599,6 +637,9 @@ func discussMain(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := ownersOnly("qm questions discuss"); err != nil {
+		return err
+	}
 	q, err := questions.Discuss(context.Background(), p.ID, pos[0], note, "terminal", time.Now())
 	if err != nil {
 		return err
@@ -630,6 +671,9 @@ func settleMain(args []string, stdout, stderr io.Writer) error {
 	}
 	p, err := questionsProject()
 	if err != nil {
+		return err
+	}
+	if err := askersOnly(p.ID, pos[0]); err != nil {
 		return err
 	}
 	q, err := questions.Settle(context.Background(), p.ID, pos[0], choice, note, time.Now())

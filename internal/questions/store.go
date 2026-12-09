@@ -1,5 +1,5 @@
-// Package questions keeps the coordinator's questions to the owner (issue
-// #139): one JSON file per question, <state>/questions/<project>/<id>.json,
+// Package questions keeps the questions to the owner (issue #139) of the
+// coordinator and of attended workers (#186): one JSON file per question, <state>/questions/<project>/<id>.json,
 // written atomically under the folder's lock file. qm ask files them, qm
 // questions lists them, qm answer answers them; the watch and the agterm
 // page read the same files, so the format and its field names are a
@@ -138,7 +138,22 @@ type Question struct {
 	// Discussion is set while (and after) the owner set the question aside
 	// to discuss; absent from files written before 0.7.0.
 	Discussion *Discussion `json:"discussion,omitempty"`
+
+	// Asker is the session name of the attended worker that filed the
+	// question (issue #186); empty for the coordinator's, as in every file
+	// written before 0.7.0.
+	Asker string `json:"asker,omitempty"`
 }
+
+// ByCoordinator says whether the coordinator filed q (no worker's name).
+func (q Question) ByCoordinator() bool { return q.Asker == "" }
+
+// askerPattern is a worker's session name as qm writes it in file names:
+// letters, digits, - and _ only.
+var askerPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// ValidAsker says whether name can be a question's asker.
+func ValidAsker(name string) bool { return askerPattern.MatchString(name) }
 
 // InDiscussion says whether q is open and set aside to discuss: it waits
 // for the conversation, not for the owner on the list.
@@ -389,8 +404,17 @@ func newID(dir string, now time.Time) (string, error) {
 }
 
 // File validates d and stores it as a new open question of project, filed
-// at now (UTC).
+// at now (UTC), by the coordinator.
 func File(project string, d Draft, now time.Time) (Question, error) {
+	return FileBy(project, "", d, now)
+}
+
+// FileBy is File for asker: an attended worker's session name, or "" for
+// the coordinator.
+func FileBy(project, asker string, d Draft, now time.Time) (Question, error) {
+	if asker != "" && !ValidAsker(asker) {
+		return Question{}, fmt.Errorf("asker: bad session name %q", asker)
+	}
 	if err := d.Validate(); err != nil {
 		return Question{}, err
 	}
@@ -411,7 +435,7 @@ func File(project string, d Draft, now time.Time) (Question, error) {
 		V: Version, ID: id, Project: project, Created: now.UTC(),
 		Title: d.Title, Context: d.Context, Options: d.Options, Pick: d.Pick, PickReason: d.PickReason,
 		Blocks: d.Blocks, Blocking: d.Blocking, Visual: d.Visual, Link: d.Link, Issue: d.Issue,
-		State: StateOpen,
+		State: StateOpen, Asker: asker,
 	}
 	if q.Options == nil {
 		q.Options = []Option{}
@@ -516,6 +540,9 @@ func (q Question) check() error {
 		Blocks: q.Blocks, Blocking: q.Blocking, Visual: q.Visual, Link: q.Link, Issue: q.Issue}
 	if err := d.Validate(); err != nil {
 		return err
+	}
+	if q.Asker != "" && !ValidAsker(q.Asker) {
+		return errors.New("asker: not a session name")
 	}
 	if d := q.Discussion; d != nil {
 		if d.Since.IsZero() || len(d.Note) > policy.QuestionNoteMax || !viaPattern.MatchString(d.Via) {

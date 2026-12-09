@@ -656,7 +656,7 @@ func start(ctx context.Context, p *Project, steps []Step, s Step, d Deps, sp *St
 			break
 		}
 		attended := s.Record.Decision.IsAttended(d.WorkersQuiet)
-		prof.Quiet = spawn.QuietIn(d.Launcher, attended)
+		prof.Quiet, prof.Attended = spawn.QuietIn(d.Launcher, attended), attended
 		prof.Launch = inst.Launcher()
 		tier, qmDir := s.Record.Decision.Tier, inst.Bin
 		if s.Action == Resume {

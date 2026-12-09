@@ -122,9 +122,14 @@ type Report struct {
 	Tiers        []Row
 	Coordinators []Coordinator
 	Softened     []route.Record
-	Overrides    Overrides
-	Flags        []string
-	Total        float64
+	// Guards count each softening guard's denials, notes and softenings.
+	Guards []GuardCount
+	// Problems are the problems sessions and reviewers recorded, the same
+	// one grouped.
+	Problems  []ProblemCount
+	Overrides Overrides
+	Flags     []string
+	Total     float64
 	// Notes say what the report could not compare or resolve.
 	Notes []string
 	// UnresolvedWorkers are workers with a session whose transcript is missing; UnresolvedPRs
@@ -378,7 +383,7 @@ func Build(in Input) Report {
 	}
 	started := func(r route.Record) bool { _, ok := transcript(r); return ok }
 	reviews := assignReviews(in.Records, roots, started)
-	rep := Report{Overrides: countOverrides(in.Records, roots)}
+	rep := Report{Overrides: countOverrides(in.Records, roots), Guards: countGuards(in.Records), Problems: countProblems(in.Records)}
 	at := map[int]int{} // a root's index in recs -> its place in rep.Workers
 	unstarted := 0      // later sessions of workers with no transcript
 	coord := map[string]bool{}
@@ -677,6 +682,8 @@ func (rep Report) Write(w io.Writer) {
 			_, _ = fmt.Fprintf(w, "%s  %s  %s\n", r.Time.Format(time.RFC3339), plain.Line(r.Rule), strings.TrimSpace(plain.Line(r.Detail)))
 		}
 	}
+	writeGuards(w, rep.Guards)
+	writeProblems(w, rep.Problems)
 	if rep.UnresolvedWorkers+rep.UnresolvedPRs+rep.UnknownModels > 0 {
 		_, _ = fmt.Fprintf(w, "\nincomplete: %d worker(s) without a transcript, %d PR(s) gh could not describe, %d message(s) of an unknown model (their cost is not counted)\n", rep.UnresolvedWorkers, rep.UnresolvedPRs, rep.UnknownModels)
 	}

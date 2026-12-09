@@ -35,7 +35,7 @@ func TestHelpFirst(t *testing.T) {
 	os.Stdin = pr
 	t.Cleanup(func() { os.Stdin = oldStdin; _ = pr.Close(); _ = pw.Close() })
 
-	for _, cmd := range []string{"statusline", "hook", "route", "spawn", "version", "up", "down", "watch", "ask", "questions", "answer", "report"} {
+	for _, cmd := range []string{"statusline", "hook", "route", "spawn", "version", "up", "down", "watch", "ask", "questions", "answer", "report", "allow-round"} {
 		for _, flag := range []string{"-h", "--help"} {
 			var out, errOut bytes.Buffer
 			done := make(chan int, 1)
@@ -93,7 +93,7 @@ func TestRouteReviewWorkerMatchesSpawn(t *testing.T) {
 	}
 	spawnLine, _, _ := strings.Cut(sOut.String(), "\n")
 	// Spawn appends launch-only reasons (LSP plugins, permission mode).
-	if got := strings.TrimSuffix(rOut.String(), "\n"); !strings.HasPrefix(spawnLine, got) {
+	if got, _, _ := strings.Cut(rOut.String(), "\n"); !strings.HasPrefix(spawnLine, got) {
 		t.Errorf("route %q\nspawn %q", got, spawnLine)
 	}
 	if strings.Contains(rOut.String(), "Codex gpt") || !strings.Contains(rOut.String(), "reviewer session runs Claude") {

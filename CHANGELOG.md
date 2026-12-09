@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.7.0
+
+- **A worker you asked for puts its questions on the question list.** An
+  attended worker (started with `--attended`, or with `worker.quiet` false)
+  asks you on the same list as the coordinator, under the same rule and
+  gate: a question in a turn you started in its tab stays in its
+  conversation, one in any other turn goes to the list. The page,
+  `qm questions` and the coordinator's restart summary say which worker
+  asked ("asked by"). The answer goes back to that worker: it waits with
+  `qm questions wait` in the background and the answer wakes it. The
+  coordinator's watch prints each ruling once, with nothing to do, or takes
+  the question over when the worker no longer runs. A quiet worker still
+  asks the coordinator by message, and `qm ask` refuses it. `qm answer` and
+  `qm questions discuss` are refused in every session qm started: they are
+  yours.
+- **A worker you ask for is attended, and qm says which kind it started.**
+  The coordinator's skill tells attended from quiet by who asked: a worker
+  you asked for, will talk to or whose questions you answer is attended and
+  shows its status in agterm like any session of yours; one the coordinator
+  starts to carry out its own plan stays quiet. `qm spawn worker`, its
+  `--dry-run` and `qm route worker` print the kind in a line after the
+  decision (`attended: ...` or `quiet: ...`) with the flag for the other
+  kind, and the table of `qm status` and `qm watch` marks an attended worker
+  (`"attended"` in `qm status --json`). A running worker keeps its kind
+  until it is started again.
+- **A limit on review rounds.** A branch's reviews stop after
+  `review.round_limit` rounds (3 by default, `0` for no limit). A round past
+  the limit is refused before a reviewer starts: the worker sends the
+  coordinator the open findings, the coordinator rules on each, and gives
+  the go for one more round with `qm allow-round [--repo DIR]` when the
+  fixes need a check. One go lets one round run. `qm route review` only
+  warns, and reviews run as Claude Code Agent calls are outside the limit.
+- **`qm problem`: a record of what is broken.** A worker that finds its task
+  or environment broken (a missing file, a tool that fails without an error,
+  a brief that contradicts the code) runs `qm problem "TEXT"` and goes on
+  with the work that does not need it; a reviewer reports the same in a
+  `problems` field of its findings. `qm watch` tells the coordinator each
+  new problem once, `qm report` groups them in a `PROBLEMS` section, and a
+  review with problems and no findings is not shown as a clean review.
+- **Guard counts in `qm report`.** The decision log keeps one record for
+  every denial and every note of the guards that soften (`read-budget`,
+  `raw-launch-gate`), with the rule and nothing of the session's text. A new
+  `GUARD COUNTS` section counts them per rule: denials, notes, softenings
+  and sessions.
+- **The worker table picks opus/high for research and for big risky work.**
+  `research` was sonnet/medium, or opus/medium with the design left open;
+  risky work of size L or with an open design was opus/xhigh. The downshift
+  ladder starts at opus/high, so research still steps down to opus/medium
+  when usage is above 90%.
+- **A warning when a worker is likely to hand off.** `qm spawn worker` and
+  `qm route worker` say so in one line for a size L feature, ui or migration
+  and for the rows `m` and `risk-big`, with the measured share of such
+  workers that handed off to a successor. Nothing else changes: split the
+  brief, or go on and expect the handoff. The decision log records the
+  signal (`handoff_warning`); `worker.handoff_warning: false` turns the
+  line off.
+- **Briefs and worker rules say why.** The coordinator's skill says what a
+  brief holds: the goal, why it matters, what done looks like and how it is
+  checked, and what is out of scope, with steps only where the order
+  matters. Each worker rule gives its reason, and a short report has a
+  target size in place of a hard cap.
+
 ## 0.6.4
 
 - **Your own answer on the Questions page.** A question with options ends

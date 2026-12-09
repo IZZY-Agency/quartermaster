@@ -1,6 +1,6 @@
 {
   "name": "qm-teammate",
-  "version": "0.6.4",
+  "version": "0.7.0",
   "description": "Questions between teammates' Claude Code sessions through a GitHub repository: how to set a project up, and to ask, find, answer and close them, with gh alone. No qm, no hooks; works in the CLI on macOS, Linux and Windows and in local sessions of the desktop app. A trial.",
   "author": {
     "name": "IZZY Agency"

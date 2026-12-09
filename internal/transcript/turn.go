@@ -233,10 +233,19 @@ func (e *turnEntry) parts() (text string, results []toolResult) {
 	return strings.Join(texts, "\n"), results
 }
 
+// LaunchPrompt starts the first prompt qm gives a worker at its launch
+// (spawn's workerPrompt). Claude Code records it as the owner's typing; the
+// turn it starts is qm's, a machine's (kind "qm-launch"), so a worker's
+// question in its brief's turn goes to the list (#186).
+const LaunchPrompt = "You are a worker started by qm."
+
 // origin says who wrote a user line that is not a tool result: the owner or a
 // machine, OriginUnknown when Claude Code says so, and skip for a meta line
 // that starts nothing.
 func (e *turnEntry) origin(text string) (o Origin, kind string, skip bool) {
+	if !e.IsMeta && strings.HasPrefix(text, LaunchPrompt) {
+		return OriginMachine, "qm-launch", false
+	}
 	kind = e.Origin.Kind
 	if kind == "" {
 		kind = strings.ReplaceAll(e.TurnOrigin, "_", "-")

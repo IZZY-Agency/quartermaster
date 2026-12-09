@@ -64,6 +64,11 @@ With open questions and no unfinished worker the watch says it waits for
 their answers and has no check-in (a check-in is about workers); with
 workers, the start and a check-in add one line that counts the open questions
 and names the blocking ones. A watch with names waits for no question.
+A problem a session of the project recorded (qm problem) or a reviewer
+reported (a review's problems) is an event too: "NAME reported a problem:
+TEXT" ("review ID on branch BRANCH reported a problem: TEXT" for a reviewer's),
+and the notifier gets the line without the text. Each problem is reported
+once, the same way as an answer; a watch with names reports only its workers'.
 A worker that stopped, was reported and has stayed stopped for longer than
 watch.done_reminder_minutes (30, 0: none) without being marked done is named
 in one more line, with the command that closes it (qm up done NAME; qm finish
@@ -319,12 +324,21 @@ func watchRun(ctx context.Context, args []string, stdout, stderr io.Writer) (why
 		Doing:     watchDoing,
 		Questions: readQuestions,
 		Answers:   fileMarks{path: answerMarksPath(p.ID)},
-		Tint:      watchTints(p.ID, tints, start),
-		Tints:     fileMarks{path: tintMarksPath(p.ID)},
-		Seen:      watchSeen,
-		Home:      home,
-		Out:       stdout,
-		Err:       stderr,
+		Told: func(context.Context) (questions.ToldMarks, error) {
+			return questions.Told(p.ID)
+		},
+		Waiter: func(name string) bool { return questions.WaiterRuns(p.ID, name) },
+		ClaimTold: func(ctx context.Context, key string, stamp int64) (bool, string, error) {
+			claimed, holder, kept, err := questions.ClaimToldReport(ctx, p.ID, key, stamp, questions.ByWatch)
+			toldResetNote(stderr, "qm watch", kept)
+			return claimed, holder, err
+		},
+		Tint:  watchTints(p.ID, tints, start),
+		Tints: fileMarks{path: tintMarksPath(p.ID)},
+		Seen:  watchSeen,
+		Home:  home,
+		Out:   stdout,
+		Err:   stderr,
 	})
 }
 
@@ -444,9 +458,13 @@ func readWorkersOf(p up.Project, silent, waiting time.Duration) (watch.Snapshot,
 	if err != nil {
 		return watch.Snapshot{}, err
 	}
+	problems := watch.Problems(p, recs)
 	cands, err := watch.Workers(p, recs, handoff)
-	if err != nil || len(cands) == 0 {
+	if err != nil {
 		return watch.Snapshot{}, err
+	}
+	if len(cands) == 0 {
+		return watch.Snapshot{Problems: problems}, nil
 	}
 	claudeDir, err := paths.ClaudeDir()
 	if err != nil {
@@ -484,7 +502,7 @@ func readWorkersOf(p up.Project, silent, waiting time.Duration) (watch.Snapshot,
 			m.Starts[pr.PID] = t
 		}
 	}
-	s := watch.Snapshot{Rows: watch.Rows(p.Root, cands, m)}
+	s := watch.Snapshot{Rows: watch.Rows(p.Root, cands, m), Problems: problems}
 	tabs := watch.Tabs(p, recs, cands)
 	for i := range s.Rows {
 		s.Rows[i].Tab = tabs[s.Rows[i].SessionID]

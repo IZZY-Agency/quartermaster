@@ -31,6 +31,9 @@ func routeHermetic(t *testing.T) {
 	t.Setenv("QM_FAKE_JEV", "")
 	t.Setenv("QM_PRIVCHECK", "")
 	t.Setenv("QM_GITLEAKS", "")
+	// The tests may run in a qm worker: its role is not theirs.
+	t.Setenv("QM_ROLE", "")
+	t.Setenv("QM_ATTENDED", "")
 	noCodex(t)
 }
 
@@ -176,7 +179,7 @@ func TestRouteWorkerText(t *testing.T) {
 	if code := run([]string{"route", "worker", "--brief", brief, "--type", "docs", "--size", "S", "--repo", t.TempDir()}, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errOut.String())
 	}
-	want := "sonnet/low (row s-light): " + route.ReasonJevOff + "; row s-light: type docs, size S; MCP servers: none\n"
+	want := "sonnet/low (row s-light): " + route.ReasonJevOff + "; row s-light: type docs, size S; MCP servers: none\n" + kindLine(route.Decision{Attended: new(false)})
 	if out.String() != want {
 		t.Errorf("got %q, want %q", out.String(), want)
 	}

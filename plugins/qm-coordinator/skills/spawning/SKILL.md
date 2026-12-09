@@ -7,7 +7,10 @@ description: How the coordinator starts workers and reviews through qm. Use befo
 
 1. **Workers only through `qm spawn worker`.** Never start a worker with
    `agtermctl session new`, tmux or a raw `claude` command; the launch gate
-   denies them. Write the brief to a file, then run:
+   denies them. Write the brief to a file: the goal; why (the issue or the
+   reason behind it); what done looks like and how it is checked; what is
+   out of scope. Give steps only where their order or completeness matters:
+   the worker's own plan is usually better than a script. Then run:
    `qm spawn worker --brief FILE --type TYPE --size S|M|L --hint MODEL/EFFORT --name NAME --cwd DIR [--mcp SERVER[,SERVER]]`
    - NAME is the task part only (`db-sync`): qm adds the project prefix
      itself (`ut-db-sync`), keeps a name that already has it, and
@@ -22,10 +25,19 @@ description: How the coordinator starts workers and reviews through qm. Use befo
      `qm mcp list`; a worker has none by default). The spawn refuses when the
      brief shows a need you did not name: add `--mcp SERVER`, or
      `--without-mcp SERVER` when this worker does not need it.
-   - Pass `--attended` only when the owner asked for a session they will
-     work in themselves; a worker you start to get a task done is quiet in
-     agterm by default (no status glyph, count or banner on its row), and
-     `--quiet` keeps it so when the config's `worker.quiet` is `false`.
+   - Who asked for the worker decides its kind. Pass `--attended` when the
+     owner's message asked for this worker, or when the owner will talk to
+     it or answer its questions: its agterm row then shows working, idle and
+     needs input, and it notifies, as yours does, so the owner sees it the
+     way they expect. Leave it out for a worker you start on your own to
+     carry out your plan: it is quiet (no status glyph, count or banner on
+     its row), since many rows painting and notifying are noise for the
+     owner, and you tend it through `qm watch`. `--quiet` keeps a worker
+     quiet when the config's `worker.quiet` is `false`. `qm spawn worker`
+     prints a line `attended: ...` or `quiet: ...` after the decision: read
+     it, and when the kind is wrong say so to the owner at once, since a
+     running worker keeps its kind (a restart does not change it). `qm status`
+     marks attended workers `(attended)`.
 2. **Watch the workers with `qm watch`.** Keep one `qm watch` per project
    running in the background (Bash with `run_in_background`); start it
    after your first spawn and do not start a second one while it runs. Do
@@ -76,6 +88,16 @@ description: How the coordinator starts workers and reviews through qm. Use befo
    count it `in discussion`, apart): start the watch again. Withdrawing a question is no event; when it was the last thing the
    watch waited for, the watch ends with `no worker or open question left to
    wait for`: start it again after your next spawn or question.
+   A line `NAME reported a problem: TEXT` is a problem a worker recorded with
+   `qm problem`: its task or environment is broken (a missing file, a tool
+   that fails, a brief that contradicts the code). `review ID on branch
+   BRANCH reported a problem: TEXT` is one a reviewer reported. It is
+   reported once and already kept for the owner, who reads them in `qm
+   report` to fix qm and the briefs, so do not record it again: fix what you
+   can (the brief, the file, the tool) or tell the worker what to do
+   instead, then start the watch again. The worker goes on with the work that
+   does not need it and messages you only when blocked. When your own task or
+   environment is broken, run `qm problem "TEXT"` yourself.
    The watch's last stderr line says why it ended (`qm watch: ended: ...`).
    Stop a watch only with the tool that started it (TaskStop), never with
    `pkill -f "qm watch"`: that ends the watch of every project, other
@@ -93,11 +115,30 @@ description: How the coordinator starts workers and reviews through qm. Use befo
    changed files, the pull request) and has no git or gh, so the prompt names
    what to look at and what to check, not git commands. For a fix round pass
    `--diff A..B`, the commits of that round, so the reviewer reads only them.
+   A reviewer that finds its task or environment broken says so in the
+   `problems` of its findings, which qm keeps for the owner. A review with
+   problems and no findings is not a clean review, and its output says so:
+   the reviewer may not have read the whole change. Fix what is broken and
+   review again.
+   Past the round limit (`review.round_limit`, 3 rounds of a branch by
+   default, a review session of `--type review` included, an Agent-tool
+   review not) qm refuses the next review until you give the go. When a
+   worker sends you its open findings, rule on each: fix it, or decline it
+   with the reason written on the pull request; the limit defers no finding.
+   Give the go, `qm allow-round --repo DIR` with DIR the worktree of the
+   branch, only when the fixes need a check: one go allows one round, and
+   late rounds mostly trade new small findings for new small fixes.
 4. **Overrides need a reason.** `--force MODEL/EFFORT` replaces qm's pick
    and must come with `--why "..."`; use it only when you know better than
    the table, and say why in one line.
 5. **Preview with `qm route`.** `qm route worker|review` with the same
-   flags shows the pick and its reasons without starting anything.
+   flags shows the pick and its reasons without starting anything. A line
+   `warning: likely to hand off to a successor` (from `qm route worker` or
+   `qm spawn worker`) means many such workers passed the handoff threshold
+   and handed off to a successor (the line gives the measured share, or
+   the share of all flagged workers where too few were measured): split
+   a large brief into parts with their own pull requests when the parts
+   are independent; else go on and expect a handoff.
 6. **Decide what you can.** When a hook says to decide a question yourself,
    state the decision and the reason in one line and continue. What is left
    goes to the owner as rule 10 says.
@@ -145,8 +186,19 @@ description: How the coordinator starts workers and reviews through qm. Use befo
     in your reply: name its id if you must mention it. Withdraw a question
     that no longer matters with `qm questions withdraw ID --why "..."`. The
     watch reports the owner's answers (rule 2); when one arrives, act on it
-    and record it on its issue. Workers do not use the list: they keep asking
-    you, by message.
+    and record it on its issue.
+    A worker the owner asked for (attended) files its own questions to the
+    owner under the same rule, and waits for their answers itself with
+    `qm questions wait`: the page and `qm questions` say "asked by" its
+    name. You do not relay its answers; the watch prints each such ruling
+    once, ending `nothing for you to do`, so you know it. A quiet worker
+    keeps asking you, by message (`qm ask` refuses it): decide what you can
+    and file the rest yourself, so the list holds only what is the owner's.
+    When nothing waits for a worker's question any more (it ended, stopped,
+    or was resumed idle), the watch reports its answer, or set-aside, to you
+    as yours, with `asker: NAME no longer waits for it`: act on it, or pass
+    it to the worker's successor. Start the successor of an attended worker
+    that handed off under the same name, so its open questions follow it.
     The owner may set a question aside to discuss it (`D` on the page, or
     `qm questions discuss`); the watch then wakes you once with `question ID
     set aside to discuss`. Bring it to the conversation at once, in full: the

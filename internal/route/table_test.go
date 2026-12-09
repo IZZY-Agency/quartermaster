@@ -108,9 +108,11 @@ func TestHintKeepsTablePick(t *testing.T) {
 			ask: &fakeAsker{answer: noAnswer}, gate: &fakeGate{}, want: &TablePick{Row: "local-error", Tier: Tier{"opus", "high"}}},
 		"no key, hint leaves design open": {in: WorkerInput{Type: "feature", Size: "M", Hint: tier("opus", "high")},
 			want: &TablePick{Row: "m", Tier: Tier{"sonnet", "high"}}},
-		// The row keeps its name; the tier is what the hint changed.
-		"no key, hint opens a research design": {in: WorkerInput{Type: "research", Size: "M", Hint: tier("opus", "medium")},
-			want: &TablePick{Row: "research", Tier: Tier{"sonnet", "medium"}}},
+		// An open design changes neither research's row nor its tier.
+		"no key, hint opens a research design": {in: WorkerInput{Type: "research", Size: "M", Hint: tier("opus", "medium")}},
+		// The tier is risk's, but the row keeps its own name.
+		"no key, hint makes risk big": {in: WorkerInput{Type: "migration", Size: "M", Hint: tier("opus", "medium")},
+			want: &TablePick{Row: "risk", Tier: Tier{"opus", "high"}}},
 		"no key, hint changes nothing": {in: WorkerInput{Type: "feature", Size: "S", Hint: tier("opus", "high")}},
 		"no key, no hint":              {in: WorkerInput{Type: "feature", Size: "M"}},
 		"Jev judged, hint unused":      {in: WorkerInput{Type: "feature", Size: "M", Hint: tier("fable", "max")}, ask: jev("implementation", nil), gate: &fakeGate{}},
@@ -279,8 +281,10 @@ func TestForceOverHintKeepsUnhintedPick(t *testing.T) {
 }
 
 // An old Record with no table pick that only the hint can have decided is
-// told apart: with Jev off, nothing else leaves a design open.
+// told apart: with Jev off, nothing else leaves a design open. The research
+// tiers here are the ones of 0.6.3 and earlier, whatever the table picks now.
 func TestHintOnlyWithoutJev(t *testing.T) {
+	downshifted := []string{ReasonJevOff, "row research: type research, size M", ReasonDownshift}
 	for name, c := range map[string]struct {
 		d    Decision
 		size string
@@ -288,7 +292,11 @@ func TestHintOnlyWithoutJev(t *testing.T) {
 	}{
 		"m-open":                {Decision{Kind: "worker", JevOff: true, Row: "m-open"}, "M", true},
 		"research, open tier":   {Decision{Kind: "worker", JevOff: true, Row: "research", Tier: Tier{"opus", "medium"}}, "L", true},
-		"research, downshifted": {Decision{Kind: "worker", JevOff: true, Row: "research", Tier: Tier{"sonnet", "high"}}, "M", true},
+		"research, downshifted": {Decision{Kind: "worker", JevOff: true, Row: "research", Tier: Tier{"sonnet", "high"}, Reasons: downshifted}, "M", true},
+		// A Record of 0.7.0 on: research is opus/high, and one step down it
+		// has the old open design's tier, which the downshift reason tells apart.
+		"research, today":       {Decision{Kind: "worker", JevOff: true, Row: "research", Tier: Tier{"opus", "high"}}, "M", false},
+		"research, today, down": {Decision{Kind: "worker", JevOff: true, Row: "research", Tier: Tier{"opus", "medium"}, Reasons: downshifted}, "M", false},
 		"research, plain":       {Decision{Kind: "worker", JevOff: true, Row: "research", Tier: Tier{"sonnet", "medium"}}, "M", false},
 		"research, plain, down": {Decision{Kind: "worker", JevOff: true, Row: "research", Tier: Tier{"sonnet", "low"}}, "M", false},
 		"risk-big, size M":      {Decision{Kind: "worker", JevOff: true, Row: "risk-big"}, "M", true},

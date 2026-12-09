@@ -6,6 +6,7 @@ package reviewin
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/IZZY-Agency/quartermaster/internal/declog"
 	"github.com/IZZY-Agency/quartermaster/internal/gitcmd"
+	"github.com/IZZY-Agency/quartermaster/internal/launch"
 	"github.com/IZZY-Agency/quartermaster/internal/route"
 )
 
@@ -149,12 +151,49 @@ const workerSlack = time.Millisecond
 // there is no merge base, every record of the branch counts. A detached HEAD
 // (branch "") has no history to count, so its round is 1.
 func Round(project, branch, base string) (int, error) {
+	r, err := CountRounds(project, branch, base)
+	return r.Next, err
+}
+
+// GoKind is the Kind of the decision-log record of a go: the coordinator's
+// leave for one more review round of a branch past the round limit (qm
+// allow-round). Its Round is the round it was given for, as Rounds.Limited
+// counts them.
+const GoKind = "go"
+
+// AgentVerdict is the verdict in the Detail of the review record the
+// reviewer-model rule logs for a review run as a Claude Agent call. Routing
+// counts such a review as a round; the round limit does not.
+const AgentVerdict = "agent"
+
+// Rounds is a branch's review rounds, as qm counts them.
+type Rounds struct {
+	Project, Branch string
+	// Next is the round the branch's next review is routed as: 1 plus every
+	// review logged since the branch began (see Round), Agent-tool reviews
+	// included.
+	Next int
+	// Limited is the round the next review is for the round limit: 1 plus the
+	// reviews qm started in the same span (qm spawn review, qm spawn worker
+	// --type review). Agent-tool reviews are not counted: the reviewer-model
+	// rule matches an Agent call on a word of its description, so a multi-agent
+	// review in the owner's own session would use the limit up.
+	Limited int
+	// goes holds the rounds, as Limited counts them, a go was given for.
+	goes map[int]bool
+}
+
+// CountRounds counts a branch's review rounds and goes in the span Round
+// counts the rounds in. A detached HEAD (branch "") has none: its next round
+// is 1.
+func CountRounds(project, branch, base string) (Rounds, error) {
+	rounds := Rounds{Project: project, Branch: branch, Next: 1, Limited: 1}
 	if branch == "" {
-		return 1, nil
+		return rounds, nil
 	}
 	all, err := declog.Read(time.Time{})
 	if err != nil {
-		return 0, err
+		return Rounds{}, err
 	}
 	since := ForkTime(project, base)
 	if !since.IsZero() {
@@ -172,19 +211,120 @@ func Round(project, branch, base string) (int, error) {
 			since = since.Add(-workerSlack)
 		}
 	}
-	var recs []route.Record
 	for _, r := range all {
-		if !r.Time.Before(since) {
-			recs = append(recs, r)
+		if r.Time.Before(since) || r.Project != project || r.Branch != branch {
+			continue
+		}
+		switch r.Kind {
+		case "review":
+			rounds.Next++
+			if !agentReview(r) {
+				rounds.Limited++
+			}
+		case GoKind:
+			if rounds.goes == nil {
+				rounds.goes = map[int]bool{}
+			}
+			rounds.goes[r.Round] = true
 		}
 	}
-	n := 1
-	for _, r := range recs {
-		if r.Kind == "review" && r.Project == project && r.Branch == branch {
-			n++
-		}
+	return rounds, nil
+}
+
+// agentReview reports whether r is the review record of a Claude Agent-tool
+// review (AgentVerdict).
+func agentReview(r route.Record) bool {
+	var d struct {
+		Verdict string `json:"verdict"`
 	}
-	return n, nil
+	return json.Unmarshal([]byte(r.Detail), &d) == nil && d.Verdict == AgentVerdict
+}
+
+// LimitRounds counts the review rounds of a repository's branch for the round
+// limit: against the default base (Base, or its local branch), whatever base
+// a review names, so that every review of the branch and every go for it
+// counts in one span, which no --base moves. With no default base to resolve,
+// every record of the branch counts.
+func LimitRounds(top, branch string) (Rounds, error) {
+	base := ""
+	if rng, err := ParseRange(top, "", ""); err == nil {
+		base = rng.Base
+	}
+	return CountRounds(top, branch, base)
+}
+
+// RoundsAt is LimitRounds for the branch checked out at dir.
+func RoundsAt(dir string) (Rounds, error) {
+	top, branch, err := Repo(dir)
+	if err != nil {
+		return Rounds{}, err
+	}
+	return LimitRounds(top, branch)
+}
+
+// HasGo reports whether a go was given for the next round (Limited).
+func (r Rounds) HasGo() bool { return r.goes[r.Limited] }
+
+// Refused reports whether the round limit refuses the branch's next round:
+// it is past the limit and has no go (limit 0 is no limit).
+func (r Rounds) Refused(limit int) bool {
+	return limit > 0 && r.Branch != "" && r.Limited > limit && !r.HasGo()
+}
+
+// LimitError is the refusal of a review round past the round limit.
+type LimitError struct {
+	Rounds
+	Limit int
+	// Coordinated is a session qm started (QM_ROLE set): its coordinator
+	// gives the go. Otherwise the session is its own coordinator.
+	Coordinated bool
+}
+
+// CheckLimit is the round limit's verdict on the next round of r: a
+// *LimitError when it is refused, else nil. coordinated is a session qm
+// started (QM_ROLE set).
+func CheckLimit(r Rounds, limit int, coordinated bool) error {
+	if !r.Refused(limit) {
+		return nil
+	}
+	return &LimitError{Rounds: r, Limit: limit, Coordinated: coordinated}
+}
+
+// GoCommand is the command that gives the go for one more review round of
+// the branch checked out at top.
+func GoCommand(top string) string {
+	return "qm allow-round --repo " + launch.Quote(top)
+}
+
+// RoundName names the next round of r as the round limit counts it.
+func (r Rounds) RoundName() string {
+	return fmt.Sprintf("round %d of the reviews of branch %s", r.Limited, r.Branch)
+}
+
+// past says which round is past which limit, and what was counted.
+func (e *LimitError) past() string {
+	unit := "rounds"
+	if e.Limit == 1 {
+		unit = "round"
+	}
+	return fmt.Sprintf("%s (counting qm spawn review and qm spawn worker --type review; Agent-tool reviews are not counted) is past the limit of %d %s", e.RoundName(), e.Limit, unit)
+}
+
+func (e *LimitError) Error() string {
+	if e.Coordinated {
+		return e.past() + ", and the coordinator has given no go for it, so it is refused before any reviewer starts. " +
+			"Send the coordinator the open findings, each with what you would do about it, and wait for its go (" + GoCommand(e.Project) + ") before you run the review again."
+	}
+	return e.past() + ", and no go was given for it, so it is refused before any reviewer starts. " +
+		"No coordinator started this session (QM_ROLE is not set), so it is its own coordinator: rule on each open finding " +
+		"(fix it, or decline it with the reason written on the pull request), and only when the fixes need a check, " +
+		"give the go for one more round with " + GoCommand(e.Project) + "."
+}
+
+// Preview is the refusal as a preview says it, after the name of the
+// command that would refuse: "qm spawn review would refuse it: ...".
+func (e *LimitError) Preview(command string) string {
+	return command + " would refuse it: " + e.past() + ", and no go was given for it"
 }
 
 // ForkTime is the commit time of the merge base of base and HEAD in the

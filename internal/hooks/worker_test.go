@@ -203,7 +203,7 @@ func TestReadBudgetSoftensAfterThree(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		want(t, fire(t, cfg, "read-budget", "Grep", grep("x")), "note")
 	}
-	recs := records(t, "guard")
+	recs := softenings(t)
 	if len(recs) != 1 || recs[0].Rule != "read-budget" || recs[0].Action != "softened" || recs[0].Name != "task-a" || recs[0].Session != "test-session" {
 		t.Fatalf("guard records %+v", recs)
 	}
@@ -331,7 +331,7 @@ func TestLaunchGateSoftensAfterThree(t *testing.T) {
 		want(t, fire(t, cfg, "raw-launch-gate", "Bash", bash("codex exec review")), "deny")
 	}
 	want(t, fire(t, cfg, "raw-launch-gate", "Bash", bash("codex exec review")), "note")
-	recs := records(t, "guard")
+	recs := softenings(t)
 	if len(recs) != 1 || recs[0].Rule != "raw-launch-gate" || recs[0].Action != "softened" {
 		t.Fatalf("guard records %+v", recs)
 	}
@@ -565,7 +565,7 @@ func TestRuleOffSwitch(t *testing.T) {
 			t.Errorf("note %q", c)
 		}
 	}
-	if recs := records(t, "guard"); len(recs) != 0 {
+	if recs := softenings(t); len(recs) != 0 {
 		t.Errorf("note mode softened: %+v", recs)
 	}
 }
@@ -582,7 +582,7 @@ func TestNotifyOptional(t *testing.T) {
 	if n.Load() != 0 {
 		t.Errorf("notifier ran %d times", n.Load())
 	}
-	if recs := records(t, "guard"); len(recs) != 1 {
+	if recs := softenings(t); len(recs) != 1 {
 		t.Errorf("guard records %+v", recs)
 	}
 }
@@ -610,7 +610,7 @@ func TestNotifyFailureLogged(t *testing.T) {
 	for i := 0; i < 11; i++ {
 		fire(t, cfg, "read-budget", "Grep", grep("x"))
 	}
-	if recs := records(t, "guard"); len(recs) != 1 {
+	if recs := softenings(t); len(recs) != 1 {
 		t.Errorf("guard records %+v", recs)
 	}
 	if recs := records(t, "error"); len(recs) != 1 || recs[0].Rule != "read-budget" {

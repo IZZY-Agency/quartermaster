@@ -91,3 +91,18 @@ func TestReportHelp(t *testing.T) {
 		}
 	}
 }
+
+// A Record with the handoff warning (#108) is read and counted in its row as
+// any other; one without it (an older qm's) is read as before.
+func TestReportReadsHandoffWarning(t *testing.T) {
+	hermetic(t)
+	put(t, decisionLog(), fixture(t, "../../internal/route/testdata/record-without-table.jsonl")+
+		fixture(t, "testdata/report/record-with-table.jsonl")+
+		fixture(t, "testdata/report/record-with-handoff-warning.jsonl"))
+	out := squeezed(t)
+	for _, want := range []string{"workers: 3,", "worker m 2 ", "not recorded: 1 forced or hint-decided pick(s)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+}

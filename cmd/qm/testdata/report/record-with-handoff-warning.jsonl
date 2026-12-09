@@ -1,0 +1,1 @@
+{"time":"2026-12-08T10:00:00Z","kind":"worker","name":"warned","type":"fix","size":"M","decision":{"kind":"worker","tier":{"model":"sonnet","effort":"high"},"row":"m","handoff_warning":"row m"}}

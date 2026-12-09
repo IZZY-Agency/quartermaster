@@ -110,6 +110,11 @@ type Config struct {
 		// --attended; false makes every worker attended unless spawned
 		// --quiet. nil (left out) means quiet. Read it with WorkerQuiet.
 		Quiet *bool `json:"quiet,omitempty"`
+		// HandoffWarning is whether qm spawn worker and qm route worker say
+		// when a worker is likely to hand off to a successor (route.HandoffSignal)
+		// and the decision log records it; false says and records nothing. nil
+		// (left out) means on. Read it with HandoffWarning.
+		HandoffWarning *bool `json:"handoff_warning,omitempty"`
 	} `json:"worker"`
 	// Rules maps a rule name to on|note|off; a rule not listed is on.
 	Rules          map[string]string   `json:"rules"`
@@ -162,6 +167,12 @@ type Config struct {
 		WaitingMinutes      *int64 `json:"waiting_minutes,omitempty"`
 		DoneReminderMinutes *int64 `json:"done_reminder_minutes,omitempty"`
 	} `json:"watch"`
+	// Review configures qm spawn review. RoundLimit is the last review round
+	// of a branch that runs without the coordinator's go (0: no limit); nil
+	// (left out) means the default, 3. Read it with RoundLimit.
+	Review struct {
+		RoundLimit *int `json:"round_limit,omitempty"`
+	} `json:"review"`
 	// Codex configures the use of Codex. UsageRead is whether qm asks it for
 	// its usage (codex app-server); nil (left out) means yes.
 	Codex struct {
@@ -185,6 +196,11 @@ func (c Config) CodexUsageRead() bool { return c.Codex.UsageRead == nil || *c.Co
 
 // WorkerQuiet is worker.quiet: on unless it is false.
 func (c Config) WorkerQuiet() bool { return c.Worker.Quiet == nil || *c.Worker.Quiet }
+
+// HandoffWarning is worker.handoff_warning: on unless it is false.
+func (c Config) HandoffWarning() bool {
+	return c.Worker.HandoffWarning == nil || *c.Worker.HandoffWarning
+}
 
 // Defaults is the config used when there is no file; a file overrides only
 // the fields it sets.
@@ -368,6 +384,23 @@ func (c Config) NamePrefixMode() string {
 
 // DefaultHandoffPercent is worker.handoff_percent when it is unset.
 const DefaultHandoffPercent = 85
+
+// DefaultRoundLimit is review.round_limit when it is unset.
+const DefaultRoundLimit = 3
+
+// RoundLimit is review.round_limit: the last review round of a branch that
+// runs without the coordinator's go, 3 when unset, 0 for no limit. A
+// negative value is an error, returned with the default, so the limit holds.
+func (c Config) RoundLimit() (int, error) {
+	n := c.Review.RoundLimit
+	switch {
+	case n == nil:
+		return DefaultRoundLimit, nil
+	case *n < 0:
+		return DefaultRoundLimit, fmt.Errorf("review.round_limit is %d; it must be a whole number of at least 0 (0 means no limit)", *n)
+	}
+	return *n, nil
+}
 
 // HandoffShare is the share of a worker's compact window at which the
 // context-limit rule tells it to hand off: worker.handoff_percent as a

@@ -15,6 +15,7 @@ import (
 
 	"github.com/IZZY-Agency/quartermaster/internal/launch"
 	"github.com/IZZY-Agency/quartermaster/internal/paths"
+	"github.com/IZZY-Agency/quartermaster/internal/transcript"
 )
 
 // BriefAge is how long a worker's copy of its brief is kept: as long as
@@ -145,7 +146,7 @@ type briefFile struct{ path, text string }
 // every process of the user reads it. "You are a worker" is what qm report
 // knows a worker's transcript by.
 func workerPrompt(f briefFile) string {
-	return fmt.Sprintf("You are a worker started by qm. Your task is the file %s: first read all of it yourself, with Read%s. It is your task, not material to delegate.", f.path, readParts(f.text, defaultReadTokens))
+	return fmt.Sprintf(transcript.LaunchPrompt+" Your task is the file %s: first read all of it yourself, with Read%s. It is your task, not material to delegate.", f.path, readParts(f.text, defaultReadTokens))
 }
 
 func coordinatorPrompt(f briefFile) string {

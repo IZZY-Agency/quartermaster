@@ -39,7 +39,14 @@ const routeUsage = `usage:
   qm route review --prompt FILE [--round N] [--base REF] [--diff A..B] [--repo DIR] [--json]
 
 --mcp and --without-mcp take ` + mcpFlagHelp + `.
+` + attendedHelp + `
 `
+
+// attendedHelp tells the two kinds of worker apart, by who asked for it.
+const attendedHelp = `--attended: a worker the owner asked for, or will talk to or answer: in agterm
+its row shows its status and it notifies. Without it (or with --quiet) a
+worker the coordinator starts for its own plan is quiet: no status, no
+notifications. The line after the decision says which kind it is.`
 
 // workerTypes are the values of qm route worker --type (design 5.3).
 var workerTypes = []string{"feature", "fix", "fix-pass", "docs", "release-paperwork", "research", "migration", "ui", "review"}
@@ -148,7 +155,9 @@ func routeWorker(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if *typ == "review" {
-		// A review session is routed as qm spawn worker routes it.
+		// A review session is routed as qm spawn worker routes it, and is a
+		// review round, which the round limit may refuse.
+		previewRoundLimit(func() (reviewin.Rounds, error) { return reviewin.RoundsAt(in.Repo) }, stderr, "qm route", "qm spawn worker")
 		return routeReviewSession(*briefFile, in, deps, deps.attended(attended), claudeState(stderr), stdout, stderr, *asJSON, mcp.Note())
 	}
 	d, err := route.DecideWorker(context.Background(), in, deps.ask, deps.gate, claudeState(stderr))
@@ -159,7 +168,19 @@ func routeWorker(args []string, stdout, stderr io.Writer) error {
 	d = deps.mark(d)
 	d.Attended = deps.attended(attended)
 	d.Reasons = append(d.Reasons, mcp.Note())
+	if cfg.HandoffWarning() {
+		d.HandoffWarning = route.HandoffSignal(d, *typ, *size)
+	}
+	printHandoffWarning(stderr, "qm route", d)
 	return printDecision(stdout, d, *asJSON)
+}
+
+// printHandoffWarning says on stderr, in one line, that the worker d is for
+// is likely to hand off (d.HandoffWarning); nothing when it is not.
+func printHandoffWarning(stderr io.Writer, prefix string, d route.Decision) {
+	if d.HandoffWarning != "" {
+		printLine(stderr, "%s: warning: %s", prefix, route.HandoffLine(d.HandoffWarning))
+	}
 }
 
 // routeReviewSession previews qm spawn worker --type review: the same
@@ -208,6 +229,8 @@ func routeReview(args []string, stdout, stderr io.Writer) error {
 	if err := reviewin.CheckSize(in.Repo, rng); err != nil {
 		return err
 	}
+	// It says a round the limit would refuse, and still routes it.
+	previewRoundLimit(func() (reviewin.Rounds, error) { return reviewin.LimitRounds(in.Repo, rng.Branch) }, stderr, "qm route", "qm spawn review")
 
 	deps, err := routeDeps()
 	if err != nil {
@@ -303,8 +326,8 @@ func (d routingDeps) attended(flag *bool) *bool {
 // called after the parse, is the choice: true for --attended, false for
 // --quiet, nil for neither (the config's default), a usage error for both.
 func attendedFlags(fs *flag.FlagSet) func() (*bool, error) {
-	attended := fs.Bool("attended", false, "the owner tends this worker in its tab: agterm's status glyph, count and banners stay on")
-	quiet := fs.Bool("quiet", false, "a quiet worker in agterm, whatever worker.quiet says")
+	attended := fs.Bool("attended", false, "a worker the owner asked for or will talk to: agterm's status glyph, count and banners stay on")
+	quiet := fs.Bool("quiet", false, "a quiet worker the coordinator tends, started for its own plan, whatever worker.quiet says")
 	return func() (*bool, error) {
 		switch {
 		case *attended && *quiet:
@@ -382,10 +405,24 @@ func printDecision(stdout io.Writer, d route.Decision, asJSON bool) error {
 		}
 		return nil
 	}
-	if _, err := fmt.Fprintln(stdout, decisionLine(d)); err != nil {
+	if _, err := fmt.Fprintf(stdout, "%s\n%s", decisionLine(d), kindLine(d)); err != nil {
 		return fmt.Errorf("writing the decision: %w", err)
 	}
 	return nil
+}
+
+// kindLine says, in a line of its own, which kind of worker d starts and
+// what that means, with the flag for the other kind, so a wrong choice is
+// seen at once; "" for a decision that records no choice (a review).
+func kindLine(d route.Decision) string {
+	switch {
+	case d.Attended == nil:
+		return ""
+	case *d.Attended:
+		return "attended: for a worker the owner asked for or will talk to; in agterm its row shows working, idle and needs input, and it notifies; --quiet for a worker you start for your own plan\n"
+	default:
+		return "quiet: for a worker you start for your own plan, and you tend it; in agterm its row shows no status and it does not notify; --attended when the owner asked for it or will talk to it or answer its questions\n"
+	}
 }
 
 // decisionLine is the decision in one line: "opus/high (row risk): reasons",

@@ -1,6 +1,7 @@
 package watch
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -472,5 +473,38 @@ func TestLongWait(t *testing.T) {
 				t.Fatalf("got %s %q, want %s %q", r.State, r.SinceText(), tc.state, tc.since)
 			}
 		})
+	}
+}
+
+// The table marks a worker the owner attends; a quiet one, a hand-started one
+// and one whose decision records no choice are not marked.
+func TestTableMarksAttended(t *testing.T) {
+	yes, no := true, false
+	r := one(t, cand("w"), machine(Turn{Known: true, At: t0, PID: pid}, t0))
+	r.Spawned, r.Attended = true, &yes
+	if out := Table([]Row{r}, nil, ""); !strings.Contains(out, "stopped (attended)") {
+		t.Fatalf("attended:\n%s", out)
+	}
+	if out := Table([]Row{r}, map[string]string{r.SessionID: "reported"}, ""); !strings.Contains(out, "stopped (reported, attended)") {
+		t.Fatalf("attended and reported:\n%s", out)
+	}
+	for _, a := range []*bool{&no, nil} {
+		r.Attended = a
+		if out := Table([]Row{r}, nil, ""); strings.Contains(out, "attended") {
+			t.Fatalf("attended %v:\n%s", a, out)
+		}
+	}
+}
+
+// A row's JSON (qm status --json) carries the attended choice when the
+// decision records one.
+func TestRowJSONAttended(t *testing.T) {
+	yes := true
+	b, err := json.Marshal(Row{Name: "w", Spawned: true, Attended: &yes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"attended":true`) {
+		t.Fatalf("json %s", b)
 	}
 }

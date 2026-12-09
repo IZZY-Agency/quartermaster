@@ -49,6 +49,9 @@ func TestWorkerQuietByFlagAndConfig(t *testing.T) {
 					t.Errorf("quiet %v: script has %s = %v", tc.quiet, w, !tc.quiet)
 				}
 			}
+			if got := strings.Contains(res.Script, " "+AttendedEnv+"=1 "); got == tc.quiet {
+				t.Errorf("quiet %v: script has %s = %v", tc.quiet, AttendedEnv, got)
+			}
 			if a := res.Decision.Attended; a == nil || *a == tc.quiet {
 				t.Errorf("recorded attended %v, want %v", a, !tc.quiet)
 			}

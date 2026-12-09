@@ -100,10 +100,15 @@ func TestWorkerRows(t *testing.T) {
 		{"local keeps a lower hint", WorkerInput{Brief: "b", Size: "L", Hint: tier("sonnet", "medium")}, jev("implement", nil), &fakeGate{res: local}, Tier{"sonnet", "medium"}, "local", true},
 		{"local without hint", WorkerInput{Brief: "b", Size: "S"}, jev("implement", nil), &fakeGate{res: local}, Tier{"opus", "high"}, "local", true},
 		{"gate error", WorkerInput{Brief: "b", Size: "S", Hint: tier("sonnet", "low")}, jev("implement", nil), &fakeGate{err: errors.New("helper crashed")}, Tier{"sonnet", "low"}, "local-error", false},
-		{"research", WorkerInput{Brief: "b", Size: "L", Type: "research"}, jev("research", nil), &fakeGate{}, Tier{"sonnet", "medium"}, "research", false},
-		{"research design-open", WorkerInput{Brief: "b", Size: "S"}, jev("research", map[string]float64{"design_open": 0.7}), &fakeGate{}, Tier{"opus", "medium"}, "research", false},
-		{"risk-big on size L", WorkerInput{Brief: "b", Size: "L"}, jev("implement", map[string]float64{"security": 0.8}), &fakeGate{}, Tier{"opus", "xhigh"}, "risk-big", false},
-		{"risk-big on design-open", WorkerInput{Brief: "b", Size: "M"}, jev("implement", map[string]float64{"live_data": 0.5, "design_open": 0.9}), &fakeGate{}, Tier{"opus", "xhigh"}, "risk-big", false},
+		// Every path into research, with and without an open design.
+		{"research by role and type", WorkerInput{Brief: "b", Size: "L", Type: "research"}, jev("research", nil), &fakeGate{}, Tier{"opus", "high"}, "research", false},
+		{"research by role", WorkerInput{Brief: "b", Size: "S", Type: "feature"}, jev("research", nil), &fakeGate{}, Tier{"opus", "high"}, "research", false},
+		{"research by role, design-open", WorkerInput{Brief: "b", Size: "S"}, jev("research", map[string]float64{"design_open": 0.7}), &fakeGate{}, Tier{"opus", "high"}, "research", false},
+		{"research by type", WorkerInput{Brief: "b", Size: "M", Type: "research"}, jev("implement", nil), &fakeGate{}, Tier{"opus", "high"}, "research", false},
+		{"research by type, design-open", WorkerInput{Brief: "b", Size: "M", Type: "research"}, jev("implement", map[string]float64{"design_open": 0.9}), &fakeGate{}, Tier{"opus", "high"}, "research", false},
+		{"research with risk stays research", WorkerInput{Brief: "b", Size: "L", Type: "research"}, jev("research", map[string]float64{"security": 0.8}), &fakeGate{}, Tier{"opus", "high"}, "research", false},
+		{"risk-big on size L", WorkerInput{Brief: "b", Size: "L"}, jev("implement", map[string]float64{"security": 0.8}), &fakeGate{}, Tier{"opus", "high"}, "risk-big", false},
+		{"risk-big on design-open", WorkerInput{Brief: "b", Size: "M"}, jev("implement", map[string]float64{"live_data": 0.5, "design_open": 0.9}), &fakeGate{}, Tier{"opus", "high"}, "risk-big", false},
 		{"risk on uncertain security", WorkerInput{Brief: "b", Size: "M"}, jev("implement", map[string]float64{"security": 0.45}), &fakeGate{}, Tier{"opus", "high"}, "risk", false},
 		{"risk from the brief", WorkerInput{Brief: "Add a Stripe webhook handler.", Size: "S", Type: "docs"}, jev("implement", map[string]float64{"mechanical": 1}), &fakeGate{}, Tier{"opus", "high"}, "risk", false},
 		{"risk from type migration", WorkerInput{Brief: "b", Size: "S", Type: "migration"}, jev("implement", nil), &fakeGate{}, Tier{"opus", "high"}, "risk", false},
@@ -228,7 +233,9 @@ func TestDownshift(t *testing.T) {
 		{"bottom stays", WorkerInput{Brief: "b", Size: "S", Type: "docs"}, jev("implement", nil), hot, Tier{"sonnet", "low"}, false},
 		{"at 90 no step", WorkerInput{Brief: "b", Size: "L"}, jev("implement", nil), limits.ClaudeState{Known: true, FiveHourUsed: 90}, Tier{"opus", "medium"}, false},
 		{"risk keeps", WorkerInput{Brief: "b", Size: "M"}, jev("implement", map[string]float64{"security": 0.5}), hot, Tier{"opus", "high"}, false},
-		{"code risk keeps", WorkerInput{Brief: "Run the database migration.", Size: "L"}, jev("implement", nil), hot, Tier{"opus", "xhigh"}, false},
+		{"code risk keeps", WorkerInput{Brief: "Run the database migration.", Size: "L"}, jev("implement", nil), hot, Tier{"opus", "high"}, false},
+		{"research steps down", WorkerInput{Brief: "b", Size: "M", Type: "research"}, jev("research", nil), hot, Tier{"opus", "medium"}, true},
+		{"research with risk keeps", WorkerInput{Brief: "b", Size: "M", Type: "research"}, jev("research", map[string]float64{"security": 0.8}), hot, Tier{"opus", "high"}, false},
 		{"ui floor keeps", WorkerInput{Brief: "b", Size: "M", Type: "ui"}, jev("implement", nil), hot, Tier{"opus", "medium"}, false},
 		{"force keeps", WorkerInput{Brief: "b", Size: "M", Force: tier("opus", "medium"), ForceWhy: "owner asked"}, jev("implement", nil), hot, Tier{"opus", "medium"}, false},
 	}
@@ -245,6 +252,75 @@ func TestDownshift(t *testing.T) {
 				t.Errorf("downshift reason %v, want %v (reasons %q)", got, c.down, d.Reasons)
 			}
 		})
+	}
+}
+
+// Above 90% usage every row of both tables, listed here with the tier it then
+// gives: opus/high on the ladder moves research and no other row.
+func TestDownshiftedPickOfEveryRow(t *testing.T) {
+	hot := limits.ClaudeState{Known: true, FiveHourUsed: 95}
+	local := &fakeGate{res: &privacy.Result{Local: true, Reason: privacy.ReasonStillPrivate}}
+	workers := map[string]struct {
+		in   WorkerInput
+		ask  *fakeAsker
+		gate *fakeGate
+		want Tier
+	}{
+		"force":       {WorkerInput{Brief: "b", Size: "M", Force: tier("opus", "high"), ForceWhy: "owner asked"}, jev("implement", nil), &fakeGate{}, Tier{"opus", "high"}},
+		"local":       {WorkerInput{Brief: "b", Size: "M"}, jev("implement", nil), local, Tier{"opus", "high"}},
+		"local-error": {WorkerInput{Brief: "b", Size: "M", Hint: tier("opus", "high")}, jev("implement", nil), &fakeGate{err: errors.New("helper crashed")}, Tier{"opus", "high"}},
+		"research":    {WorkerInput{Brief: "b", Size: "M", Type: "research"}, jev("research", nil), &fakeGate{}, Tier{"opus", "medium"}},
+		"risk-big":    {WorkerInput{Brief: "b", Size: "L"}, jev("implement", map[string]float64{"security": 0.8}), &fakeGate{}, Tier{"opus", "high"}},
+		"risk":        {WorkerInput{Brief: "b", Size: "M"}, jev("implement", map[string]float64{"security": 0.8}), &fakeGate{}, Tier{"opus", "high"}},
+		"ui":          {WorkerInput{Brief: "b", Size: "M", Type: "ui"}, jev("implement", nil), &fakeGate{}, Tier{"opus", "medium"}},
+		"s-light":     {WorkerInput{Brief: "b", Size: "S", Type: "docs"}, jev("implement", nil), &fakeGate{}, Tier{"sonnet", "low"}},
+		"s":           {WorkerInput{Brief: "b", Size: "S"}, jev("implement", nil), &fakeGate{}, Tier{"sonnet", "low"}},
+		"m-open":      {WorkerInput{Brief: "b", Size: "M"}, jev("implement", map[string]float64{"root_cause": 0.8}), &fakeGate{}, Tier{"sonnet", "high"}},
+		"l":           {WorkerInput{Brief: "b", Size: "L"}, jev("implement", nil), &fakeGate{}, Tier{"sonnet", "high"}},
+		"m":           {WorkerInput{Brief: "b", Size: "M"}, jev("implement", nil), &fakeGate{}, Tier{"sonnet", "medium"}},
+	}
+	for row := range policy.WorkerTiers {
+		if _, ok := workers[row]; !ok {
+			t.Errorf("worker row %s is not checked", row)
+		}
+	}
+	for row, c := range workers {
+		d, err := DecideWorker(context.Background(), c.in, c.ask, c.gate, hot)
+		if err != nil {
+			t.Errorf("%s: %v", row, err)
+			continue
+		}
+		if d.Row != row || d.Tier != c.want {
+			t.Errorf("worker %s: got row %s %+v, want %+v", row, d.Row, d.Tier, c.want)
+		}
+	}
+
+	reviews := map[string]struct {
+		round, lines int
+		security     float64
+		want         Tier
+	}{
+		"fix-check":  {2, 20, 0, Tier{"sonnet", "low"}},
+		"small":      {1, 20, 0, Tier{"sonnet", "medium"}},
+		"large":      {1, 500, 0, Tier{"sonnet", "high"}},
+		"risk":       {1, 20, 0.8, Tier{"opus", "high"}},
+		"risk-large": {1, 2000, 0.8, Tier{"opus", "xhigh"}},
+	}
+	for row := range policy.ReviewRows {
+		if _, ok := reviews[row]; !ok {
+			t.Errorf("review row %s is not checked", row)
+		}
+	}
+	for row, c := range reviews {
+		in := ReviewInput{Prompt: "review the change", Round: c.round, DiffLines: c.lines, DiffFiles: 1}
+		d, err := DecideReview(context.Background(), in, reviewJev(c.security, 0), &fakeGate{}, codexOn, hot)
+		if err != nil {
+			t.Errorf("%s: %v", row, err)
+			continue
+		}
+		if d.Row != row || d.Tier != c.want {
+			t.Errorf("review %s: got row %s %+v, want %+v", row, d.Row, d.Tier, c.want)
+		}
 	}
 }
 
@@ -268,8 +344,8 @@ func TestNoKeyRoutesWithoutJev(t *testing.T) {
 		{WorkerInput{Brief: "Add a list view.", Size: "M", Hint: tier("sonnet", "high")}, Tier{"sonnet", "high"}, "m"},
 		{WorkerInput{Brief: "Add a list view.", Size: "M", Hint: tier("opus", "high")}, Tier{"opus", "medium"}, "m-open"},
 		{WorkerInput{Brief: "Write the migration for the orders table.", Size: "M", Type: "feature"}, Tier{"opus", "high"}, "risk"},
-		{WorkerInput{Brief: "Compare two caching designs.", Size: "M", Type: "research", Hint: tier("opus", "medium")}, Tier{"opus", "medium"}, "research"},
-		{WorkerInput{Brief: "Compare two caching designs.", Size: "S", Type: "research", Hint: tier("opus", "high")}, Tier{"sonnet", "medium"}, "research"},
+		{WorkerInput{Brief: "Compare two caching designs.", Size: "M", Type: "research", Hint: tier("opus", "medium")}, Tier{"opus", "high"}, "research"},
+		{WorkerInput{Brief: "Compare two caching designs.", Size: "S", Type: "research"}, Tier{"opus", "high"}, "research"},
 		{WorkerInput{Brief: "Restyle the header.", Size: "S", Type: "ui"}, Tier{"opus", "medium"}, "ui"},
 		{WorkerInput{Brief: "Fix the off-by-one.", Size: "S", Type: "fix"}, Tier{"sonnet", "medium"}, "s"},
 	}
@@ -490,7 +566,7 @@ func TestTypeResearchWithJev(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Row != "research" || d.Tier != (Tier{"sonnet", "medium"}) {
-		t.Errorf("row %s tier %+v, want research sonnet/medium", d.Row, d.Tier)
+	if d.Row != "research" || d.Tier != (Tier{"opus", "high"}) {
+		t.Errorf("row %s tier %+v, want research opus/high", d.Row, d.Tier)
 	}
 }

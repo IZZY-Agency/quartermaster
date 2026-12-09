@@ -498,5 +498,6 @@ func Section(dir, repo string, sum Summary) string {
 	} else {
 		b.WriteString("The repository's files, in your working directory, are the code at the end of the range, for context.\n")
 	}
+	b.WriteString("\nIf something in your task or its environment is broken (a file named here is missing, a tool fails, the prompt contradicts the code), name each such thing in `problems`, one line each, with no secret value and no file contents; otherwise leave `problems` empty. They are kept for the owner, apart from the findings.\n")
 	return b.String()
 }

@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -50,7 +51,7 @@ func spawnReview(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("qm spawn review", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	promptFile := fs.String("prompt", "", "the review prompt file")
-	round := fs.Int("round", 0, "review round (default: 1 plus the reviews logged for this branch)")
+	round := fs.Int("round", 0, "review round to route as (default: 1 plus the reviews logged for this branch); the round limit counts the logged ones whatever it says")
 	base := fs.String("base", "", "the ref the diff under review is taken against (default: origin/HEAD's branch, else "+reviewin.DefaultBase+")")
 	diff := fs.String("diff", "", "review this range, A..B or A...B (e.g. the commits of one fix round), instead of BASE...HEAD; the size used to route follows it")
 	repo := fs.String("repo", ".", "the repository under review")
@@ -125,6 +126,11 @@ func newReview(r reviewRequest, stdout, stderr io.Writer) error {
 		return err
 	}
 	branch := rng.Branch
+	// The limit counts the rounds logged, whatever --round or --base says, and
+	// refuses before anything is routed, asked, started or logged.
+	if err := enforceRoundLimit(in.Repo, branch, stderr, "qm spawn review"); err != nil {
+		return err
+	}
 	if forced != nil && slices.Contains(policy.CodexModels, forced.Model) {
 		in.ForceCodex = &route.CodexTier{Model: forced.Model, Effort: forced.Effort}
 	} else {
@@ -150,7 +156,18 @@ func newReview(r reviewRequest, stdout, stderr io.Writer) error {
 	d = deps.mark(d)
 
 	rec := route.Record{Project: in.Repo, Branch: branch, Round: in.Round, Override: strings.TrimSpace(r.why)}
-	dir, err := spawn.NewReviewJob(spawn.ReviewJob{Repo: in.Repo, Decision: d, Record: rec}, []byte(in.Prompt), change)
+	// The problems the reviewer reports belong to the spawner's project; one
+	// that cannot be read leaves them untied, and the review runs.
+	wd, err := upWorkDir()
+	if err != nil {
+		wd = in.Repo
+	}
+	upID, err := upProjectID(wd)
+	if err != nil {
+		printLine(stderr, "qm spawn review: note: project not read (%v); the reviewer's problems will not be tied to it", err)
+	}
+	job := spawn.ReviewJob{Repo: in.Repo, Decision: d, Record: rec, UpProject: upID}
+	dir, err := spawn.NewReviewJob(job, []byte(in.Prompt), change)
 	if err != nil {
 		return err
 	}
@@ -231,6 +248,9 @@ func runReviewJob(id string) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
+	if err := claimReviewJob(id, dir); err != nil {
+		return err
+	}
 	r := spawn.ReviewRunner{Claude: "claude"}
 	if p, err := codexLook("codex"); err == nil {
 		r.Codex = p
@@ -246,6 +266,30 @@ func runReviewJob(id string) error {
 	ctx, cancel := context.WithTimeout(ctx, reviewTimeout)
 	defer cancel()
 	return r.Run(ctx, dir)
+}
+
+// claimFile marks a review job its runner has taken.
+const claimFile = "claimed"
+
+// claimReviewJob takes a job for its runner, once: a job that has ended, or
+// that a runner has already taken, is not run again, so no reviewer runs, and
+// no round is logged, past the round limit without passing it.
+func claimReviewJob(id, dir string) error {
+	st, err := spawn.ReviewStatus(dir)
+	if err != nil {
+		return fmt.Errorf("review %s: %w", id, err)
+	}
+	if st != spawn.StatusRunning {
+		return fmt.Errorf("review %s has ended (%s), and a review job runs once; start a new review", id, st)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, claimFile), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("review %s already has its runner, and a review job runs once", id)
+	}
+	if err != nil {
+		return fmt.Errorf("review %s: %w", id, err)
+	}
+	return f.Close()
 }
 
 // reviewStatus prints a job's status; a done job's findings follow it. With
@@ -285,8 +329,28 @@ func waitReview(id, dir string, alive func() bool, stdout io.Writer) error {
 	return printReview(id, dir, stdout)
 }
 
-// printReview prints a job's status; a done job's findings follow it. A
-// failed job is an error.
+// problemsLine is what a done review's findings say of the problems its
+// reviewer reported with its task or environment: "" for none. A review with
+// problems and no findings is not a clean review: the reviewer may not have
+// done all of its work.
+func problemsLine(id string, findings []byte) string {
+	f, err := spawn.ParseFindings(findings)
+	if err != nil || len(f.Problems) == 0 {
+		return ""
+	}
+	n := "1 problem"
+	if len(f.Problems) > 1 {
+		n = fmt.Sprintf("%d problems", len(f.Problems))
+	}
+	if len(f.Findings) == 0 {
+		return fmt.Sprintf("review %s: not a clean review: no findings, but the reviewer reported %s with its task or environment (problems, above), so the change may not have been reviewed in full", id, n)
+	}
+	return fmt.Sprintf("review %s: the reviewer also reported %s with its task or environment (problems, above)", id, n)
+}
+
+// printReview prints a job's status; a done job's findings follow it, then a
+// line on the problems its reviewer reported, if any. A failed job is an
+// error.
 func printReview(id, dir string, stdout io.Writer) error {
 	st, err := spawn.ReviewStatus(dir)
 	if err != nil {
@@ -298,7 +362,12 @@ func printReview(id, dir string, stdout io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("review %s: %w", id, err)
 		}
-		_, err = fmt.Fprintf(stdout, "review %s: done\n%s", id, plain.JSON(b))
+		if _, err = fmt.Fprintf(stdout, "review %s: done\n%s", id, plain.JSON(b)); err != nil {
+			return err
+		}
+		if line := problemsLine(id, b); line != "" {
+			_, err = fmt.Fprintln(stdout, line)
+		}
 		return err
 	case spawn.StatusFailed:
 		return fmt.Errorf("review %s failed; log: %s", id, filepath.Join(dir, "log"))

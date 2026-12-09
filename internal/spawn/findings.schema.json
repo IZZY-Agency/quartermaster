@@ -5,7 +5,8 @@
   "additionalProperties": false,
   "required": [
     "verdict",
-    "findings"
+    "findings",
+    "problems"
   ],
   "properties": {
     "verdict": {
@@ -50,6 +51,12 @@
             "type": "string"
           }
         }
+      }
+    },
+    "problems": {
+      "type": "array",
+      "items": {
+        "type": "string"
       }
     }
   }

@@ -243,3 +243,24 @@ func TestSummaryQuestionsInDiscussion(t *testing.T) {
 		t.Errorf("summary lacks %q:\n%s", want, got)
 	}
 }
+
+// A worker's question says who asked (#186); the coordinator's says nothing.
+func TestSummaryQuestionAsker(t *testing.T) {
+	in := summaryInput()
+	in.Questions = []questions.Question{
+		{ID: "0snx1ab", Title: "Which retry policy?", Created: now.Add(-90 * time.Minute), Asker: "api-worker"},
+		{ID: "0snx1ac", Title: "Mine", Created: now.Add(-3 * time.Minute)},
+		{ID: "0snx1ad", Title: "Talk", Created: now.Add(-3 * time.Minute), Asker: "ui-worker",
+			Discussion: &questions.Discussion{Since: now.Add(-2 * time.Minute), Via: "page"}},
+	}
+	got := Summary(in)
+	for _, want := range []string{
+		"- 0snx1ab (1h, asked by api-worker): Which retry policy?\n",
+		"- 0snx1ac (3m): Mine\n",
+		"- 0snx1ad (in discussion for 2m, asked by ui-worker): Talk\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("summary lacks %q:\n%s", want, got)
+		}
+	}
+}
