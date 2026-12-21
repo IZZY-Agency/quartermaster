@@ -536,8 +536,13 @@ func TestUpDone(t *testing.T) {
 
 	// A later qm up skips it.
 	out.Reset()
-	if code := run([]string{"up", "--dry-run"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "finished: marked done") {
+	if code := run([]string{"up", "--dry-run"}, &out, &errb); code != 0 || strings.Contains(out.String(), "finished: marked done") ||
+		!strings.Contains(out.String(), "1 finished worker not shown (qm up --all lists it)") {
 		t.Errorf("exit %d, plan:\n%s", code, out.String())
+	}
+	out.Reset()
+	if code := run([]string{"up", "--dry-run", "--all"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "finished: marked done") {
+		t.Errorf("--all: exit %d, plan:\n%s", code, out.String())
 	}
 }
 

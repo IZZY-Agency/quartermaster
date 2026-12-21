@@ -55,6 +55,68 @@ func TestTranscriptPath(t *testing.T) {
 	}
 }
 
+// The same id in two project folders: both lookups give the path that sorts
+// first, as a listing of every match did.
+func TestTranscriptPathOfTwoIsTheFirstSorted(t *testing.T) {
+	c := claudeDir(t)
+	write(t, filepath.Join(c.Dir, "projects", "-repo-b", "new.jsonl"), "{}\n")
+	write(t, filepath.Join(c.Dir, "projects", "-a", "new.jsonl"), "{}\n")
+	write(t, filepath.Join(c.Dir, "projects", "not-a-folder"), "x")
+	want := filepath.Join(c.Dir, "projects", "-a", "new.jsonl")
+	if p, err := c.TranscriptPath("new"); p != want || err != nil {
+		t.Errorf("TranscriptPath = %q, %v, want %q", p, err, want)
+	}
+	if p, err := c.TranscriptIndex()("new"); p != want || err != nil {
+		t.Errorf("TranscriptIndex = %q, %v, want %q", p, err, want)
+	}
+}
+
+// TranscriptIndex answers as TranscriptPath does, from one listing of the
+// projects folder: a transcript written after its first lookup is not in it.
+func TestTranscriptIndex(t *testing.T) {
+	c := claudeDir(t)
+	find := c.TranscriptIndex()
+	if p, err := find("new"); err != nil || !strings.HasSuffix(p, filepath.Join("-repo", "new.jsonl")) {
+		t.Errorf("path = %q, %v", p, err)
+	}
+	for _, id := range []string{"missing", "", "../x", "a/b", `a\b`, "*", "ne?", "[n]ew", "n*"} {
+		if p, err := find(id); p != "" || err != nil {
+			t.Errorf("index(%q) = %q, %v, want none", id, p, err)
+		}
+	}
+	write(t, filepath.Join(c.Dir, "projects", "-repo", "later.jsonl"), "{}\n")
+	if p, _ := find("later"); p != "" {
+		t.Errorf("the index listed the folders again: %q", p)
+	}
+	if p, _ := c.TranscriptIndex()("later"); p == "" {
+		t.Error("a new index lacks the later transcript")
+	}
+	// No projects folder: nothing found, no error.
+	if p, err := (Claude{Dir: t.TempDir()}).TranscriptIndex()("new"); p != "" || err != nil {
+		t.Errorf("no projects folder: %q, %v", p, err)
+	}
+}
+
+// The Claude Code folder is a literal path: brackets in its name are not a
+// pattern (CLAUDE_CONFIG_DIR may hold any folder name).
+func TestTranscriptsUnderAFolderNamedLikeAPattern(t *testing.T) {
+	d := filepath.Join(t.TempDir(), "claude[work]")
+	c := Claude{Dir: d}
+	want := filepath.Join(d, "projects", "-repo", "new.jsonl")
+	write(t, want, "{}\n")
+	write(t, filepath.Join(d, "projects", "-repo", "notes.txt"), "x")
+	write(t, filepath.Join(d, "projects", "a-file.jsonl"), "x")
+	if p, err := c.TranscriptPath("new"); p != want || err != nil {
+		t.Errorf("TranscriptPath = %q, %v", p, err)
+	}
+	if p, err := c.TranscriptIndex()("new"); p != want || err != nil {
+		t.Errorf("TranscriptIndex = %q, %v", p, err)
+	}
+	if all, err := c.AllTranscripts(); err != nil || len(all) != 1 || all[0] != want {
+		t.Errorf("AllTranscripts = %q, %v", all, err)
+	}
+}
+
 func TestNamesByID(t *testing.T) {
 	got := claudeDir(t).NamesByID()
 	if len(got) != 3 || got["new"] != "w1" || got["other"] != "w2" {

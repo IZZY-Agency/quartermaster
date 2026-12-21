@@ -366,6 +366,62 @@ func TestConfigBadPseudonym(t *testing.T) {
 	}
 }
 
+// models pins a routing name to a model id; without it qm passes the name,
+// which Claude Code resolves to its current version.
+func TestModels(t *testing.T) {
+	d := Defaults()
+	if len(d.Models) != 0 || d.Models == nil {
+		t.Errorf("default models = %v, want an empty map", d.Models)
+	}
+	if got := d.ModelID("opus"); got != "opus" {
+		t.Errorf("ModelID(opus) with no pin = %q", got)
+	}
+	if err := d.ValidateModels(); err != nil {
+		t.Errorf("defaults: %v", err)
+	}
+	c := Defaults()
+	c.Models = map[string]string{"opus": "claude-opus-5-5", "sonnet": "us.anthropic.claude-sonnet-5-5", "fable": "opus[1m]"}
+	if err := c.ValidateModels(); err != nil {
+		t.Errorf("valid pins: %v", err)
+	}
+	if c.ModelID("opus") != "claude-opus-5-5" || c.ModelID("haiku") != "haiku" {
+		t.Errorf("ModelID = %q, %q", c.ModelID("opus"), c.ModelID("haiku"))
+	}
+	for _, tc := range []struct {
+		models map[string]string
+		want   string
+	}{
+		{map[string]string{"gpt": "x"}, `models has "gpt"; its keys are fable, haiku, opus, sonnet`},
+		{map[string]string{"opus": ""}, `models.opus is ""`},
+		{map[string]string{"opus": "--dangerously-skip-permissions"}, `models.opus is "--dangerously-skip-permissions"`},
+		{map[string]string{"opus": "claude opus"}, `models.opus is "claude opus"`},
+		{map[string]string{"opus": "a;b"}, `models.opus is "a;b"`},
+		{map[string]string{"opus": "opus[1m"}, `models.opus is "opus[1m"`},
+		{map[string]string{"opus": "opus]1m["}, `models.opus is "opus]1m["`},
+		{map[string]string{"opus": "opus[1m]x"}, `models.opus is "opus[1m]x"`},
+		{map[string]string{"opus": "claude-opus-5-5\n--effort"}, `models.opus is "claude-opus-5-5\n--effort"`},
+	} {
+		c := Defaults()
+		c.Models = tc.models
+		if err := c.ValidateModels(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("models %v: error %v, want it to hold %q", tc.models, err, tc.want)
+		}
+	}
+	// A file that sets none keeps the empty default; one that sets some is read.
+	dir := isolate(t)
+	p := filepath.Join(dir, "quartermaster", "config.json")
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(`{"models":{"opus":"claude-opus-5-5"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load()
+	if err != nil || got.ModelID("opus") != "claude-opus-5-5" || got.ModelID("sonnet") != "sonnet" {
+		t.Errorf("loaded: %v, %v", got.Models, err)
+	}
+}
+
 func TestUpCoordinatorModel(t *testing.T) {
 	names := `it must be one of fable, haiku, opus, sonnet, or ""`
 	for _, tc := range []struct {

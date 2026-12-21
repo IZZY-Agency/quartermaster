@@ -251,9 +251,13 @@ func Apply(ctx context.Context, p *Project, steps []Step, d Deps) []Outcome {
 		if o.NewSessionID != "" {
 			id = o.NewSessionID
 		}
-		if (starting || o.Here) && o.Err == nil {
+		switch {
+		case o.Step.Finished():
+			// Skipped at every qm up from now on: a Record each time would
+			// fill the log (its done mark is in the project's state).
+		case (starting || o.Here) && o.Err == nil:
 			logUp(d, p, o.Step, id, d.now(), &o)
-		} else {
+		default:
 			logScript(d, p, o.Step, id, d.now(), &o)
 		}
 		if s.Role == RoleCoordinator {

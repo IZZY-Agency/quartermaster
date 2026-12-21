@@ -44,7 +44,7 @@ func ExecDir(ctx context.Context, dir, bin string, args ...string) ([]byte, erro
 	return stdout.Bytes(), nil
 }
 
-// checkTimeout bounds each git or gh call of Finished and currentBranch.
+// checkTimeout bounds each git or gh call of Finished and readBranch.
 const checkTimeout = 30 * time.Second
 
 // ghPRLimit is how many pull requests of a branch Finished reads.
@@ -179,27 +179,30 @@ func sameRepo(ctx context.Context, run DirRunner, a, b string) bool {
 	return p != "" && p == common(b)
 }
 
-// currentBranch is the branch checked out in dir; "" when run is nil, dir is
-// empty or missing, or git names none (a detached HEAD, not a repository).
-func currentBranch(run DirRunner, dir string) string {
-	return currentBranchCtx(context.Background(), run, dir)
+// currentBranchCtx is the branch checked out in dir, under parent's deadline
+// too; "" when run is nil, dir is empty or missing, or git names none (a
+// detached HEAD, not a repository).
+func currentBranchCtx(parent context.Context, run DirRunner, dir string) string {
+	b, _ := readBranch(parent, run, dir)
+	return b
 }
 
-// currentBranchCtx is currentBranch under ctx's deadline too.
-func currentBranchCtx(parent context.Context, run DirRunner, dir string) string {
+// readBranch is currentBranchCtx that also says whether git answered: not
+// when the call ran out of time, which says nothing about the folder.
+func readBranch(parent context.Context, run DirRunner, dir string) (branch string, answered bool) {
 	if run == nil || !filepath.IsAbs(dir) {
-		return ""
+		return "", true
 	}
 	if _, err := os.Stat(dir); err != nil {
-		return ""
+		return "", true
 	}
 	ctx, cancel := context.WithTimeout(parent, checkTimeout)
 	defer cancel()
 	out, err := run(ctx, dir, "git", "symbolic-ref", "--short", "HEAD")
 	if err != nil {
-		return ""
+		return "", ctx.Err() == nil && !errors.Is(err, context.DeadlineExceeded)
 	}
-	return gitLine(out)
+	return gitLine(out), true
 }
 
 // gitLine is git's one-line answer without its line end: only that, since

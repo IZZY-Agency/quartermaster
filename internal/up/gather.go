@@ -2,6 +2,7 @@ package up
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -93,6 +94,39 @@ type Env struct {
 	// Shallow reads no transcript: one that exists counts as readable, and
 	// its file's time as its last activity (Last.At), with no context size.
 	Shallow bool
+	// branches holds each folder's branch as one Gather read it (branch),
+	// trusted each folder's trust (trust).
+	branches map[string]string
+	trusted  map[string]bool
+}
+
+// trust is Trusted of dir, asked once per folder in one Gather: reading it
+// can cost a git call, and the workers of a project share a few folders. An
+// answer that failed is not kept.
+func (e Env) trust(dir string) (bool, error) {
+	if ok, known := e.trusted[dir]; known {
+		return ok, nil
+	}
+	ok, err := e.Trusted(dir)
+	if err == nil && e.trusted != nil {
+		e.trusted[dir] = ok
+	}
+	return ok, err
+}
+
+// branch is the branch checked out in dir (readBranch), asked once per
+// folder in one Gather: the workers of a project share a few folders, and a
+// git call for each of hundreds of workers took qm up seconds. A call that
+// ran out of time is not kept: the folder's next worker asks again.
+func (e Env) branch(dir string) string {
+	if b, ok := e.branches[dir]; ok {
+		return b
+	}
+	b, answered := readBranch(context.Background(), e.Run, dir)
+	if answered && e.branches != nil {
+		e.branches[dir] = b
+	}
+	return b
 }
 
 // Gather lists the sessions of project p: its coordinator from the state,
@@ -108,6 +142,7 @@ type Env struct {
 // candidate's Note, never an error: an unreadable transcript counts as
 // missing.
 func Gather(p *Project, recs []route.Record, env Env) ([]Candidate, error) {
+	env.branches, env.trusted = map[string]string{}, map[string]bool{}
 	recs = p.withStarting(recs)
 	seedSessions(p, recs)
 	var out []Candidate
@@ -119,7 +154,7 @@ func Gather(p *Project, recs []route.Record, env Env) ([]Candidate, error) {
 			Cwd:       p.Root,
 			Started:   p.Coordinator.Started,
 		}
-		c.Branch = currentBranch(env.Run, c.Cwd)
+		c.Branch = env.branch(c.Cwd)
 		fill(&c, p.ID, env)
 		// A coordinator started fresh that never ran (qm up had no launcher
 		// and its printed line was not run) has no transcript and no process:
@@ -446,14 +481,14 @@ func fill(c *Candidate, projectID string, env Env) {
 		}
 	}
 	if c.Role == RoleWorker {
-		if b := currentBranch(env.Run, c.Cwd); b != "" {
+		if b := env.branch(c.Cwd); b != "" {
 			c.Branch = b
 		}
 	}
 	if c.Cwd != "" && !filepath.IsAbs(c.Cwd) {
 		c.addNote(fmt.Sprintf("folder %q is not an absolute path, counted as not trusted", c.Cwd))
 	} else if c.Cwd != "" && env.Trusted != nil {
-		ok, err := env.Trusted(c.Cwd)
+		ok, err := env.trust(c.Cwd)
 		if err != nil {
 			c.addNote(fmt.Sprintf("trust of %s not read, counted as not trusted: %v", c.Cwd, err))
 		}

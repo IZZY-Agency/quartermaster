@@ -64,10 +64,13 @@ type MCPAllow struct {
 // Profile is how a worker session is launched. PluginsOn are the plugins on
 // in the session; PluginsOff the user's plugins switched off for it.
 type Profile struct {
-	Autocompact int      `json:"autocompact"`
-	PluginsOn   []string `json:"plugins_on,omitempty"`
-	PluginsOff  []string `json:"plugins_off,omitempty"`
-	PluginDirs  []string `json:"plugin_dirs,omitempty"`
+	Autocompact int `json:"autocompact"`
+	// Model is the model id the config pinned the tier's model name to when
+	// the worker was spawned; "" passes the name, which Claude Code resolves.
+	Model      string   `json:"model,omitempty"`
+	PluginsOn  []string `json:"plugins_on,omitempty"`
+	PluginsOff []string `json:"plugins_off,omitempty"`
+	PluginDirs []string `json:"plugin_dirs,omitempty"`
 	// MCP are the worker's MCP servers, the repository's project_mcp file
 	// first. A Record logged before the catalogue held one file as the
 	// string mcp_config; it loads as that one server (UnmarshalJSON).

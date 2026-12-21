@@ -25,7 +25,7 @@ func TestRenderKeepsNamesOnTheirLine(t *testing.T) {
 		return []Step{st}
 	}
 	now := time.Now()
-	checkPlain(t, "plan", Render(step(bad), now), strings.Count(Render(step("a"), now), "\n"))
+	checkPlain(t, "plan", Render(step(bad), now, false), strings.Count(Render(step("a"), now, false), "\n"))
 
 	cand := func(s string) []AdoptCandidate {
 		var c AdoptCandidate

@@ -290,7 +290,7 @@ func TestUpResumesWarmWorker(t *testing.T) {
 	script := readFile(t, o.Script)
 	for _, want := range []string{
 		"QM_PROJECT_ID=" + w.project.ID, "QM_LSP=go",
-		" claude --permission-mode acceptEdits --model claude-sonnet-",
+		" claude --permission-mode acceptEdits --model sonnet ",
 		" --effort medium --autocompact 150000 --strict-mcp-config ",
 		"--plugin-dir " + os.Getenv("QM_WORKER_PLUGIN") + " -n w-warm --resume " + warmID + "\n",
 	} {
@@ -972,7 +972,10 @@ func TestUpLogsLeaveAndSkip(t *testing.T) {
 	d := upDeps(t, f, &logged)
 	w := newWorld(t)
 	w.project.Done = map[string]time.Time{smallID: now}
-	recs := []route.Record{profiled(w, smallID, "w-done", "small", now.Add(-time.Hour))}
+	recs := []route.Record{
+		profiled(w, smallID, "w-done", "small", now.Add(-time.Hour)),
+		profiled(w, lostID, "w-lost", "warm", now.Add(-time.Hour)), // its folder is there, its transcript is not
+	}
 	cs, err := Gather(&w.project, recs, func() Env {
 		e := w.env(t, []claudecode.Proc{{PID: 301, Cmd: "claude -n repo-coord"}})
 		e.Finished = Finished(w.project, nil)
@@ -983,8 +986,13 @@ func TestUpLogsLeaveAndSkip(t *testing.T) {
 	}
 	Apply(context.Background(), &w.project, Plan(cs, false, now), d)
 	got := upRecords(logged)
-	if got["repo-coord"].Action != "leave" || got["w-done"].Action != "skip" || got["w-done"].Detail != "finished: marked done" {
+	if got["repo-coord"].Action != "leave" || got["w-lost"].Action != "skip" || got["w-lost"].Detail != "transcript missing" {
 		t.Errorf("up Records = %+v", got)
+	}
+	// A finished worker is skipped at every qm up from then on: a Record of
+	// each would fill the log (hundreds in a project that ran for weeks).
+	if r, ok := got["w-done"]; ok {
+		t.Errorf("a finished worker's skip was logged: %+v", r)
 	}
 	for _, r := range got {
 		if r.UpProject != w.project.ID || r.Time != now || r.ClaudeSession == "" {

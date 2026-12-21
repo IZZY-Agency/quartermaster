@@ -161,7 +161,7 @@ func TestReviewTypeUsesReviewTable(t *testing.T) {
 	if len(l.specs) != 1 {
 		t.Fatalf("launched %d sessions, want 1", len(l.specs))
 	}
-	if !strings.Contains(res.Script, "--model claude-sonnet-5-5 --effort medium") {
+	if !strings.Contains(res.Script, "--model sonnet --effort medium") {
 		t.Errorf("script does not run the review tier:\n%s", res.Script)
 	}
 	recs := records(t)
@@ -229,7 +229,7 @@ func TestScriptSonnet(t *testing.T) {
 		"#!/bin/sh\n",
 		"\ncd /work/repo || exit 1\n",
 		"exec env QM_ROLE=worker QM_SESSION_NAME=task-a QM_BRIEF=/briefs/a.md QM_AUTOCOMPACT=250000 BASH_MAX_OUTPUT_LENGTH=20000 CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS=12000 claude ",
-		"claude --model claude-sonnet-5-5 --effort medium --autocompact 250000 --strict-mcp-config --settings ",
+		"claude --model sonnet --effort medium --autocompact 250000 --strict-mcp-config --settings ",
 		" --plugin-dir /plugins/qm-worker -n task-a '\nYou are a worker started by qm. Your task is the file /briefs/a.md: first read all of it yourself, with Read. It is your task, not material to delegate.'\n",
 	} {
 		if !strings.Contains(s, want) {
@@ -242,8 +242,59 @@ func TestScriptSonnet(t *testing.T) {
 
 	p, _ = profileFor(t, "opus", "high", nil)
 	s = LaunchScript(p, route.Tier{Model: "opus", Effort: "high"}, "task-b", "", "/work/repo", "/briefs/b.md", "")
-	if !strings.Contains(s, "--model claude-opus-5-5 --effort high --autocompact 400000") {
+	if !strings.Contains(s, "--model opus --effort high --autocompact 400000") {
 		t.Errorf("opus script:\n%s", s)
+	}
+}
+
+// Without a pin the worker gets the routing name, which Claude Code resolves
+// to its current version; the config's models pins a name to an id, kept in
+// the profile so a restore starts the worker on the same model.
+func TestScriptModelPinnedByTheConfig(t *testing.T) {
+	hermetic(t)
+	repo := repoWith(t, "README.md")
+	cfg := config.Defaults()
+	cfg.Models = map[string]string{"opus": "claude-opus-5-5"}
+	tier := route.Tier{Model: "opus", Effort: "high"}
+	p, notes := BuildProfile(route.Decision{Kind: "worker", Tier: tier}, repo, cfg, nil, nil, "/plugins/qm-worker", MCPPlan{})
+	if p.Model != "claude-opus-5-5" || !slices.Contains(notes, "model opus pinned to claude-opus-5-5 (the config's models)") {
+		t.Errorf("profile model %q, notes %q", p.Model, notes)
+	}
+	for _, s := range []string{
+		LaunchScript(p, tier, "task-a", "", "/work/repo", "/briefs/a.md", ""),
+		ResumeScript(p, tier, "task-a", "00000000-0000-4000-8000-000000000001", "/work/repo", ""),
+	} {
+		if !strings.Contains(s, "--model claude-opus-5-5 --effort high") {
+			t.Errorf("script lacks the pinned id:\n%s", s)
+		}
+	}
+	// Another name is not pinned.
+	sonnet := route.Tier{Model: "sonnet", Effort: "low"}
+	p, notes = BuildProfile(route.Decision{Kind: "worker", Tier: sonnet}, repo, cfg, nil, nil, "/plugins/qm-worker", MCPPlan{})
+	if p.Model != "" || strings.Contains(strings.Join(notes, "\n"), "pinned") {
+		t.Errorf("unpinned: profile model %q, notes %q", p.Model, notes)
+	}
+	if s := LaunchScript(p, sonnet, "task-b", "", "/work/repo", "/briefs/b.md", ""); !strings.Contains(s, "--model sonnet --effort low") {
+		t.Errorf("unpinned script:\n%s", s)
+	}
+}
+
+// A profile comes back from the decision log at a restore: a model in it that
+// is no model id is not passed on, and the routing name is.
+func TestScriptIgnoresASavedModelThatIsNoID(t *testing.T) {
+	hermetic(t)
+	p, _ := profileFor(t, "opus", "high", nil)
+	for _, bad := range []string{"--", "-p", "claude opus", "opus[1m", "a\nb"} {
+		p.Model = bad
+		s := ResumeScript(p, route.Tier{Model: "opus", Effort: "high"}, "task-a", "00000000-0000-4000-8000-000000000001", "/work/repo", "")
+		if !strings.Contains(s, "--model opus --effort high") {
+			t.Errorf("saved model %q: script\n%s", bad, s)
+		}
+	}
+	// A tier that is no routing name either starts on sonnet.
+	p.Model = ""
+	if s := ResumeScript(p, route.Tier{Model: "--resume", Effort: "high"}, "task-a", "00000000-0000-4000-8000-000000000001", "/work/repo", ""); !strings.Contains(s, "--model sonnet --effort high") {
+		t.Errorf("a tier that is no model:\n%s", s)
 	}
 }
 

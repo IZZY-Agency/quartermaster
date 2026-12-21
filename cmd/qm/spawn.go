@@ -153,6 +153,11 @@ func spawnWorker(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// This read builds the launch profile: its pins are checked, not only
+	// those of the read routing made.
+	if err := cfg.ValidateModels(); err != nil {
+		return err
+	}
 	running, exe, err := paths.Executable()
 	if err != nil {
 		return err

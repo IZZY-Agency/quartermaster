@@ -32,7 +32,7 @@ import (
 )
 
 const upUsage = `usage:
-  qm up [--yes] [--dry-run] [--full] [--launcher agterm|tmux] [--here | --new-tab] [--adopt | --adopt-coordinator ID | --new] [-- CLAUDE ARGS]
+  qm up [--yes] [--dry-run] [--full] [--all] [--launcher agterm|tmux] [--here | --new-tab] [--adopt | --adopt-coordinator ID | --new] [-- CLAUDE ARGS]
   qm up done [--keep-open] NAME
   qm up handoff
   qm up note [--notify]
@@ -73,6 +73,8 @@ const upUsage = `usage:
              the tab stays in the workspace it is in
   --new-tab  start the coordinator in a new tab (the default), whatever the
              config says
+  --all      list the finished workers in the plan too; without it the plan
+             counts them in one line and does not list them
   --         what follows is the coordinator's claude arguments, replacing the
              saved ones (leave it out to keep them); qm up sets --resume,
              --continue, --session-id, --name and --print itself, so they are
@@ -200,8 +202,8 @@ func agtermRunning() bool {
 
 // upOptions are qm up's flags and the coordinator arguments after "--".
 type upOptions struct {
-	yes, dryRun, full bool
-	launcher          string
+	yes, dryRun, full, all bool
+	launcher               string
 	// adopt, adoptCoordinator and newRun are the first-run choices:
 	// adopt without asking (the coordinator given or found), or start a
 	// new coordinator and adopt nothing.
@@ -284,6 +286,7 @@ func parseUp(args []string, stderr io.Writer) (upOptions, error) {
 	fs.BoolVar(&o.yes, "yes", false, "start without asking")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "print the plan; change nothing")
 	fs.BoolVar(&o.full, "full", false, "resume every unfinished session in full; start none fresh")
+	fs.BoolVar(&o.all, "all", false, "list the finished workers in the plan too")
 	fs.StringVar(&o.launcher, "launcher", "", "agterm or tmux (default: the config's launcher)")
 	fs.BoolVar(&o.adopt, "adopt", false, "adopt the running sessions as the project's first run does, without asking; on a project with state, adopt workers only (asks which)")
 	fs.StringVar(&o.adoptCoordinator, "adopt-coordinator", "", "first run: adopt the session with this id (or unique prefix) as the coordinator; implies --adopt")
@@ -716,7 +719,9 @@ func trustOnce() (check func(dir string) (bool, error), note string) {
 	if err != nil {
 		return func(string) (bool, error) { return false, nil }, "Claude Code's .claude.json not read, every folder counted as not trusted: " + err.Error()
 	}
-	return func(dir string) (bool, error) { return t.Trusted(dir), nil }, ""
+	// Check, not Trusted: git not answering is an error, which Gather does
+	// not keep for the folder's next worker.
+	return t.Check, ""
 }
 
 // upFirstRun starts a new project's coordinator (spec 5.4).
@@ -905,7 +910,7 @@ func upRestore(p *up.Project, recs []route.Record, o upOptions, d up.Deps, pickE
 		session = ", workspace " + p.Workspace
 	}
 	printLine(stdout, "project %s (%s)%s, launcher %s", p.ID, p.Root, session, launcherNote(d.Launcher))
-	_, _ = fmt.Fprint(stdout, up.Render(steps, now))
+	_, _ = fmt.Fprint(stdout, up.Render(steps, now, o.all))
 	printNotes(stdout, notes)
 	if n := upUnheldNote(p, recs, procs); n != "" {
 		printLine(stdout, "note: %s", n)
@@ -1069,7 +1074,7 @@ func upPlan(p *up.Project, recs []route.Record, full bool, nothing string) ([]up
 	}
 	now := time.Now().UTC()
 	cands, err := up.Gather(p, recs, up.Env{
-		Now: now, Live: live, TranscriptPath: cc.TranscriptPath, Trusted: check,
+		Now: now, Live: live, TranscriptPath: cc.TranscriptIndex(), Trusted: check,
 		Finished: up.Finished(*p, upRun), HandoffDir: handoff, Run: upRun,
 	})
 	if err != nil {
@@ -1147,7 +1152,7 @@ func doneCandidates(p up.Project, recs []route.Record) (cands []up.Candidate, al
 		return nil, false, err
 	}
 	p.Sessions = maps.Clone(p.Sessions)
-	cands, err = up.Gather(&p, recs, up.Env{Live: live, TranscriptPath: cc.TranscriptPath})
+	cands, err = up.Gather(&p, recs, up.Env{Live: live, TranscriptPath: cc.TranscriptIndex()})
 	return cands, lerr == nil, err
 }
 
@@ -1405,7 +1410,7 @@ func upDetect(ctx context.Context, root string, all []up.Project, recs []route.R
 	}
 	det := up.Detect(root, all, recs, up.DetectEnv{
 		Procs: procs, Live: live, Worktrees: up.Worktrees(ctx, root, upRun),
-		TranscriptPath: cc.TranscriptPath, Run: upRun, SelfPID: upSelfPID(procs), Held: held,
+		TranscriptPath: cc.TranscriptIndex(), Run: upRun, SelfPID: upSelfPID(procs), Held: held,
 		Ctx: ctx, Quick: quick,
 	})
 	if ctx.Err() != nil {

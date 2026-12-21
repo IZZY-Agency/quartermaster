@@ -36,7 +36,12 @@ func TestFreshModel(t *testing.T) {
 		{"explicit both", []string{"--model", "sonnet", "--fallback-model=haiku"}, fableOpus, "", "", "", "model sonnet (its claude arguments), fallback haiku (its claude arguments)", ""},
 		{"explicit fallback", []string{"--fallback-model", "sonnet"}, fableOpus, "", "fable", "", "model fable (up.coordinator_model), fallback sonnet (its claude arguments)", ""},
 		{"explicit fallback names the model", []string{"--fallback-model", "opus, fable"}, fableOpus, "", "", "", "model not set, fallback opus, fable (its claude arguments)", ""},
-		{"explicit fallback names the model's id", []string{"--fallback-model", "claude-fable-5-2"}, fableOpus, "", "", "", "model not set, fallback claude-fable-5-2 (its claude arguments)", ""},
+		// qm does not know which version the name stands for: an id of the
+		// same model is not read as the model itself (an older version in
+		// the list would silently take the model away). The note says what
+		// claude does when they are the same.
+		{"explicit fallback names an id of the model", []string{"--fallback-model", "claude-fable-5-2"}, fableOpus, "", "fable", "", "model fable (up.coordinator_model), fallback claude-fable-5-2 (its claude arguments)", "the fallback names claude-fable-5-2: if that is the version fable stands for, claude refuses to start; name it fable"},
+		{"explicit fallback names an id of another model", []string{"--fallback-model", "claude-opus-5-5"}, fableOpus, "", "fable", "", "model fable (up.coordinator_model), fallback claude-opus-5-5 (its claude arguments)", ""},
 		{"bad values", nil, CoordinatorModel{Model: "fable", Fallback: "opus", ModelNote: "bad", FallbackNote: "bad too"}, "", "fable", "opus", "model fable (up.coordinator_model), fallback opus (up.coordinator_fallback)", "bad; bad too"},
 		{"bad values, explicit fallback", []string{"--fallback-model", "sonnet"}, CoordinatorModel{Model: "fable", Fallback: "opus", ModelNote: "bad", FallbackNote: "bad too"}, "", "fable", "", "model fable (up.coordinator_model), fallback sonnet (its claude arguments)", "bad"},
 		{"bad values, explicit model", []string{"--model", "sonnet"}, CoordinatorModel{Model: "fable", Fallback: "opus", ModelNote: "bad", FallbackNote: "bad too"}, "", "", "", "model sonnet (its claude arguments), fallback not set", ""},

@@ -3,6 +3,7 @@ package up
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -438,6 +439,107 @@ func TestGatherBranchFromWorktree(t *testing.T) {
 	}
 	if cs[0].Branch != "feature-x" || seen != "feature-x" {
 		t.Errorf("Branch = %q, Finished saw %q; want feature-x", cs[0].Branch, seen)
+	}
+}
+
+// The workers of a project share a few folders: git is asked for a folder's
+// branch once in one Gather, not once per worker.
+func TestGatherAsksAFoldersBranchOnce(t *testing.T) {
+	w := newWorld(t)
+	w.project.Coordinator = Session{}
+	shared, other := filepath.Join(w.root, "worktrees", "warm"), filepath.Join(w.root, "worktrees", "small")
+	var recs []route.Record
+	for i, sid := range []string{warmID, smallID, largeID} {
+		r := rec(w.project.ID, sid, "w"+string(rune('1'+i)), now.Add(-time.Hour+time.Duration(i)*time.Minute))
+		r.Branch, r.Cwd = "main", shared
+		recs = append(recs, r)
+	}
+	recs[2].Cwd = other
+	asked := map[string]int{}
+	env := w.env(t, nil)
+	env.Run = func(_ context.Context, dir, _ string, _ ...string) ([]byte, error) {
+		asked[dir]++
+		return []byte("b-" + filepath.Base(dir) + "\n"), nil
+	}
+	cs, err := Gather(&w.project, recs, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs) != 3 || cs[0].Branch != "b-warm" || cs[1].Branch != "b-warm" || cs[2].Branch != "b-small" {
+		t.Fatalf("candidates = %+v", cs)
+	}
+	if asked[shared] != 1 || asked[other] != 1 {
+		t.Errorf("git calls per folder = %v, want one each", asked)
+	}
+	// A second Gather asks again: a branch may have changed since.
+	if _, err := Gather(&w.project, recs, env); err != nil || asked[shared] != 2 {
+		t.Errorf("second Gather: %v, calls %v", err, asked)
+	}
+}
+
+// So is the trust of a folder: reading it can cost a git call.
+func TestGatherAsksAFoldersTrustOnce(t *testing.T) {
+	w := newWorld(t)
+	w.project.Coordinator = Session{}
+	shared := filepath.Join(w.root, "worktrees", "warm")
+	var recs []route.Record
+	for i, sid := range []string{warmID, smallID, largeID} {
+		r := rec(w.project.ID, sid, "w"+string(rune('1'+i)), now.Add(-time.Hour+time.Duration(i)*time.Minute))
+		r.Cwd = shared
+		recs = append(recs, r)
+	}
+	asked, fail := 0, true
+	env := w.env(t, nil)
+	env.Trusted = func(string) (bool, error) {
+		asked++
+		if fail {
+			fail = false
+			return false, errors.New("not read")
+		}
+		return true, nil
+	}
+	cs, err := Gather(&w.project, recs, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first answer was an error, which is not kept: asked again, once.
+	if len(cs) != 3 {
+		t.Fatalf("candidates = %+v", cs)
+	}
+	if cs[0].Trusted || !cs[1].Trusted || !cs[2].Trusted || asked != 2 {
+		t.Errorf("asked %d times, candidates trusted %v %v %v", asked, cs[0].Trusted, cs[1].Trusted, cs[2].Trusted)
+	}
+}
+
+// A branch lookup that ran out of time says nothing about the folder: it is
+// not kept, and the next worker of the folder asks again.
+func TestGatherAsksAgainAfterABranchLookupTimedOut(t *testing.T) {
+	w := newWorld(t)
+	w.project.Coordinator = Session{}
+	shared := filepath.Join(w.root, "worktrees", "warm")
+	var recs []route.Record
+	for i, sid := range []string{warmID, smallID, largeID} {
+		r := rec(w.project.ID, sid, "w"+string(rune('1'+i)), now.Add(-time.Hour+time.Duration(i)*time.Minute))
+		r.Branch, r.Cwd = "main", shared
+		recs = append(recs, r)
+	}
+	asked := 0
+	env := w.env(t, nil)
+	env.Run = func(context.Context, string, string, ...string) ([]byte, error) {
+		asked++
+		if asked == 1 {
+			return nil, fmt.Errorf("git: %w", context.DeadlineExceeded)
+		}
+		return []byte("feature-x\n"), nil
+	}
+	cs, err := Gather(&w.project, recs, env)
+	if err != nil || len(cs) != 3 {
+		t.Fatalf("candidates = %+v, %v", cs, err)
+	}
+	// The first keeps its Record's branch; the second asks again and its
+	// answer is kept for the third.
+	if cs[0].Branch != "main" || cs[1].Branch != "feature-x" || cs[2].Branch != "feature-x" || asked != 2 {
+		t.Errorf("asked %d times, branches %q %q %q", asked, cs[0].Branch, cs[1].Branch, cs[2].Branch)
 	}
 }
 

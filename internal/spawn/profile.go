@@ -437,6 +437,7 @@ func BuildProfile(d route.Decision, repo string, cfg config.Config, enabled map[
 	n := autocompact(cfg, d.Tier.Model)
 	p := route.Profile{
 		Autocompact: n,
+		Model:       cfg.Models[d.Tier.Model],
 		PluginsOn:   []string{"qm-worker"},
 		PluginDirs:  []string{workerDir},
 		MCP:         mcp.Servers,
@@ -448,6 +449,9 @@ func BuildProfile(d route.Decision, repo string, cfg config.Config, enabled map[
 			readTokensEnv:            fileReadMaxTokens,
 		},
 		Permission: perm,
+	}
+	if p.Model != "" {
+		notes = append(notes, fmt.Sprintf("model %s pinned to %s (the config's models)", d.Tier.Model, p.Model))
 	}
 	if len(mcp.Allow) > 0 {
 		// The folder the connector guard checked, which the launch binds.
@@ -609,6 +613,21 @@ const (
 	notifChannelOff = "notifications_disabled"
 )
 
+// modelArg is the worker's --model: the id the config pinned the tier's
+// model to (p.Model), else the routing name, which Claude Code resolves to
+// its current version of that model. Both come back from the decision log at
+// a restore, so neither is passed on unchecked: a pin that is no model id is
+// dropped, and a tier that is no routing name starts on sonnet.
+func modelArg(p route.Profile, t route.Tier) string {
+	switch {
+	case config.ValidModelID(p.Model):
+		return p.Model
+	case slices.Contains(policy.ModelNames, t.Model):
+		return t.Model
+	}
+	return "sonnet"
+}
+
 // claudeLine is a worker's command, unquoted: exec env with the worker's
 // variables, then claude on tier t with the profile's flags, named name, its
 // task in the file brief (no path for none). A worker whose profile names a
@@ -650,11 +669,7 @@ func claudeLine(p route.Profile, t route.Tier, name string, brief briefFile, qmD
 	}
 	w = append(w, "claude")
 	w = append(w, p.Permission...)
-	model := policy.ModelIDs[t.Model]
-	if model == "" {
-		model = t.Model
-	}
-	w = append(w, "--model", model, "--effort", t.Effort, "--autocompact", strconv.Itoa(p.Autocompact))
+	w = append(w, "--model", modelArg(p, t), "--effort", t.Effort, "--autocompact", strconv.Itoa(p.Autocompact))
 	// A worker given an account connector starts with an allowlist instead
 	// (settingsJSON): the strict flag would drop the connector.
 	if len(p.MCPAllow) == 0 {

@@ -130,8 +130,11 @@ type Config struct {
 	ProjectNamePrefix map[string]string `json:"project_name_prefix"`
 	ReadBudget        int               `json:"read_budget"`
 	WorkerWindow      map[string]int    `json:"worker_window"`
-	TypeSafeKey       string            `json:"typesafe_api_key,omitempty"`
-	Launcher          string            `json:"launcher"`
+	// Models pins a routing name (fable, haiku, opus, sonnet) to a model id
+	// for workers and Claude reviewers; a name it lacks is passed as it is.
+	Models      map[string]string `json:"models"`
+	TypeSafeKey string            `json:"typesafe_api_key,omitempty"`
+	Launcher    string            `json:"launcher"`
 	// Report configures qm report. WorkerMarkers are extra regexes (case
 	// insensitive, multiline) that mark a session whose first prompt matches as
 	// a worker, next to the built-in worker-brief markers.
@@ -216,6 +219,7 @@ func Defaults() Config {
 	c.ProjectNamePrefix = map[string]string{}
 	c.ReadBudget = 8
 	c.WorkerWindow = map[string]int{"sonnet": 250000, "opus": 400000, "fable": 400000}
+	c.Models = map[string]string{}
 	c.Launcher = "auto"
 	c.Report.WorkerMarkers = []string{}
 	c.Notify = []string{}
@@ -302,6 +306,9 @@ func fillNil(c *Config) {
 	}
 	if c.WorkerWindow == nil {
 		c.WorkerWindow = d.WorkerWindow
+	}
+	if c.Models == nil {
+		c.Models = d.Models
 	}
 	if c.Report.WorkerMarkers == nil {
 		c.Report.WorkerMarkers = d.Report.WorkerMarkers
@@ -513,11 +520,49 @@ func modelName(key string, set *string, def string) (string, error) {
 		return def, nil
 	}
 	value := *set
-	if _, ok := policy.ModelIDs[value]; ok || value == "" {
+	if slices.Contains(policy.ModelNames, value) || value == "" {
 		return value, nil
 	}
 	return def, fmt.Errorf("%s is %q; it must be one of %s, or \"\"; it is read as the default, %q", key, value,
-		strings.Join(slices.Sorted(maps.Keys(policy.ModelIDs)), ", "), def)
+		strings.Join(policy.ModelNames, ", "), def)
+}
+
+// ModelID is what qm passes to claude --model for the routing name: the id
+// models pins it to, else the name itself, which Claude Code resolves to its
+// current version of that model.
+func (c Config) ModelID(name string) string {
+	if id := c.Models[name]; id != "" {
+		return id
+	}
+	return name
+}
+
+// modelIDForm is the form of a model id: a Claude model id
+// (claude-opus-5-5), a provider's (us.anthropic.claude-opus-5-5, an ARN), or
+// one of those or a Claude Code alias with a bracketed suffix (opus[1m]). It
+// starts with a letter or a digit, so it is never read as an option of
+// claude, and holds no space or line end.
+var modelIDForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@-]*(\[[A-Za-z0-9]+\])?$`)
+
+// ValidModelID says whether id has the form of a model id (modelIDForm). What
+// qm reads back from disk (a launch profile, a review job) is checked with it
+// before it goes on a command line.
+func ValidModelID(id string) bool { return modelIDForm.MatchString(id) }
+
+// ValidateModels checks models: its keys are routing's names, its values
+// model ids. The first one that is wrong is the error. The commands that
+// start a worker or a reviewer do not start one with such a config: a pin
+// that is silently dropped would start it on another model.
+func (c Config) ValidateModels() error {
+	for _, name := range slices.Sorted(maps.Keys(c.Models)) {
+		if !slices.Contains(policy.ModelNames, name) {
+			return fmt.Errorf("models has %q; its keys are %s", name, strings.Join(policy.ModelNames, ", "))
+		}
+		if id := c.Models[name]; !ValidModelID(id) {
+			return fmt.Errorf("models.%s is %q; it must be a model id, such as claude-%s-5-5 (leave the key out to follow Claude Code's current %s)", name, id, name, name)
+		}
+	}
+	return nil
 }
 
 // Tints are the colours qm gives agterm tabs: a colour name agterm accepts, or

@@ -139,6 +139,16 @@ func readTrust(claudeJSON string) (Trust, error) {
 // Trusted reports whether t trusts dir, by the rules of the package-level
 // Trusted.
 func (t Trust) Trusted(dir string) bool {
+	ok, _ := t.Check(dir)
+	return ok
+}
+
+// Check is Trusted that also says when git did not answer for dir (a
+// timeout, say): dir then counts as not trusted, by its own entry alone, and
+// err says why. Another try may answer, so a caller that keeps answers does
+// not keep this one. A git too old for the question, a submodule and a
+// folder outside git are answers, with no error.
+func (t Trust) Check(dir string) (ok bool, err error) {
 	is := func(d string) bool {
 		for _, s := range spellings(d) {
 			if t.trusted[s] {
@@ -149,18 +159,22 @@ func (t Trust) Trusted(dir string) bool {
 	}
 	dir = filepath.Clean(dir)
 	if is(dir) {
-		return true
+		return true, nil
 	}
-	if main, ok := MainWorktree(dir); ok {
-		return main != "" && is(main)
+	main, inGit, err := mainWorktree(dir)
+	if inGit {
+		if err != nil {
+			err = fmt.Errorf("git did not say which repository %s is in: %w", dir, err)
+		}
+		return main != "" && is(main), err
 	}
 	for d := dir; ; {
 		if is(d) {
-			return true
+			return true, nil
 		}
 		parent := filepath.Dir(d)
 		if parent == d {
-			return false
+			return false, nil
 		}
 		d = parent
 	}
@@ -197,21 +211,28 @@ func spellings(p string) []string {
 // way that does not say dir is outside git: a timeout, or a git too old for
 // --path-format); false when dir is outside git or git is missing.
 func MainWorktree(dir string) (string, bool) {
+	main, inGit, _ := mainWorktree(dir)
+	return main, inGit
+}
+
+// mainWorktree is MainWorktree that also returns git's failure when it
+// failed in a way that does not say dir is outside git (a timeout, say).
+func mainWorktree(dir string) (main string, inGit bool, err error) {
 	out, err := runGit(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	switch {
 	case errors.Is(err, exec.ErrNotFound) || notARepository(err):
-		return "", false
+		return "", false, nil
 	case err != nil:
-		return "", true
+		return "", true, err
 	}
 	common := strings.TrimSpace(string(out))
 	if strings.HasPrefix(common, "--path-format") {
 		// git before 2.31 echoes an option it does not know: dir may be in a
 		// repository nested in a trusted folder, so only its own entry counts.
-		return "", true
+		return "", true, nil
 	}
 	if common == "" {
-		return "", true
+		return "", true, nil
 	}
 	if !filepath.IsAbs(common) {
 		common = filepath.Join(dir, common)
@@ -221,7 +242,7 @@ func MainWorktree(dir string) (string, bool) {
 	}
 	common = filepath.Clean(common)
 	if filepath.Base(common) != ".git" {
-		return "", true
+		return "", true, nil
 	}
-	return filepath.Dir(common), true
+	return filepath.Dir(common), true, nil
 }

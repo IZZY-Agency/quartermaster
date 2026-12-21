@@ -240,7 +240,16 @@ sonnet/low. The usage comes from the status-line wrapper (`qm statusline`); a
 limit file older than an hour counts as unknown, and nothing is shifted.
 
 **Launch profile.** `qm spawn worker` starts the worker with `--model` and
-`--effort` from the decision; `--autocompact` set to 250,000 tokens for Sonnet
+`--effort` from the decision. The model is passed by its name (`opus`,
+`sonnet`, `fable`, `haiku`), which Claude Code resolves to its current version
+of that model, so a new version reaches workers and Claude reviewers when you
+update Claude Code, with no new qm. To hold a name on one version, for a
+measurement say, pin it in the config: `"models": {"opus": "claude-opus-5-5"}`.
+The decision line then says so, the pin is kept in the worker's launch profile
+(`qm up` restores it on the same model), and `qm status` lists what each name
+gets. A `models` that is wrong (a key that is no model name, a value that is
+no model id) stops `qm spawn worker`, `qm spawn review`, `qm route worker`
+and `qm route review` with the reason. It also sets `--autocompact` to 250,000 tokens for Sonnet
 and 400,000 for Opus and Fable (`worker_window`); `--strict-mcp-config`
 with one `--mcp-config` per file it is given: the repository's `project_mcp`
 file and the servers named with `--mcp` (default none; a worker given an
@@ -731,6 +740,7 @@ worker, without permission prompts.
 | `worker.quiet` | `true` | whether a worker `qm spawn worker` starts in agterm is quiet (no status glyph, count or banner on its row; see [Launch profile](#workers)) unless it is spawned `--attended`; `false` makes every worker attended unless it is spawned `--quiet`. A worker recorded before the choice existed follows it when `qm up` restores it |
 | `worker.handoff_warning` | `true` | whether `qm spawn worker` and `qm route worker` warn, in one line, when a worker is likely to hand off to a successor (see [Workers](#workers)) and the decision log records it; `false` says and records nothing |
 | `worker_window` | `{"sonnet": 250000, "opus": 400000, "fable": 400000}` | each worker model's auto-compact window, in tokens |
+| `models` | `{}` | the model id a routing name is pinned to, for workers and Claude reviewers: `{"opus": "claude-opus-5-5"}`. A name left out is passed as it is, and Claude Code resolves it to its current version |
 | `typesafe_api_key` | unset | the TypeSafe key; the `TYPESAFE_API_KEY` environment variable wins, and `qm init` never stores a key it read from there |
 | `launcher` | `"auto"` | `auto`, `agterm` or `tmux` |
 | `notify` | `[]` | a command that receives a message as its last argument (as `<title>: <text>`) when a rule softens or `qm watch` reports a worker (its name and state, never a path); no shell is used |
@@ -798,6 +808,7 @@ worktree is a project of its own).
 qm up              # first run: start the coordinator; later runs: restore
 qm up --dry-run    # print the plan, change nothing
 qm up --full       # resume every unfinished session in full
+qm up --all        # list the finished workers in the plan too
 qm up --adopt      # first run: take over the sessions already running here
 qm up --here       # start the coordinator in this tab, after the workers
 qm up done NAME    # mark a worker finished (never restored) and close its tab; --keep-open leaves it
@@ -903,7 +914,7 @@ session, the first row that matches wins:
 | Session | What qm up does |
 |---|---|
 | still running | leave it alone (never a second copy of a live session) |
-| worker finished (marked done, branch merged or closed, worktree gone) | skip |
+| worker finished (marked done, branch merged or closed, worktree gone) | skip; the plan counts such workers in one line and does not list them (`--all` lists them), and qm up logs no record of them |
 | folder not trusted by Claude Code, or unknown | skip, and say what to do |
 | transcript missing (or unreadable) | start fresh from the handoff note (worker) or the summary (coordinator); a worker with no handoff note is skipped |
 | `--full` | resume in full |

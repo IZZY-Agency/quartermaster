@@ -57,7 +57,7 @@ func TestSpawnWorkerDryRun(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errb.String())
 	}
-	for _, want := range []string{"sonnet/low (row ", "launcher: none found: no launcher", "#!/bin/sh\n", "--model claude-sonnet-5-5 --effort low"} {
+	for _, want := range []string{"sonnet/low (row ", "launcher: none found: no launcher", "#!/bin/sh\n", "--model sonnet --effort low"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}

@@ -2,6 +2,7 @@ package up
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/IZZY-Agency/quartermaster/internal/policy"
@@ -41,6 +42,13 @@ type Step struct {
 	// MaybeLive: it was not seen running, but not all running sessions were
 	// known, so it may run (qm down does not record it as closed for that).
 	MaybeLive bool
+}
+
+// Finished says whether s skips a worker that is finished (row 2). Such a
+// worker is skipped at every qm up from then on, so the plan does not list
+// it and qm up does not log it each time.
+func (s Step) Finished() bool {
+	return s.Role == RoleWorker && s.Action == Skip && strings.HasPrefix(s.Why, WhyFinished)
 }
 
 // Decide applies the restore table of spec 6 to c: the first matching row

@@ -98,7 +98,7 @@ func TestSpawnReviewWaitAndRounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	if lines := strings.Split(strings.TrimSpace(string(args)), "\n"); len(lines) != 2 ||
-		!strings.Contains(lines[0], "--model claude-sonnet-5-5 --effort high") || !strings.Contains(lines[1], "--model claude-sonnet-5-5 --effort medium") {
+		!strings.Contains(lines[0], "--model sonnet --effort high") || !strings.Contains(lines[1], "--model sonnet --effort medium") {
 		t.Errorf("claude runs:\n%s\nwant sonnet/high then sonnet/medium", args)
 	}
 }

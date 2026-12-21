@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // rate is dollars per million tokens: input, output, cache read, cache write.
@@ -366,27 +367,76 @@ func (c Claude) NamesByID() map[string]string {
 
 // TranscriptPath finds the transcript of a Claude session id, or "". An id
 // that holds a path separator or a glob character is not one: as a pattern
-// it would find another session's transcript.
+// it would find another session's transcript. When several project folders
+// hold the id, it is the path that sorts first.
+//
+// It lists the projects folder once and asks each folder in it for the one
+// file. A pattern (filepath.Glob) reads every folder in full for every id:
+// with hundreds of folders and of sessions, qm up took half a minute.
 func (c Claude) TranscriptPath(sessionID string) (string, error) {
-	if sessionID == "" || strings.ContainsAny(sessionID, `/\*?[]`) {
+	if !plainID(sessionID) {
 		return "", nil
 	}
-	m, err := filepath.Glob(filepath.Join(c.Dir, "projects", "*", sessionID+".jsonl"))
-	if err != nil || len(m) == 0 {
-		return "", err
+	root := filepath.Join(c.Dir, "projects")
+	dirs, _ := os.ReadDir(root) // unreadable counts as missing, as with a pattern
+	best := ""
+	for _, d := range dirs {
+		p := filepath.Join(root, d.Name(), sessionID+".jsonl")
+		if _, err := os.Lstat(p); err == nil && (best == "" || p < best) {
+			best = p
+		}
 	}
-	sort.Strings(m)
-	return m[0], nil
+	return best, nil
 }
 
-// AllTranscripts lists every transcript under the projects folder.
-func (c Claude) AllTranscripts() ([]string, error) {
-	m, err := filepath.Glob(filepath.Join(c.Dir, "projects", "*", "*.jsonl"))
-	if err != nil {
-		return nil, err
+// plainID says whether id can name a transcript file: not empty, and no path
+// separator or glob character.
+func plainID(id string) bool {
+	return id != "" && !strings.ContainsAny(id, `/\*?[]`)
+}
+
+// TranscriptIndex returns a lookup that answers as TranscriptPath does, from
+// one listing of every project folder, made at its first call. It is for a
+// command that asks about many sessions in one run (qm up, qm down): a
+// transcript written after that listing is not in it.
+func (c Claude) TranscriptIndex() func(sessionID string) (string, error) {
+	var once sync.Once
+	var byID map[string]string
+	return func(sessionID string) (string, error) {
+		if !plainID(sessionID) {
+			return "", nil
+		}
+		once.Do(func() {
+			all, _ := c.AllTranscripts() // sorted: the first path of an id is the one that sorts first
+			byID = make(map[string]string, len(all))
+			for _, p := range all {
+				id := strings.TrimSuffix(filepath.Base(p), ".jsonl")
+				if _, ok := byID[id]; !ok {
+					byID[id] = p
+				}
+			}
+		})
+		return byID[sessionID], nil
 	}
-	sort.Strings(m)
-	return m, nil
+}
+
+// AllTranscripts lists every transcript under the projects folder, sorted.
+// The folder is read as a literal path, never as a pattern: its name may
+// hold any character (CLAUDE_CONFIG_DIR). What cannot be read holds none.
+func (c Claude) AllTranscripts() ([]string, error) {
+	root := filepath.Join(c.Dir, "projects")
+	dirs, _ := os.ReadDir(root)
+	var out []string
+	for _, d := range dirs {
+		files, _ := os.ReadDir(filepath.Join(root, d.Name()))
+		for _, f := range files {
+			if strings.HasSuffix(f.Name(), ".jsonl") {
+				out = append(out, filepath.Join(root, d.Name(), f.Name()))
+			}
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // TitleIndex maps each session name a transcript gives itself (the

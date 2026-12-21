@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -310,6 +311,43 @@ func TestTrustedGitFailures(t *testing.T) {
 			t.Errorf("%s: Trusted = %v, want %v", tc.name, got, tc.want)
 		}
 		runGit = old
+	}
+}
+
+// Check is Trusted that also says when git did not answer: the folder then
+// counts as not trusted, and a caller that keeps answers does not keep this
+// one.
+func TestTrustCheckSaysWhenGitDidNotAnswer(t *testing.T) {
+	f, root := claudeJSON(t)
+	tr, err := ReadTrust(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := filepath.Join(root, "trusted")
+	linked := filepath.Join(root, "elsewhere", "wt")
+	old := runGit
+	defer func() { runGit = old }()
+
+	runGit = func(string, ...string) ([]byte, error) { return nil, fmt.Errorf("git: %w", context.DeadlineExceeded) }
+	if ok, err := tr.Check(linked); ok || err == nil || !strings.Contains(err.Error(), "git") {
+		t.Errorf("git timed out: Check = %v, %v; want false and the error", ok, err)
+	}
+	if tr.Trusted(linked) {
+		t.Error("git timed out: Trusted = true")
+	}
+	// The folder's own entry needs no git.
+	if ok, err := tr.Check(main); !ok || err != nil {
+		t.Errorf("own entry: Check = %v, %v", ok, err)
+	}
+	// Git answers: the linked worktree inherits, with no error.
+	runGit = func(string, ...string) ([]byte, error) { return []byte(filepath.Join(main, ".git") + "\n"), nil }
+	if ok, err := tr.Check(linked); !ok || err != nil {
+		t.Errorf("git answered: Check = %v, %v", ok, err)
+	}
+	// Outside git is an answer, not a failure.
+	runGit = func(string, ...string) ([]byte, error) { return nil, errors.New("fatal: not a git repository") }
+	if ok, err := tr.Check(linked); ok || err != nil {
+		t.Errorf("outside git: Check = %v, %v", ok, err)
 	}
 }
 

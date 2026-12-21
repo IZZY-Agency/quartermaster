@@ -166,7 +166,7 @@ func newReview(r reviewRequest, stdout, stderr io.Writer) error {
 	if err != nil {
 		printLine(stderr, "qm spawn review: note: project not read (%v); the reviewer's problems will not be tied to it", err)
 	}
-	job := spawn.ReviewJob{Repo: in.Repo, Decision: d, Record: rec, UpProject: upID}
+	job := spawn.ReviewJob{Repo: in.Repo, Decision: d, Record: rec, UpProject: upID, Models: deps.models}
 	dir, err := spawn.NewReviewJob(job, []byte(in.Prompt), change)
 	if err != nil {
 		return err

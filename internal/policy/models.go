@@ -1,10 +1,7 @@
 package policy
 
-// ModelIDs maps the model names routing uses (sonnet, opus, fable, haiku) to
-// the Claude model ids passed to claude --model.
-var ModelIDs = map[string]string{
-	"sonnet": "claude-sonnet-5-5",
-	"opus":   "claude-opus-5-5",
-	"fable":  "claude-fable-5-2",
-	"haiku":  "claude-haiku-5-5",
-}
+// ModelNames are the model names routing uses, sorted. qm passes a name to
+// claude --model as it is: Claude Code resolves it to the current version of
+// that model, so a new version needs no new qm. The config's models pins a
+// name to one model id.
+var ModelNames = []string{"fable", "haiku", "opus", "sonnet"}

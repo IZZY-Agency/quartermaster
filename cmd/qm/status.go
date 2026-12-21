@@ -20,6 +20,7 @@ import (
 	"github.com/IZZY-Agency/quartermaster/internal/limits"
 	"github.com/IZZY-Agency/quartermaster/internal/paths"
 	"github.com/IZZY-Agency/quartermaster/internal/plain"
+	"github.com/IZZY-Agency/quartermaster/internal/policy"
 	"github.com/IZZY-Agency/quartermaster/internal/providers"
 	"github.com/IZZY-Agency/quartermaster/internal/setup"
 	"github.com/IZZY-Agency/quartermaster/internal/watch"
@@ -34,6 +35,11 @@ type statusReport struct {
 	Providers    []providers.Status `json:"providers"`
 	Rules        map[string]string  `json:"rules"`
 	WorkerWindow map[string]int     `json:"worker_window"`
+	// Models is what a worker or a Claude reviewer on each routing name gets
+	// as --model: the name, or the id the config's models pins it to.
+	Models map[string]string `json:"models"`
+	// ModelsError says why the config's models is not usable ("" when it is).
+	ModelsError string `json:"models_error,omitempty"`
 	// Handoff says at which share of its window a worker is told to hand
 	// off, and why when the config's value is not usable.
 	Handoff string `json:"handoff"`
@@ -123,11 +129,24 @@ func buildStatus(ctx context.Context, cfg config.Config) statusReport {
 		Providers:    providers.DetectWithCodex(ctx, cfg, os.Getenv, exec.LookPath, codex, codexErr),
 		Rules:        map[string]string{},
 		WorkerWindow: cfg.WorkerWindow,
+		Models:       map[string]string{},
 		Handoff:      handoffLine(cfg),
 		Codex:        codex,
 	}
 	if codexErr != nil {
 		r.CodexError = codexErr.Error()
+	}
+	// With a models that is not usable nothing starts, so the names stand
+	// alone and the value that is wrong shows only in the error, quoted.
+	modelsErr := cfg.ValidateModels()
+	for _, n := range policy.ModelNames {
+		r.Models[n] = n
+		if modelsErr == nil {
+			r.Models[n] = cfg.ModelID(n)
+		}
+	}
+	if modelsErr != nil {
+		r.ModelsError = modelsErr.Error()
 	}
 	for _, n := range hooks.Names() {
 		r.Rules[n] = cfg.Rule(n)
@@ -193,6 +212,20 @@ func writeStatus(w io.Writer, r statusReport) {
 	p("Rules:\n")
 	for _, n := range sortedKeys(r.Rules) {
 		p("  %-17s %s\n", n, r.Rules[n])
+	}
+
+	p("Models:\n")
+	var ms []string
+	for _, n := range sortedKeys(r.Models) {
+		if id := r.Models[n]; id != n {
+			ms = append(ms, fmt.Sprintf("%s pinned to %s", n, id))
+		} else {
+			ms = append(ms, n)
+		}
+	}
+	p("  workers and Claude reviewers: %s (a name is Claude Code's current version of it; the config's models pins one)\n", strings.Join(ms, ", "))
+	if r.ModelsError != "" {
+		p("  not usable, so no worker or review starts: %s\n", r.ModelsError)
 	}
 
 	p("Compact windows:\n")

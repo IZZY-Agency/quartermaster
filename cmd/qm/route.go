@@ -310,6 +310,9 @@ type routingDeps struct {
 	// workerQuiet is worker.quiet: whether a worker is quiet unless it is
 	// spawned --attended.
 	workerQuiet bool
+	// models is the config's models, checked (ValidateModels): what a
+	// review job carries to its runner.
+	models map[string]string
 }
 
 // attended is the attended choice of a worker: flag (--attended true,
@@ -370,6 +373,9 @@ func routeDeps() (routingDeps, error) {
 	if err != nil {
 		return routingDeps{}, err
 	}
+	if err := cfg.ValidateModels(); err != nil {
+		return routingDeps{}, err
+	}
 	gate := privacy.New(privacy.Options{
 		Helper:     privacy.FindHelper(),
 		Gitleaks:   privacy.FindGitleaks(),
@@ -378,12 +384,12 @@ func routeDeps() (routingDeps, error) {
 	})
 	if p := os.Getenv(fakeJevEnv); p != "" {
 		ask, err := loadFakeJev(p)
-		return routingDeps{ask: ask, gate: gate, fake: true, codexUsageRead: cfg.CodexUsageRead(), workerQuiet: cfg.WorkerQuiet()}, err
+		return routingDeps{ask: ask, gate: gate, fake: true, codexUsageRead: cfg.CodexUsageRead(), workerQuiet: cfg.WorkerQuiet(), models: cfg.Models}, err
 	}
 	if c := typesafe.New(cfg.Key()); c != nil {
-		return routingDeps{ask: c, gate: gate, codexUsageRead: cfg.CodexUsageRead(), workerQuiet: cfg.WorkerQuiet()}, nil
+		return routingDeps{ask: c, gate: gate, codexUsageRead: cfg.CodexUsageRead(), workerQuiet: cfg.WorkerQuiet(), models: cfg.Models}, nil
 	}
-	return routingDeps{gate: gate, codexUsageRead: cfg.CodexUsageRead(), workerQuiet: cfg.WorkerQuiet()}, nil
+	return routingDeps{gate: gate, codexUsageRead: cfg.CodexUsageRead(), workerQuiet: cfg.WorkerQuiet(), models: cfg.Models}, nil
 }
 
 // claudeState is the Claude limit state; one that cannot be read is

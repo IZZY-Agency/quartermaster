@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/IZZY-Agency/quartermaster/internal/config"
 	"github.com/IZZY-Agency/quartermaster/internal/declog"
 	"github.com/IZZY-Agency/quartermaster/internal/limits"
 	"github.com/IZZY-Agency/quartermaster/internal/paths"
@@ -72,6 +73,10 @@ type ReviewJob struct {
 	// "" for none: the problems the reviewer reports are tied to it, so the
 	// project's watch tells the coordinator.
 	UpProject string `json:"up_project,omitempty"`
+	// Models are the config's model pins when the review was queued, after
+	// its check (config.ValidateModels): the runner, which starts later and
+	// detached, uses these and reads no config for them.
+	Models map[string]string `json:"models,omitempty"`
 }
 
 // Finding is one review finding.
@@ -251,10 +256,11 @@ const reviewerSettings = `{"enabledPlugins":{"qm-coordinator@quartermaster":fals
 // which holds the change files and lies outside the repository, readable even
 // where Claude Code blocks file reads outside the working directory. The
 // prompt goes on stdin.
-func ClaudeArgs(t route.Tier, dir string) ([]string, error) {
-	id, ok := policy.ModelIDs[t.Model]
-	if !ok {
-		return nil, fmt.Errorf("no Claude model id for %q", t.Model)
+// id is what goes to --model: the tier's model name, which Claude Code
+// resolves to its current version, or the id the config pins it to.
+func ClaudeArgs(t route.Tier, id, dir string) ([]string, error) {
+	if !slices.Contains(policy.ModelNames, t.Model) || id == "" {
+		return nil, fmt.Errorf("no Claude model for %q", t.Model)
 	}
 	return []string{"-p", "--model", id, "--effort", t.Effort, "--output-format", "json",
 		"--settings", reviewerSettings, "--permission-mode", "dontAsk",
@@ -270,6 +276,20 @@ type ReviewRunner struct {
 	Codex     string
 	Claude    string
 	CodexRead limits.CodexRead
+	// Models are the model ids routing's names are pinned to
+	// (config.Config.Models); a name it lacks is passed as it is. Run takes
+	// them from the job, which holds those of the config that was checked
+	// when the review was queued.
+	Models map[string]string
+}
+
+// modelID is what a Claude reviewer on the routing name gets as --model. A
+// pin that is no model id (the job is read back from disk) is not passed on.
+func (r ReviewRunner) modelID(name string) string {
+	if id := r.Models[name]; config.ValidModelID(id) {
+		return id
+	}
+	return name
 }
 
 // Run runs the job in dir to its end: on Codex when the decision has a Codex
@@ -291,6 +311,7 @@ func (r ReviewRunner) Run(ctx context.Context, dir string) error {
 	if err != nil {
 		return r.fail(dir, job, fmt.Errorf("read job: %w", err))
 	}
+	r.Models = job.Models
 	log, err := os.OpenFile(filepath.Join(dir, logFile), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
 		return r.fail(dir, job, err)
@@ -582,7 +603,7 @@ func (r ReviewRunner) runClaude(ctx context.Context, dir, repo string, t route.T
 	if err := reviewin.Check(dir); err != nil {
 		return Findings{}, err
 	}
-	args, err := ClaudeArgs(t, dir)
+	args, err := ClaudeArgs(t, r.modelID(t.Model), dir)
 	if err != nil {
 		return Findings{}, err
 	}

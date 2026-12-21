@@ -52,12 +52,20 @@ func Starts(steps []Step) int {
 
 // Render is the plan of spec 6: one row per session (role, name, session id
 // prefix, branch, last activity, context, action, reason), then the totals.
-func Render(steps []Step, now time.Time) string {
+// The finished workers (Step.Finished) are counted and not listed, since a
+// project that ran for weeks has hundreds of them; all lists them too.
+func Render(steps []Step, now time.Time, all bool) string {
 	var b strings.Builder
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "ROLE\tNAME\tSESSION\tBRANCH\tLAST\tCONTEXT\tACTION\tREASON")
-	var warm, cold, fresh, leave, skip, coldTokens int
+	var warm, cold, fresh, leave, skip, finished, coldTokens int
 	for _, s := range steps {
+		if s.Finished() {
+			finished++
+			if !all {
+				continue
+			}
+		}
 		last, ctxk := "-", "-"
 		if !s.Last.At.IsZero() {
 			last, ctxk = ago(now.Sub(s.Last.At)), kTokens(s.Last.Context)
@@ -78,12 +86,24 @@ func Render(steps []Step, now time.Time) string {
 		case Leave:
 			leave++
 		case Skip:
-			skip++
+			if !s.Finished() {
+				skip++
+			}
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Role, oneLine(s.Name), prefix(s.SessionID), orDash(oneLine(s.Branch)), last, ctxk, action, oneLine(s.Why))
 	}
 	_ = tw.Flush()
-	fmt.Fprintf(&b, "resume warm %d, resume cold %d (%s tokens written to cache), start fresh %d, leave %d, skip %d\n", warm, cold, kTokensUp(coldTokens), fresh, leave, skip)
+	fmt.Fprintf(&b, "resume warm %d, resume cold %d (%s tokens written to cache), start fresh %d, leave %d, skip %d", warm, cold, kTokensUp(coldTokens), fresh, leave, skip)
+	switch {
+	case finished == 0:
+		b.WriteString("\n")
+	case all:
+		fmt.Fprintf(&b, ", finished %d\n", finished)
+	case finished == 1:
+		b.WriteString("\n1 finished worker not shown (qm up --all lists it)\n")
+	default:
+		fmt.Fprintf(&b, "\n%d finished workers not shown (qm up --all lists them)\n", finished)
+	}
 	return b.String()
 }
 

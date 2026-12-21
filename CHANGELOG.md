@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.7.1
+
+- **`qm up` and `qm down` answer in seconds in a project with hundreds of
+  finished workers.** They took about half a minute before they printed
+  anything: the plan searched every Claude Code project folder for each
+  worker's transcript, and asked git for the branch and the trust of the
+  same few folders once per worker. Each is now asked once.
+- **The plan of `qm up` no longer lists finished workers.** One line counts
+  them ("787 finished workers not shown"), and `qm up --all` lists them.
+  `qm up` also stops writing a record to the decision log for each finished
+  worker at every run.
+- **Workers and reviewers follow Claude Code's current model.** qm passes
+  the model by its name (`opus`, `sonnet`, `fable`, `haiku`), which Claude
+  Code resolves to its current version, so a new model reaches workers and
+  Claude reviewers when you update Claude Code. Until now qm passed fixed
+  ids and stayed on Opus 5.5 and Sonnet 5.5. A worker started before this
+  release is resumed on the current version too.
+- **`models` pins a model to one version.** To hold a name on one version,
+  for a measurement say, set `"models": {"opus": "claude-opus-5-5"}` in the
+  config. The decision says so, `qm up` restores the worker on the same
+  model, and `qm status` lists what each name gets. A `models` that is
+  wrong starts no worker and no review, and says why.
+- **Changed: an explicit `--fallback-model` with a model id.** Only the
+  model's name there is read as the coordinator's own model. An id of the
+  same model leaves the coordinator's `--model` in place, with a note:
+  when it is the version the name stands for, claude refuses to start.
+
 ## 0.7.0
 
 - **A worker you asked for puts its questions on the question list.** An

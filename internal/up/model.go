@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/IZZY-Agency/quartermaster/internal/policy"
 	"github.com/IZZY-Agency/quartermaster/internal/route"
 )
 
@@ -53,6 +52,8 @@ func FreshModel(args []string, d Deps) ModelChoice {
 		case hasFallback:
 			if namesModel(fallback, c.Model) {
 				c.Model = ""
+			} else if id := idOfModel(fallback, c.Model); id != "" {
+				notes = append(notes, fmt.Sprintf("the fallback names %s: if that is the version %s stands for, claude refuses to start; name it %s", id, c.Model, c.Model))
 			}
 		case c.Model != "":
 			notes = append(notes, nonEmpty(d.Model.FallbackNote)...)
@@ -174,12 +175,24 @@ func explicitModel(args []string) bool {
 }
 
 // namesModel says whether list, a --fallback-model value (comma separated),
-// names model, by routing's name or its Claude model id.
+// names model by routing's name. A model id in the list is not read as the
+// model: qm does not know which version the name stands for, and an older
+// version of it there must not take the coordinator's model away.
 func namesModel(list, model string) bool {
 	return model != "" && slices.ContainsFunc(strings.Split(list, ","), func(m string) bool {
-		m = strings.TrimSpace(m)
-		return m == model || m == policy.ModelIDs[model]
+		return strings.TrimSpace(m) == model
 	})
+}
+
+// idOfModel is the first entry of list that is a Claude model id of model
+// (claude-fable-5-2 for fable), "" for none.
+func idOfModel(list, model string) string {
+	for _, m := range strings.Split(list, ",") {
+		if m = strings.TrimSpace(m); model != "" && strings.Contains(m, "claude-"+model+"-") {
+			return m
+		}
+	}
+	return ""
 }
 
 // ReplaceClaudeArgs makes args the coordinator's own claude arguments. Ones

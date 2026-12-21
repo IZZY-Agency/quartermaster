@@ -121,6 +121,29 @@ func TestCodexArgs(t *testing.T) {
 	}
 }
 
+// A Claude reviewer gets the routing name, or the id the config pins it to.
+func TestClaudeReviewerModel(t *testing.T) {
+	model := func(args []string) string { return args[slices.Index(args, "--model")+1] }
+	tier := route.Tier{Model: "sonnet", Effort: "high"}
+	args, err := ClaudeArgs(tier, ReviewRunner{}.modelID("sonnet"), "/job")
+	if err != nil || model(args) != "sonnet" {
+		t.Errorf("no pin: %q, %v", args, err)
+	}
+	if (ReviewRunner{Models: map[string]string{"sonnet": "--"}}).modelID("sonnet") != "sonnet" {
+		t.Error("a pin that is no model id was passed on")
+	}
+	r := ReviewRunner{Models: map[string]string{"sonnet": "claude-sonnet-5-5"}}
+	if args, err = ClaudeArgs(tier, r.modelID("sonnet"), "/job"); err != nil || model(args) != "claude-sonnet-5-5" {
+		t.Errorf("pinned: %q, %v", args, err)
+	}
+	if r.modelID("opus") != "opus" {
+		t.Errorf("a name with no pin = %q", r.modelID("opus"))
+	}
+	if _, err = ClaudeArgs(route.Tier{Model: "gpt", Effort: "high"}, "gpt", "/job"); err == nil {
+		t.Error("a tier that is no Claude model was accepted")
+	}
+}
+
 func TestLimitErrorFallsBackToClaude(t *testing.T) {
 	reviewHermetic(t)
 	d := reviewDecision(t, 2, limits.CodexState{Available: true})
@@ -143,8 +166,8 @@ func TestLimitErrorFallsBackToClaude(t *testing.T) {
 		t.Errorf("Codex state after the limit error: %+v, want unavailable until 2099", st)
 	}
 	args := readArgs(t, out)
-	if i := slices.Index(args, "--model"); i < 0 || args[i+1] != "claude-sonnet-5-5" {
-		t.Errorf("claude args %q lack --model claude-sonnet-5-5", args)
+	if i := slices.Index(args, "--model"); i < 0 || args[i+1] != "sonnet" {
+		t.Errorf("claude args %q lack --model sonnet", args)
 	}
 	if i := slices.Index(args, "--effort"); i < 0 || args[i+1] != "medium" {
 		t.Errorf("claude args %q lack --effort medium", args)
