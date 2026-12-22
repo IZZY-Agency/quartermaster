@@ -1878,7 +1878,7 @@ func (ap *AdoptPlan) logRecords(d AdoptDeps) error {
 	}
 	log := func(c AdoptCandidate, name, detail string) error {
 		r := route.Record{
-			Time: now, Kind: "up", Project: ap.Project.Root, UpProject: ap.Project.ID, Action: "adopt",
+			Time: now, Kind: "up", Project: ap.Project.Root, UpProject: ap.Project.ID, Action: route.AdoptAction,
 			ClaudeSession: c.SessionID, Name: name, Cwd: c.Cwd, Branch: c.Branch, Detail: detail,
 		}
 		if err := d.Log(r); err != nil {
@@ -1887,7 +1887,7 @@ func (ap *AdoptPlan) logRecords(d AdoptDeps) error {
 		return nil
 	}
 	if !ap.Later {
-		if err := log(ap.Coordinator, ap.Project.Coordinator.Name, "coordinator"); err != nil {
+		if err := log(ap.Coordinator, ap.Project.Coordinator.Name, route.CoordinatorRole); err != nil {
 			return err
 		}
 	}

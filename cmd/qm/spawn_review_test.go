@@ -20,6 +20,31 @@ import (
 	"github.com/IZZY-Agency/quartermaster/internal/spawn"
 )
 
+// The record of a review names the pull request under review, and when the
+// review started, to the fraction of a second.
+func TestSpawnReviewRecordsThePullRequest(t *testing.T) {
+	spawnHermetic(t, oneP1)
+	repo := routeRepo(t)
+	bin := t.TempDir()
+	gh := "#!/bin/sh\nprintf '{\"number\":4,\"title\":\"T\",\"state\":\"OPEN\",\"headRefOid\":\"%s\",\"url\":\"https://github.com/o/r/pull/4\"}' \"$(git rev-parse HEAD)\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	prompt := routeFile(t, t.TempDir(), "prompt.md", "Check the notes file.\n")
+	before := time.Now()
+	if code, _, errOut := spawnRun(t, "--prompt", prompt, "--base", "main", "--repo", repo, "--wait"); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+	recs := routeLogged(t)
+	if len(recs) != 1 || recs[0].PRURL != "https://github.com/o/r/pull/4" {
+		t.Fatalf("records %+v, want the pull request's address", recs)
+	}
+	if s := recs[0].Started; s.Before(before) || s.After(recs[0].Time) {
+		t.Errorf("started %v, want from %v to the record's time %v", s, before, recs[0].Time)
+	}
+}
+
 // spawnHermetic is routeHermetic plus a fake claude that replies with
 // result and appends its arguments to the returned file, and reviews run in
 // this process instead of in the background.
@@ -45,6 +70,9 @@ func spawnHermetic(t *testing.T, result string) (argsFile string) {
 		return nil, nil
 	}
 	t.Cleanup(func() { claudeLook, startReview = oldLook, oldStart })
+	oldCaller := sessionOfCaller
+	sessionOfCaller = func() string { return "s-caller" } // not the session the tests run in
+	t.Cleanup(func() { sessionOfCaller = oldCaller })
 	return argsFile
 }
 
@@ -83,8 +111,8 @@ func TestSpawnReviewWaitAndRounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, r := range recs {
-		if r.Kind != "review" || r.Project != top || r.Branch != "feature" || r.Round != i+1 {
-			t.Errorf("record %d: kind %q project %q branch %q round %d", i, r.Kind, r.Project, r.Branch, r.Round)
+		if r.Kind != "review" || r.Project != top || r.Branch != "feature" || r.Round != i+1 || r.Session != "s-caller" {
+			t.Errorf("record %d: kind %q project %q branch %q round %d session %q", i, r.Kind, r.Project, r.Branch, r.Round, r.Session)
 		}
 		if want := `{"verdict":"not-mergeable","p1":1,"p2":0,"p3":0}`; r.Detail != want {
 			t.Errorf("record %d detail %q, want %s", i, r.Detail, want)
@@ -465,5 +493,66 @@ func testChange() *reviewin.Change {
 	return &reviewin.Change{
 		Summary: reviewin.Summary{Spec: "main...HEAD", Mode: "...", Left: "1111", Right: "2222", Head: "2222"},
 		Files:   []reviewin.File{{Name: "change.diff", Data: []byte("diff\n")}, {Name: "commits.txt", Data: []byte("commit 2222\n")}, {Name: "files.txt", Data: []byte("added\tremoved\tpath\n")}},
+	}
+}
+
+// A range that ends off the checkout's branch is said on the record: qm report
+// does not place that review by the branch. The record keeps the branch, so the
+// round limit counts it as before.
+func TestSpawnReviewOfARangeOffTheBranch(t *testing.T) {
+	spawnHermetic(t, oneP1)
+	repo := routeRepo(t)
+	routeGit(t, repo, "checkout", "-q", "-b", "other", "main")
+	routeFile(t, repo, "other.txt", "one\n")
+	routeGit(t, repo, "add", ".")
+	routeGit(t, repo, "commit", "-q", "-m", "other work")
+	routeGit(t, repo, "checkout", "-q", "feature")
+	routeFile(t, repo, "more.txt", "more\n")
+	routeGit(t, repo, "add", ".")
+	routeGit(t, repo, "commit", "-q", "-m", "third")
+	prompt := routeFile(t, t.TempDir(), "prompt.md", "Check the change.\n")
+	for i, c := range []struct {
+		diff string
+		off  bool
+	}{
+		{"", false},             // the branch's head ends it
+		{"main..HEAD~1", false}, // an ancestor of the head
+		{"main..other", true},
+	} {
+		args := []string{"--prompt", prompt, "--base", "main", "--repo", repo, "--wait"}
+		if c.diff != "" {
+			args = append(args, "--diff", c.diff)
+		}
+		if code, _, errOut := spawnRun(t, args...); code != 0 {
+			t.Fatalf("%q: exit %d, stderr %q", c.diff, code, errOut)
+		}
+		recs := routeLogged(t)
+		if r := recs[len(recs)-1]; r.Branch != "feature" || r.OffBranch != c.off {
+			t.Errorf("%q: branch %q, off it %v; want feature, %v", c.diff, r.Branch, r.OffBranch, c.off)
+		}
+		rounds, err := reviewin.LimitRounds(recs[len(recs)-1].Project, "feature")
+		if err != nil || rounds.Limited != i+2 {
+			t.Errorf("%q: the next round is %d, %v; want %d", c.diff, rounds.Limited, err, i+2)
+		}
+	}
+}
+
+// The start a review records is taken before the revisions are resolved: a
+// worker spawned on the branch from then on did not write what is reviewed.
+func TestSpawnReviewStartsBeforeTheRevisionsAreResolved(t *testing.T) {
+	spawnHermetic(t, oneP1)
+	repo := routeRepo(t)
+	var resolving time.Time
+	resolve := resolveReview
+	swap(t, &resolveReview, func(repo, base, diff, prompt string, round int) (route.ReviewInput, reviewin.Range, error) {
+		resolving = time.Now()
+		return resolve(repo, base, diff, prompt, round)
+	})
+	prompt := routeFile(t, t.TempDir(), "prompt.md", "Check the notes file.\n")
+	if code, _, errOut := spawnRun(t, "--prompt", prompt, "--base", "main", "--repo", repo, "--wait"); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+	if s := routeLogged(t)[0].Started; resolving.IsZero() || s.IsZero() || s.After(resolving) {
+		t.Errorf("started %v, resolving from %v; want the start first", s, resolving)
 	}
 }

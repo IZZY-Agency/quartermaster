@@ -13,7 +13,7 @@ import (
 func noPR(t *testing.T) {
 	t.Helper()
 	old := pullRequest
-	pullRequest = func(string, string) (string, string, bool) { return "", "", false }
+	pullRequest = func(string, string) (pullReq, bool) { return pullReq{}, false }
 	t.Cleanup(func() { pullRequest = old })
 }
 
@@ -63,18 +63,69 @@ func TestBuildChange(t *testing.T) {
 	}
 }
 
+// Whether a range ends off the branch is told against the head the range was
+// resolved at: a branch that moves on meanwhile changes nothing.
+func TestOffBranchAtTheResolvedHead(t *testing.T) {
+	old := pullRequest
+	t.Cleanup(func() { pullRequest = old })
+	pullRequest = func(string, string) (pullReq, bool) { return pullReq{}, false }
+	dir := repo(t)
+	head := revParse(t, dir, "HEAD")
+	gitRun(t, dir, "checkout", "-q", "-b", "other")
+	put(t, filepath.Join(dir, "other.txt"), []byte("other\n"))
+	gitRun(t, dir, "add", "other.txt")
+	gitRun(t, dir, "commit", "-q", "-m", "other work")
+	gitRun(t, dir, "checkout", "-q", "-b", "mine", head)
+	rng, err := ParseRange(dir, "main", "main..other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rng.Branch = "mine"
+	// The branch takes the range's end in after the range was resolved.
+	gitRun(t, dir, "merge", "-q", "--ff-only", "other")
+	if c, err := BuildChange(dir, rng); err != nil || !c.OffBranch {
+		t.Errorf("off the branch = %+v, %v; want true", c, err)
+	}
+}
+
+// The address recorded is the pull request's one form; one that carries more
+// than the page is not recorded.
+func TestPullRequestAddressRecorded(t *testing.T) {
+	old := pullRequest
+	t.Cleanup(func() { pullRequest = old })
+	dir := repo(t)
+	head := revParse(t, dir, "HEAD")
+	rng, _ := ParseRange(dir, "main", "")
+	rng.Branch = "work"
+	for in, want := range map[string]string{
+		"https://GitHub.com/O/R/pull/7/":                "https://github.com/o/r/pull/7",
+		"https://token" + "@" + "github.com/o/r/pull/7": "",
+		"https://github.com/o/r/pull/7?tab=files":       "",
+		"https://github.com/o/r/pull/7#discussion":      "",
+	} {
+		pullRequest = func(string, string) (pullReq, bool) { return pullReq{Head: head, URL: in}, true }
+		if c, err := BuildChange(dir, rng); err != nil || c.PRURL != want {
+			t.Errorf("%q: recorded %q, %v; want %q", in, c.PRURL, err, want)
+		}
+	}
+}
+
 func TestBuildChangeWithPullRequest(t *testing.T) {
 	old := pullRequest
 	t.Cleanup(func() { pullRequest = old })
 	dir := repo(t)
 	head := revParse(t, dir, "HEAD")
 	var asked string
-	pullRequest = func(_, branch string) (string, string, bool) {
+	pullRequest = func(_, branch string) (pullReq, bool) {
 		asked = branch
-		return "# #7 Title\n\nBody\n", head, true
+		return pullReq{Text: "# #7 Title\n\nBody\n", Head: head, URL: "https://github.com/o/r/pull/7"}, true
 	}
 	rng, _ := ParseRange(dir, "main", "")
 	rng.Branch = "work"
+	c, err := BuildChange(dir, rng)
+	if err != nil || c.PRURL != "https://github.com/o/r/pull/7" {
+		t.Errorf("pull request URL %+v, %v", c, err)
+	}
 	got, names := build(t, dir, rng)
 	if asked != "work" {
 		t.Errorf("asked gh for the pull request of %q, want the range's branch", asked)
@@ -102,6 +153,9 @@ func TestBuildChangeWithPullRequest(t *testing.T) {
 		rng.Branch = "work"
 		// head is the pull request's head: HEAD~1 now, which ends the first
 		// range but is not where the branch is.
+		if c, err := BuildChange(dir, rng); err != nil || (c.PRURL != "") != (spec != "") {
+			t.Errorf("%q: pull request URL %+v, %v", spec, c, err)
+		}
 		if _, names := build(t, dir, rng); slices.Contains(names, PRFile) != (spec != "") {
 			t.Errorf("%q: files %v, want pr.md only when the pull request's head ends the range", spec, names)
 		}
@@ -120,8 +174,8 @@ func revParse(t *testing.T, dir, rev string) string {
 
 func TestGhPullRequestWithoutGh(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	if s, _, ok := ghPullRequest(t.TempDir(), "work"); ok || s != "" {
-		t.Errorf("got %q, %v with no gh on PATH", s, ok)
+	if pr, ok := ghPullRequest(t.TempDir(), "work"); ok {
+		t.Errorf("got %+v with no gh on PATH", pr)
 	}
 }
 
@@ -136,28 +190,29 @@ func TestGhPullRequest(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	// gh is asked for the branch's pull request, by name.
 	script(`[ "$3" = work ] || exit 1
-printf '%s' '{"number":12,"title":"Fix it","body":"Why.\n","state":"OPEN","headRefOid":"abc"}'`)
-	if s, head, ok := ghPullRequest(t.TempDir(), "work"); !ok || s != "# #12 Fix it\n\nWhy.\n" || head != "abc" {
-		t.Errorf("open: %q, %q, %v", s, head, ok)
+printf '%s' '{"number":12,"title":"Fix it","body":"Why.\n","state":"OPEN","headRefOid":"abc","url":"https://github.com/o/r/pull/12"}'`)
+	want := pullReq{Text: "# #12 Fix it\n\nWhy.\n", Head: "abc", URL: "https://github.com/o/r/pull/12"}
+	if pr, ok := ghPullRequest(t.TempDir(), "work"); !ok || pr != want {
+		t.Errorf("open: %+v, %v", pr, ok)
 	}
 	for _, branch := range []string{"", "-x"} {
-		if _, _, ok := ghPullRequest(t.TempDir(), branch); ok {
+		if _, ok := ghPullRequest(t.TempDir(), branch); ok {
 			t.Errorf("branch %q was looked up", branch)
 		}
 	}
 	script(`echo '{"number":12,"title":"Fix it","body":"Why.","state":"MERGED"}'`)
-	if _, _, ok := ghPullRequest(t.TempDir(), "work"); ok {
+	if _, ok := ghPullRequest(t.TempDir(), "work"); ok {
 		t.Error("a merged pull request was taken")
 	}
 	// GH_REPO must not reach gh.
 	t.Setenv("GH_REPO", "owner/other")
 	script(`[ -z "$GH_REPO" ] || exit 1
 printf '%s' '{"number":3,"title":"T","body":"","state":"OPEN"}'`)
-	if _, _, ok := ghPullRequest(t.TempDir(), "work"); !ok {
+	if _, ok := ghPullRequest(t.TempDir(), "work"); !ok {
 		t.Error("GH_REPO reached gh")
 	}
 	script(`echo "no pull requests found" >&2; exit 1`)
-	if _, _, ok := ghPullRequest(t.TempDir(), "work"); ok {
+	if _, ok := ghPullRequest(t.TempDir(), "work"); ok {
 		t.Error("a gh error gave a pull request")
 	}
 }

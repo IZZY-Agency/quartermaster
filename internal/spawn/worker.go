@@ -55,6 +55,9 @@ type WorkerRequest struct {
 	// Attended: true (--attended) starts a worker the owner tends, false
 	// (--quiet) a quiet one; nil follows the config (worker.quiet).
 	Attended *bool
+	// Spawner is the session that ran qm spawn worker, logged as the Records'
+	// session; "" when not known.
+	Spawner string
 }
 
 // Deps is what Worker needs from outside the request.
@@ -343,7 +346,7 @@ func workerRecords(d route.Decision, req WorkerRequest, repo, branch string, rou
 	var recs []route.Record
 	if req.Type == "review" {
 		recs = append(recs, route.Record{
-			Time: now, Kind: "review", Project: repo, Branch: branch, Name: req.Name,
+			Time: now, Kind: "review", Project: repo, Branch: branch, Session: req.Spawner, Name: req.Name,
 			Round: round, Decision: &d,
 			Detail: fmt.Sprintf(`{"verdict":%q,"p1":0,"p2":0,"p3":0}`, SessionVerdict),
 		})
@@ -352,7 +355,7 @@ func workerRecords(d route.Decision, req WorkerRequest, repo, branch string, rou
 	return append(recs, route.Record{
 		Time: now, Kind: "worker", Project: repo, Branch: branch, Name: req.Name,
 		Cwd: req.Cwd, UpProject: req.UpProject, BaseName: req.BaseName,
-		ClaudeSession: sid, Type: req.Type, Size: req.Size,
+		ClaudeSession: sid, Session: req.Spawner, Type: req.Type, Size: req.Size,
 		Round: round, Override: req.ForceWhy, Decision: &d,
 	})
 }

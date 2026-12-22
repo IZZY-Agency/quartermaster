@@ -15,3 +15,13 @@ func TestWorkerRecordsKeepTheBaseName(t *testing.T) {
 		t.Errorf("Record name %q, base %q, want proj-w1 and w1", got.Name, got.BaseName)
 	}
 }
+
+// The session that ran qm spawn worker is on the worker's Record, and on the
+// review Record a --type review session adds.
+func TestWorkerRecordsNameTheSpawner(t *testing.T) {
+	req := WorkerRequest{Name: "w1", Cwd: "/r", Type: "review", Size: "S", Spawner: "s-coord"}
+	recs := workerRecords(route.Decision{Kind: "worker"}, req, "/r", "main", 1, "sid", time.Now())
+	if len(recs) != 2 || recs[0].Session != "s-coord" || recs[1].Session != "s-coord" {
+		t.Errorf("Records %+v, want the spawner as the session of both", recs)
+	}
+}

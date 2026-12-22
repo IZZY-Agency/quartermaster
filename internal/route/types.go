@@ -204,6 +204,14 @@ func (d Decision) IsAttended(quietDefault bool) bool {
 	return !quietDefault
 }
 
+// An up Record says which session is a project's coordinator: its Role is
+// CoordinatorRole, or, for the session qm up adopts, its Action is AdoptAction
+// and its Detail CoordinatorRole.
+const (
+	AdoptAction     = "adopt"
+	CoordinatorRole = "coordinator"
+)
+
 // Record is one line of the decision log. Kind:
 // worker|review|guard|error|question|up|problem, or go (the coordinator's go
 // for a review round past the round limit, its Round the round it was given
@@ -214,9 +222,11 @@ func (d Decision) IsAttended(quietDefault bool) bool {
 // "problems":n when the reviewer reported any. For a problem record (package
 // problem), Detail is the problem's text and Name the session's name, or the
 // review's id when Type is "review". Session is
-// the Claude session id of the session the record came from (a coordinator's,
-// for a hook); ClaudeSession, on a worker record, is the session id qm gave
-// the worker it launched (claude --session-id), which names its transcript.
+// the Claude session id of the session the record came from: the one a hook ran
+// in or that ran qm spawn review, and on a worker record the one that ran qm
+// spawn worker; "" when not known. ClaudeSession, on a worker record, is the
+// session id qm gave the worker it launched (claude --session-id), which names
+// its transcript.
 type Record struct {
 	Time    time.Time `json:"time"`
 	Kind    string    `json:"kind"`
@@ -252,6 +262,19 @@ type Record struct {
 	// Record is about (up.coordinator_model); "" when the user chose one, or
 	// none was given (up records).
 	DefaultModel string `json:"default_model,omitempty"`
+	// Role is what qm up runs the session as: coordinator or worker (up
+	// records).
+	Role string `json:"role,omitempty"`
+	// PRURL is the pull request under review (review records), as CanonicalPR
+	// gives it; "" when the branch had none at the reviewed commit.
+	PRURL string `json:"pr_url,omitempty"`
+	// Started is when qm spawn review started the review (review records): the
+	// Record is logged when it ends.
+	Started time.Time `json:"started,omitzero"`
+	// OffBranch: the range under review ends on a commit that is not on Branch
+	// (review records), so qm report does not place the review by it. The round
+	// limit counts it on Branch all the same.
+	OffBranch bool `json:"off_branch,omitempty"`
 }
 
 // Asker asks Jev a set of typed questions about one state. A nil Asker means

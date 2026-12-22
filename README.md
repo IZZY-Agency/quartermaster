@@ -62,11 +62,10 @@ on 2026-12-06 gave these aggregates, at API list prices:
 **These figures do not show a saving, and none is claimed.** The two sides are
 not the same unit: before, a worker session held a whole piece of work; with
 quartermaster a coordinator splits the work, so a worker costs less because it
-does less. The 555 coordinator sessions of those days cost $6,536, and the
-earlier period has no figure to set against that. The earlier sessions have no
-task type either, so nothing compares row by row. "Before" is what Claude Code
-still kept of the earlier sessions on that day: it deletes transcripts after 30
-days.
+does less. The coordinator's own sessions cost money too, and the earlier period
+has no figure to set against that. The earlier sessions have no task type
+either, so nothing compares row by row. "Before" is what Claude Code still kept
+of the earlier sessions on that day: it deletes transcripts after 30 days.
 
 What the period does show:
 
@@ -1595,11 +1594,12 @@ of its days, the same one grouped.
 about each pull request it finds, so a long log takes a few minutes. It prints
 the workers by tier and one by one, the coordinator sessions, the guard
 rules that were softened, and how often the guards that soften fired.
-`--since DAY` limits it to the decisions on or after a
+`--since DAY` limits the period's tables to the decisions on or after that
 day. `--baseline` first prints medians per task type from the worker transcripts
 that started before `--before` (default: the day of your first decision record),
 then flags each worker below opus/high that had more review rounds, or more P1
-and P2 findings, than that.
+and P2 findings, than that; it can use decision records and transcripts from
+before `--since`.
 
 **A worker counts once.** When `qm up` restores or replaces a worker, it starts a
 fresh Claude session that carries the worker's decision; a resume goes on in
@@ -1614,6 +1614,51 @@ there are. With `--since`, a worker belongs to the day of its first decision:
 one decided before that day is left out, sessions `qm up` started for it later
 included. The baseline's other medians are per transcript, and count each
 session.
+
+**Which worker a review belongs to.** `ROUNDS` is the highest round number
+among a worker's reviews, and `P1+P2` adds their findings up. A review counts
+for one worker, by the first of these that applies:
+
+1. the session that ran it is a worker's session;
+2. it is the latest worker on the review's branch when the review began. A
+   review with no recorded branch, or of a range that ends off the checkout's
+   branch (`--diff main..other`), is placed by step 1 only; the round limit
+   still counts it for the checkout's branch.
+
+A review neither places is not linked, and a line under `WORKERS` says how many
+reviews of the period are linked and how many are not. A review record also
+holds the address of the pull request under review, but that places no review
+yet: qm has no exact evidence of which worker opened a pull request.
+
+The evidence is exact, or counted as not recorded:
+
+- **The session that ran a review**, and the one that spawned a worker, is
+  recorded only when the session file of the `claude` process above `qm`
+  (`sessions/<pid>.json`, no other) names it and `CLAUDE_PID` and
+  `CLAUDE_CODE_SESSION_ID`, when set, agree.
+- **That a worker's session ran**, so a restored worker can take its branch
+  over, is told only by the transcript of the session its record names; one
+  found by the session's name is measured only.
+- **When a review began** is when `qm spawn review` was called, which it
+  records. An older record of it holds its run id, in whole seconds. A review
+  run through the Agent tool is logged when the Agent call returns, and that
+  time is used.
+
+A review record of an older version names no session, so only the branch can
+place it: a worker spawned on `main` that made its branch later gets none of
+them. With `--project`, the baseline's `P1+P2` medians take only the workers
+whose transcript is in those projects.
+
+**Coordinator sessions.** A session is listed when qm's own records name it: `qm
+up` logged it as a project's coordinator, or it ran `qm spawn worker`. It must
+have replied in the reported period and not be a worker itself, so no cost
+counts twice; its cost is that of the whole session. A session with a worker
+record is never listed, also when it was a worker before the period and `qm up`
+adopted it as a coordinator later: its cost in the period is then in neither
+table. Worker records of older versions do not name the session that spawned
+them, and neither does one whose session could not be told: a line under the
+table counts such workers. A coordinator outside `qm up` that spawned only
+those is not listed.
 
 **Guard counts.** The `GUARD COUNTS` section says, for `read-budget` and
 `raw-launch-gate`, how many calls each denied, how many it only noted (in note

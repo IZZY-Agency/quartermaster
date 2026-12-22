@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -185,5 +187,29 @@ func TestReportStartedPrintsTintNotes(t *testing.T) {
 	}
 	if !strings.HasPrefix(out.String(), "started agterm s-1 (w1)\n") {
 		t.Errorf("stdout = %q", out.String())
+	}
+}
+
+// qm spawn worker hands the session it runs in to the worker it starts.
+func TestSpawnWorkerPassesTheSpawner(t *testing.T) {
+	routeHermetic(t)
+	t.Setenv("AGTERM_SESSION_ID", "")
+	t.Setenv("TMUX", "")
+	t.Setenv("CLAUDE_PID", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(t.TempDir(), "claude"))
+	oldCaller, oldStart := sessionOfCaller, launchWorker
+	t.Cleanup(func() { sessionOfCaller, launchWorker = oldCaller, oldStart })
+	sessionOfCaller = func() string { return "s-coord" }
+	var got spawn.WorkerRequest
+	launchWorker = func(_ context.Context, req spawn.WorkerRequest, _ spawn.Deps) (spawn.Result, error) {
+		got = req
+		return spawn.Result{}, errors.New("not started")
+	}
+	repo := routeRepo(t)
+	brief := routeFile(t, t.TempDir(), "brief.md", "Fix the typo in the readme.\n")
+	var out, errb bytes.Buffer
+	code := run([]string{"spawn", "worker", "--brief", brief, "--type", "docs", "--size", "S", "--hint", "sonnet/low", "--name", "w1", "--cwd", repo}, &out, &errb)
+	if code == 0 || got.Spawner != "s-coord" {
+		t.Errorf("exit %d, spawner %q, stderr %q", code, got.Spawner, errb.String())
 	}
 }

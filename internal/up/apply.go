@@ -1076,7 +1076,7 @@ func logUp(d Deps, p *Project, s Step, id string, now time.Time, o *Outcome) {
 	r := route.Record{
 		Time: now, Kind: "up", Project: p.Root, UpProject: p.ID, Action: string(s.Action),
 		ClaudeSession: id, Name: s.Name, Detail: s.Why, Cwd: s.Cwd, Branch: s.Branch,
-		DefaultModel: p.DefaultModels[id],
+		DefaultModel: p.DefaultModels[id], Role: string(s.Role),
 	}
 	if id != s.SessionID {
 		r.Replaces = s.SessionID

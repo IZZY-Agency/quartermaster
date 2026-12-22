@@ -32,7 +32,7 @@ func TestReportWithoutUsage(t *testing.T) {
 	out := written(Build(Input{
 		Records: []route.Record{r},
 		Worker:  func(route.Record) (Transcript, bool) { return unmeasured() },
-		Session: func(string) (Transcript, bool) { return unmeasured() },
+		Session: func(string) (Transcript, bool) { return Transcript{Unmeasured: true, LastReply: day}, true },
 		PR:      func(string) (PR, bool) { return PR{}, false },
 	}))
 	wantLines(t, out,

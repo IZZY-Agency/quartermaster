@@ -302,6 +302,18 @@ func probe(ctx context.Context, claudeDir string, procs []Proc, local *time.Loca
 	return out, unread, nil
 }
 
+// SessionFileID is the session the session file of process p names,
+// <claudeDir>/sessions/<p.PID>.json: "" when that file is missing or unread, or
+// was written by another process with p's pid. Unlike Live it takes nothing
+// from other files or from p's arguments.
+func SessionFileID(claudeDir string, p Proc) string {
+	s, err := readSessionFile(filepath.Join(claudeDir, "sessions", strconv.Itoa(p.PID)+".json"), p.PID)
+	if err != nil || s.ProcStart != "" && !sameStart(s.ProcStart, p.Start, time.Local) {
+		return ""
+	}
+	return s.SessionID
+}
+
 // pidOfName is the pid a session file is named by (<pid>.json), 0 when its
 // name is no pid.
 func pidOfName(name string) int {

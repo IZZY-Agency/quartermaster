@@ -205,7 +205,9 @@ func spawnWorker(args []string, stdout, stderr io.Writer) error {
 	if req.Type == "review" {
 		roundLimit(cfg, stderr, "qm spawn") // a bad value is said; the default holds
 	}
-	res, err := spawn.Worker(context.Background(), req, deps)
+	// The spawner is the worker Record's session: qm report's coordinators.
+	req.Spawner = sessionOfCaller()
+	res, err := launchWorker(context.Background(), req, deps)
 	printErrors(stderr, "qm spawn", res.Decision)
 	if err != nil {
 		if res.Ref.ID != "" {
@@ -235,6 +237,9 @@ func spawnWorker(args []string, stdout, stderr io.Writer) error {
 	printHandoffWarning(stderr, "qm spawn", res.Decision)
 	return err
 }
+
+// launchWorker is spawn.Worker, a variable for the tests.
+var launchWorker = spawn.Worker
 
 // spawnerTie says why the session running qm spawn worker is not one of
 // p's sessions ("" when it is, so its folder ties the worker to p).

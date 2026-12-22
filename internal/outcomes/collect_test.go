@@ -1,10 +1,13 @@
 package outcomes
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -203,5 +206,14 @@ func TestWorkerFinder(t *testing.T) {
 	}
 	if _, ok := f.Find("", "nobody"); ok {
 		t.Error("found a worker that has no transcript")
+	}
+}
+
+// A transcript read only in part gives no evidence of anything.
+func TestPartlyReadTranscriptGivesNothing(t *testing.T) {
+	line := `{"type":"assistant","timestamp":"2026-01-01T10:00:00Z","message":{"id":"a","model":"claude-opus-5-5","usage":{"input_tokens":5}}}` + "\n"
+	broken := io.MultiReader(strings.NewReader(line), iotest.ErrReader(errors.New("disk")))
+	if tr, err := ParseTranscript(broken); err == nil || tr.Cost != 0 || !tr.LastReply.IsZero() {
+		t.Errorf("transcript = %+v, %v; want nothing and an error", tr, err)
 	}
 }

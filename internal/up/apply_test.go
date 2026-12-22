@@ -269,7 +269,7 @@ func TestUpLeavesLiveCoordinator(t *testing.T) {
 	if got := f.verbs(); !slices.Equal(got, []string{"session restore s-old"}) {
 		t.Errorf("agtermctl calls = %v, want only the re-pin of the live session", got)
 	}
-	if r := upRecords(logged)["repo-coord"]; r.Action != "leave" || r.Detail != "live" {
+	if r := upRecords(logged)["repo-coord"]; r.Action != "leave" || r.Detail != "live" || r.Role != "coordinator" {
 		t.Errorf("up Record = %+v", r)
 	}
 }
@@ -307,7 +307,7 @@ func TestUpResumesWarmWorker(t *testing.T) {
 	if saved := savedProject(t, w.project); saved.Sessions[warmID].ID != "s-1" {
 		t.Errorf("saved state lacks the resumed worker: %+v", saved.Sessions)
 	}
-	if r := upRecords(logged)["w-warm"]; r.Action != "resume" || r.ClaudeSession != warmID {
+	if r := upRecords(logged)["w-warm"]; r.Action != "resume" || r.ClaudeSession != warmID || r.Role != "worker" {
 		t.Errorf("up Record = %+v", r)
 	}
 }

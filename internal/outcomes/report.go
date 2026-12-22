@@ -1,6 +1,7 @@
 package outcomes
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -33,6 +34,8 @@ type Input struct {
 	// Earlier are the records before the window: they only tell a copy of a
 	// worker Record in it from a new pick.
 	Earlier []route.Record
+	// Since is the start of the reported period, zero for all of the log.
+	Since time.Time
 	// Worker returns the transcript of the session a worker Record launched.
 	Worker func(r route.Record) (Transcript, bool)
 	// Session returns the transcript of a Claude session id.
@@ -85,7 +88,8 @@ type Worker struct {
 	Described                  int
 }
 
-// Coordinator is a session that spawned workers or logged records.
+// Coordinator is a session the log names as one (Coordinators) that replied in
+// the reported period and is not measured as a worker.
 type Coordinator struct {
 	Session     string
 	Cost        float64
@@ -121,7 +125,12 @@ type Report struct {
 	Workers      []Worker
 	Tiers        []Row
 	Coordinators []Coordinator
-	Softened     []route.Record
+	// NoSpawner counts the workers whose Records name no spawning session.
+	NoSpawner int
+	// ReviewsLinked and ReviewsUnlinked count the review Records of the
+	// period that are, and are not, counted for one of Workers.
+	ReviewsLinked, ReviewsUnlinked int
+	Softened                       []route.Record
 	// Guards count each softening guard's denials, notes and softenings.
 	Guards []GuardCount
 	// Problems are the problems sessions and reviewers recorded, the same
@@ -139,8 +148,8 @@ type Report struct {
 }
 
 // reviewStats is the review rounds and P1+P2 findings of a worker decision;
-// read counts its reviews whose findings were read.
-type reviewStats struct{ rounds, findings, read int }
+// linked counts its review Records, read those whose findings were read.
+type reviewStats struct{ rounds, findings, read, linked int }
 
 // unreadVerdicts mark a review whose findings qm never reads: "agent", a
 // review started through the Agent tool and logged by the reviewer-model hook,
@@ -252,37 +261,88 @@ func ownsBranch(recs []route.Record, i int, roots map[int]workerRoot, started fu
 	return root.index == i || started == nil || started(recs[i])
 }
 
-// assignReviews gives each review record to the latest worker record on the
-// same project and branch that is not newer than the review, so a branch
-// reused by two workers does not count one review twice. The result is keyed
-// by the index in recs of that record's worker (its root), and leaves out a
-// worker of an earlier period.
-func assignReviews(recs []route.Record, roots map[int]workerRoot, started func(route.Record) bool) map[int]reviewStats {
+// reviewStart is when the review of r began: the start qm spawn review
+// recorded; for a Record without one, the time its run id starts with (the
+// Record is logged when the review ends), else the Record's.
+func reviewStart(r route.Record) time.Time {
+	if !r.Started.IsZero() {
+		return r.Started
+	}
+	const layout = "20060102-150405"
+	if len(r.Name) > len(layout) {
+		if t, err := time.Parse(layout, r.Name[:len(layout)]); err == nil {
+			return t
+		}
+	}
+	return r.Time
+}
+
+// past stands for a worker of an earlier period: it has no row in the report.
+const past = -1
+
+// latestBefore is the Record of list, indexes in recs, latest written by start.
+func latestBefore(recs []route.Record, list []int, start time.Time) (int, bool) {
+	best := -1
+	for _, j := range list {
+		if !recs[j].Time.After(start) && (best < 0 || !recs[j].Time.Before(recs[best].Time)) {
+			best = j
+		}
+	}
+	return best, best >= 0
+}
+
+// assignReviews gives each review Record to one worker, by the first of these
+// that names one:
+//
+//  1. the session on the Record is a worker's: that worker ran it;
+//  2. the latest worker on the review's project and branch when it began, so a
+//     branch reused by two workers does not mix their reviews. A review with no
+//     branch, or of a range that ends off it, matches none.
+//
+// A review of a worker of an earlier period (one of earlier, or of roots
+// before recs) is that worker's and nobody else's. The result is keyed by the
+// index in recs of the worker's Record (its root); started as in ownsBranch.
+//
+// The pull request on a review Record names no owner: what a transcript says
+// of who opened it is not exact evidence.
+func assignReviews(earlier, recs []route.Record, roots map[int]workerRoot, started func(route.Record) bool) map[int]reviewStats {
+	sessions := map[string]int{} // a worker's session, a reviewer's too -> its root
+	for _, r := range earlier {
+		if r.Kind == "worker" {
+			sessions[r.ClaudeSession] = past
+		}
+	}
 	workers := map[branchKey][]int{}
 	for i, r := range recs {
-		if r.Kind == "worker" && r.Type != reviewerType && ownsBranch(recs, i, roots, started) {
+		if r.Kind != "worker" {
+			continue
+		}
+		sessions[r.ClaudeSession] = roots[i].index
+		if r.Type == reviewerType {
+			continue // it takes no review it did not run
+		}
+		if ownsBranch(recs, i, roots, started) {
 			k := branchKey{r.Project, r.Branch}
 			workers[k] = append(workers[k], i)
 		}
 	}
+	delete(sessions, "") // a Record with no session names no worker
 	out := map[int]reviewStats{}
 	for _, r := range recs {
 		if r.Kind != "review" {
 			continue
 		}
-		best := -1
-		for _, j := range workers[branchKey{r.Project, r.Branch}] {
-			if !recs[j].Time.After(r.Time) && (best < 0 || !recs[j].Time.Before(recs[best].Time)) {
-				best = j
+		best, ok := sessions[r.Session]
+		if !ok && r.Branch != "" && !r.OffBranch {
+			if best, ok = latestBefore(recs, workers[branchKey{r.Project, r.Branch}], reviewStart(r)); ok {
+				best = roots[best].index
 			}
 		}
-		if best < 0 {
-			continue
-		}
-		if best = roots[best].index; best < 0 {
+		if !ok || best == past {
 			continue
 		}
 		s := out[best]
+		s.linked++
 		if r.Round > s.rounds {
 			s.rounds = r.Round
 		}
@@ -323,6 +383,25 @@ func median(byType map[string]float64, all float64, hasAll bool, ty string) (med
 		return all, "overall", true
 	}
 	return 0, "", false
+}
+
+// oncePerPR asks look about each pull request once, however its address is
+// written.
+func oncePerPR(look func(url string) (PR, bool)) func(string) (PR, bool) {
+	type answer struct {
+		pr PR
+		ok bool
+	}
+	seen := map[string]answer{}
+	return func(u string) (PR, bool) {
+		k := cmp.Or(route.CanonicalPR(u), u)
+		a, done := seen[k]
+		if !done {
+			a.pr, a.ok = look(u)
+			seen[k] = a
+		}
+		return a.pr, a.ok
+	}
 }
 
 // addSession adds the transcript of worker Record r, one session of w, to w:
@@ -381,13 +460,18 @@ func Build(in Input) Report {
 		}
 		return f.t, f.ok
 	}
-	started := func(r route.Record) bool { _, ok := transcript(r); return ok }
-	reviews := assignReviews(in.Records, roots, started)
+	// Only the transcript of the session the Record names says that the session
+	// ran: one found by name may be another's, and is only measured.
+	started := func(r route.Record) bool {
+		t, ok := transcript(r)
+		return ok && t.Session == r.ClaudeSession
+	}
+	in.PR = oncePerPR(in.PR)
+	reviews := assignReviews(in.Earlier, in.Records, roots, started)
 	rep := Report{Overrides: countOverrides(in.Records, roots), Guards: countGuards(in.Records), Problems: countProblems(in.Records)}
-	at := map[int]int{} // a root's index in recs -> its place in rep.Workers
-	unstarted := 0      // later sessions of workers with no transcript
-	coord := map[string]bool{}
-	var coordOrder []string
+	at := map[int]int{}          // a root's index in recs -> its place in rep.Workers
+	unstarted := 0               // later sessions of workers with no transcript
+	charged := map[string]bool{} // the sessions measured as workers
 	noted := map[string]bool{}
 	note := func(s string) {
 		if !noted[s] {
@@ -396,10 +480,6 @@ func Build(in Input) Report {
 		}
 	}
 	for i, r := range in.Records {
-		if r.Session != "" && !coord[r.Session] {
-			coord[r.Session] = true
-			coordOrder = append(coordOrder, r.Session)
-		}
 		if r.Kind == "guard" && r.Action == "softened" {
 			rep.Softened = append(rep.Softened, r)
 		}
@@ -412,6 +492,7 @@ func Build(in Input) Report {
 			// of an earlier period.
 			if k, ok := at[root.index]; ok && !root.again {
 				t, ok := transcript(r)
+				charged[t.Session] = true
 				if !rep.addSession(&rep.Workers[k], in, t, ok, false) {
 					unstarted++
 				}
@@ -421,6 +502,7 @@ func Build(in Input) Report {
 		w := Worker{Name: r.Name, Type: r.Type, Row: r.Decision.Row, Tier: r.Decision.Tier,
 			Resolved: true, Measured: true, Priced: true}
 		t, ok := transcript(r)
+		charged[t.Session] = true
 		rep.addSession(&w, in, t, ok, true)
 		rs := reviews[i]
 		w.Rounds, w.Findings, w.FindingsUnknown = rs.rounds, rs.findings, rs.read == 0
@@ -448,6 +530,24 @@ func Build(in Input) Report {
 		}
 		at[i] = len(rep.Workers)
 		rep.Workers = append(rep.Workers, w)
+	}
+	spawned := map[int]bool{} // workers with a recorded spawner, by root
+	for i, r := range in.Records {
+		if r.Kind == "worker" && r.Session != "" {
+			spawned[roots[i].index] = true
+		}
+	}
+	for root := range at {
+		if !spawned[root] {
+			rep.NoSpawner++
+		}
+		rep.ReviewsLinked += reviews[root].linked
+	}
+	rep.ReviewsUnlinked = -rep.ReviewsLinked
+	for _, r := range in.Records {
+		if r.Kind == "review" {
+			rep.ReviewsUnlinked++
+		}
 	}
 	for _, w := range rep.Workers {
 		rep.Total += w.Cost
@@ -481,13 +581,15 @@ func Build(in Input) Report {
 	}
 	sort.Slice(rep.Tiers, func(i, j int) bool {
 		a, b := rep.Tiers[i].Tier, rep.Tiers[j].Tier
-		if a.Model != b.Model {
-			return modelRank[a.Model] < modelRank[b.Model]
-		}
-		return effortRank[a.Effort] < effortRank[b.Effort]
+		// The strings last: a name this code does not know ranks as 0.
+		return cmp.Or(cmp.Compare(modelRank[a.Model], modelRank[b.Model]), cmp.Compare(a.Model, b.Model),
+			cmp.Compare(effortRank[a.Effort], effortRank[b.Effort]), cmp.Compare(a.Effort, b.Effort)) < 0
 	})
-	for _, id := range coordOrder {
-		if t, ok := in.Session(id); ok {
+	for _, id := range Coordinators(slices.Concat(in.Earlier, in.Records)) {
+		if charged[id] {
+			continue
+		}
+		if t, ok := in.Session(id); ok && !t.LastReply.IsZero() && !t.LastReply.Before(in.Since) {
 			rep.Coordinators = append(rep.Coordinators, Coordinator{Session: id, Cost: t.Cost, Compactions: t.Compactions,
 				PeakContext: t.PeakContext, Measured: !t.Unmeasured, Priced: priced(t)})
 			rep.UnknownModels += t.UnknownModels
@@ -544,6 +646,9 @@ type BaselineInput struct {
 	// Started says whether a worker Record's session has a transcript, so a
 	// start qm up logged that never ran takes no reviews; nil counts all.
 	Started func(route.Record) bool
+	// Selected says whether a worker Record is of the projects asked for, whose
+	// P1+P2 alone are taken; nil takes all.
+	Selected func(route.Record) bool
 }
 
 // BaselineSession is one worker transcript. Type comes from a decision record
@@ -604,11 +709,11 @@ func ComputeBaseline(in BaselineInput) *Baseline {
 			before = append(before, r)
 		}
 	}
-	rv := assignReviews(before, workerRoots(nil, before), in.Started) // a restored worker once
+	rv := assignReviews(nil, before, workerRoots(nil, before), in.Started) // a restored worker once
 	finds := map[string][]float64{}
 	var allFinds []float64
 	for i, r := range before {
-		if r.Kind != "worker" || r.Type == reviewerType || rv[i].read == 0 {
+		if r.Kind != "worker" || r.Type == reviewerType || rv[i].read == 0 || in.Selected != nil && !in.Selected(r) {
 			continue
 		}
 		ty := r.Type
@@ -666,6 +771,9 @@ func (rep Report) Write(w io.Writer) {
 		}
 		_ = tw.Flush()
 	}
+	if rep.ReviewsLinked+rep.ReviewsUnlinked > 0 {
+		_, _ = fmt.Fprintf(w, "reviews of the period: %d linked to a worker above, %d not linked\n", rep.ReviewsLinked, rep.ReviewsUnlinked)
+	}
 	rep.Overrides.write(w)
 	if len(rep.Coordinators) > 0 {
 		_, _ = fmt.Fprintln(w, "\nCOORDINATOR SESSIONS")
@@ -675,6 +783,9 @@ func (rep Report) Write(w io.Writer) {
 			_, _ = fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", plain.Line(c.Session), dollars(c.Priced, c.Cost), c.Compactions, count(c.Measured, c.PeakContext))
 		}
 		_ = tw.Flush()
+	}
+	if rep.NoSpawner > 0 {
+		_, _ = fmt.Fprintf(w, "%d worker(s) above have no recorded spawner: the session that spawned them is listed only if qm up names it.\n", rep.NoSpawner)
 	}
 	if len(rep.Softened) > 0 {
 		_, _ = fmt.Fprintln(w, "\nGUARD SOFTENINGS")

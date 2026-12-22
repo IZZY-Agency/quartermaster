@@ -152,17 +152,16 @@ func TestComputeBaselineMedians(t *testing.T) {
 
 func TestCoordinatorRows(t *testing.T) {
 	recs := []route.Record{
-		{Kind: "guard", Session: "coord-1", Action: "denied"},
-		{Kind: "review", Session: "coord-1"},
-		{Kind: "guard", Session: "coord-2"},
-		{Kind: "guard", Session: "gone"},
+		{Kind: "up", ClaudeSession: "coord-1", Role: "coordinator"},
+		{Kind: "worker", Session: "coord-2"},
+		{Kind: "up", ClaudeSession: "gone", Role: "coordinator"},
 	}
 	in := input(recs, nil)
 	in.Session = func(id string) (Transcript, bool) {
 		if id == "gone" {
 			return Transcript{}, false
 		}
-		return Transcript{Cost: 5, Compactions: 2, PeakContext: 900}, true
+		return Transcript{Cost: 5, Compactions: 2, PeakContext: 900, LastReply: day}, true
 	}
 	rep := Build(in)
 	if len(rep.Coordinators) != 2 || rep.Coordinators[0].Session != "coord-1" || rep.Coordinators[0].Compactions != 2 || rep.Coordinators[1].PeakContext != 900 {

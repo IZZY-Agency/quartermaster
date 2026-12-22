@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // rate is dollars per million tokens: input, output, cache read, cache write.
@@ -61,6 +62,11 @@ func (u Usage) Cost(model string) float64 {
 
 // Transcript is what one Claude Code transcript adds up to.
 type Transcript struct {
+	// Session is the session id, by the file's name; "" when it was not read
+	// from a file.
+	Session string
+	// LastReply is when the model last replied, zero when it never did.
+	LastReply   time.Time
 	Cost        float64
 	PeakContext int
 	Compactions int
@@ -116,7 +122,8 @@ var prURL = regexp.MustCompile(`https://[^\s"']+/pull/\d+`)
 // ParseTranscript reads a transcript (JSON lines). Claude Code writes one line
 // per content block, so a message spans several lines with the same
 // message.id; its usage is counted once, from the last line that carries it.
-// A line that is not JSON is skipped.
+// A line that is not JSON is skipped. One that cannot be read to its end gives
+// nothing: a part of it is no evidence.
 func ParseTranscript(r io.Reader) (Transcript, error) {
 	type msg struct {
 		model string
@@ -150,6 +157,12 @@ func ParseTranscript(r io.Reader) (Transcript, error) {
 		}
 		if l.Message == nil {
 			continue
+		}
+		// A synthetic message is Claude Code's own, not a reply.
+		if l.Type == "assistant" && l.Message.Model != "<synthetic>" {
+			if at, err := time.Parse(time.RFC3339, l.Timestamp); err == nil && at.After(t.LastReply) {
+				t.LastReply = at
+			}
 		}
 		if l.Type == "assistant" && l.Message.Usage != nil && l.Message.ID != "" {
 			if _, ok := msgs[l.Message.ID]; !ok {
@@ -188,7 +201,7 @@ func ParseTranscript(r io.Reader) (Transcript, error) {
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return t, fmt.Errorf("read transcript: %w", err)
+		return Transcript{}, fmt.Errorf("read transcript: %w", err)
 	}
 	t.Unmeasured = len(order) == 0
 	for _, id := range order {
@@ -296,7 +309,11 @@ func ReadTranscript(path string) (Transcript, error) {
 		return Transcript{}, fmt.Errorf("read transcript: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	return ParseTranscript(f)
+	t, err := ParseTranscript(f)
+	if err == nil {
+		t.Session = strings.TrimSuffix(filepath.Base(path), ".jsonl")
+	}
+	return t, err
 }
 
 // SessionFile is one ~/.claude/sessions/*.json entry.

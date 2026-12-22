@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/IZZY-Agency/quartermaster/internal/gitcmd"
+	"github.com/IZZY-Agency/quartermaster/internal/route"
 )
 
 // Names of the files BuildChange makes, which NewReviewJob puts in a review's
@@ -242,29 +243,32 @@ func sumStats(stats []FileStat) (lines int, paths []string) {
 	return lines, paths
 }
 
-// pullRequest returns the title block and body of the open pull request of
-// branch in the repository at top, and the commit its head is at, or false
-// when there is none or gh cannot tell (not installed, not logged in, no
-// network). Tests replace it.
+// pullReq is what the review takes of a pull request: its title block and
+// body, the commit its head is at, and its address.
+type pullReq struct{ Text, Head, URL string }
+
+// pullRequest returns the open pull request of branch in the repository at
+// top, or false when there is none or gh cannot tell (not installed, not
+// logged in, no network). Tests replace it.
 var pullRequest = ghPullRequest
 
-func ghPullRequest(top, branch string) (text, head string, ok bool) {
+func ghPullRequest(top, branch string) (pullReq, bool) {
 	if branch == "" || strings.HasPrefix(branch, "-") {
-		return "", "", false
+		return pullReq{}, false
 	}
 	gh, err := exec.LookPath("gh")
 	if err != nil {
-		return "", "", false
+		return pullReq{}, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, gh, "pr", "view", branch, "--json", "number,title,body,state,headRefOid")
+	cmd := exec.CommandContext(ctx, gh, "pr", "view", branch, "--json", "number,title,body,state,headRefOid,url")
 	cmd.Dir = top
 	// GH_REPO would point gh at another repository than the folder's.
 	cmd.Env = slices.DeleteFunc(gitcmd.Env(os.Environ()), func(kv string) bool { return strings.HasPrefix(kv, "GH_REPO=") })
 	out, err := cmd.Output()
 	if err != nil {
-		return "", "", false
+		return pullReq{}, false
 	}
 	var pr struct {
 		Number     int    `json:"number"`
@@ -272,11 +276,12 @@ func ghPullRequest(top, branch string) (text, head string, ok bool) {
 		Body       string `json:"body"`
 		State      string `json:"state"`
 		HeadRefOid string `json:"headRefOid"`
+		URL        string `json:"url"`
 	}
 	if json.Unmarshal(out, &pr) != nil || pr.Number == 0 || !strings.EqualFold(pr.State, "OPEN") {
-		return "", "", false
+		return pullReq{}, false
 	}
-	return fmt.Sprintf("# #%d %s\n\n%s\n", pr.Number, pr.Title, strings.TrimSpace(pr.Body)), pr.HeadRefOid, true
+	return pullReq{fmt.Sprintf("# #%d %s\n\n%s\n", pr.Number, pr.Title, strings.TrimSpace(pr.Body)), pr.HeadRefOid, pr.URL}, true
 }
 
 // File is one file of the change: its name in the review's folder and its
@@ -291,6 +296,12 @@ type File struct {
 type Change struct {
 	Summary Summary
 	Files   []File
+	// PRURL is the address of the pull request under review, as
+	// route.CanonicalPR gives it; "" for none.
+	PRURL string
+	// OffBranch: the range ends on a commit that is not on its branch: not the
+	// head the range was resolved at, nor an ancestor of it.
+	OffBranch bool
 }
 
 // capWriter collects output up to max bytes, or with discard only counts it;
@@ -405,10 +416,19 @@ func BuildChange(top string, rng Range) (*Change, error) {
 		fmt.Fprintf(&files, "%s\t%s\t%s\n", a, r, path)
 	}
 	out := []File{{DiffFile, []byte(diff)}, {CommitsFile, []byte(commits)}, {FilesFile, []byte(files.String())}}
-	if text, head, ok := pullRequest(top, rng.Branch); ok && head == rng.Right {
-		out = append(out, File{PRFile, []byte(text)})
+	url := ""
+	if pr, ok := pullRequest(top, rng.Branch); ok && pr.Head == rng.Right {
+		out = append(out, File{PRFile, []byte(pr.Text)})
+		url = route.CanonicalPR(pr.URL)
 	}
-	return &Change{Summary: rng.Summary(), Files: out}, nil
+	off := false
+	if rng.Branch != "" {
+		// Any failure to tell counts as off it.
+		// rng.Head, not the branch's ref, which may have moved on since.
+		_, err := gitCapped(top, true, "merge-base", "--is-ancestor", rng.Right, rng.Head)
+		off = err != nil
+	}
+	return &Change{Summary: rng.Summary(), Files: out, PRURL: url, OffBranch: off}, nil
 }
 
 // regular reports whether dir/name is a regular file, not a link, folder or

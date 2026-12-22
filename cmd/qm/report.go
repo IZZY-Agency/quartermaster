@@ -28,14 +28,33 @@ What workers cost and how their reviews went, by tier and by worker, from the
 decision log and Claude Code's transcripts; gh describes each pull request.
 DAY is YYYY-MM-DD.
 
-  --since DAY     only decisions on or after this day
+  --since DAY     the period's tables take only the decisions on or after this
+                  day; --baseline can use older decision records and transcripts
   --baseline      also take medians per type from worker transcripts before
                   --before, and flag workers below opus/high that did worse
                   (P1+P2 medians need decision records from before --before)
   --before DAY    with --baseline: transcripts before this day (default: the
                   day of the first decision record)
   --project TEXT  with --baseline: only transcripts whose project folder name
-                  contains TEXT (repeatable)
+                  contains TEXT (repeatable); the P1+P2 medians then take only
+                  the workers whose transcript is one of them
+
+ROUNDS is the highest round number among a worker's reviews, not their count.
+A review counts for one worker: the worker whose session ran it, else the
+latest worker on its branch when it began. A review with no recorded branch, or
+of a range that ends off it, is placed by its session only. The pull request
+under review is recorded and places no review yet. A record of an older
+version names no session. P1+P2 adds the findings up. It is n/a when none of a
+worker's reviews has findings qm reads: there is none, or only Agent reviews
+and reviewer sessions, which add a round only.
+
+COORDINATOR SESSIONS are the sessions qm up logged as a project's coordinator
+and those that ran qm spawn worker, when they replied in those days and are no
+worker. A session with a worker record is never listed, also when it was a
+worker before --since and adopted as a coordinator later: its cost in those
+days is then in neither table. An older version's worker record does not name
+the session that spawned it, and neither does one whose session could not be
+told. The cost is that of the whole session, other days included.
 
 OVERRIDES: per table row, the picks that --force or the coordinator's hint
 moved off the table's pick, to a stronger or a weaker tier, and the tier they
@@ -123,6 +142,7 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 	in := outcomes.Input{
 		Records: recs,
 		Earlier: earlier,
+		Since:   sinceT,
 		Worker: func(r route.Record) (outcomes.Transcript, bool) {
 			return finder.Find(r.ClaudeSession, r.Name)
 		},
@@ -192,21 +212,21 @@ func branchKey(t outcomes.Transcript) string {
 
 // buildBaseline reads the worker transcripts that started before the cutoff,
 // by the first-prompt markers of the 2026-11-19 analysis, from the projects
-// whose folder name contains one of projects (all when empty). Sessions named
-// by a decision record's Session (coordinators) never count.
+// whose folder name contains one of projects (all when empty). Coordinators
+// (outcomes.Coordinators) never count.
 func buildBaseline(cl outcomes.Claude, m outcomes.Matcher, all []route.Record, before time.Time, projects []string) *outcomes.Baseline {
 	names := cl.NamesByID()
 	typeByName, typeByID := map[string]string{}, map[string]string{}
 	coordinators := map[string]bool{}
+	for _, id := range outcomes.Coordinators(all) {
+		coordinators[id] = true
+	}
 	for _, r := range all {
 		if r.Kind == "worker" && r.Name != "" {
 			typeByName[r.Name] = r.Type
 		}
 		if r.Kind == "worker" && r.ClaudeSession != "" {
 			typeByID[r.ClaudeSession] = r.Type
-		}
-		if r.Session != "" {
-			coordinators[r.Session] = true
 		}
 	}
 	type entry struct {
@@ -215,6 +235,7 @@ func buildBaseline(cl outcomes.Claude, m outcomes.Matcher, all []route.Record, b
 		reviewer bool
 	}
 	var entries []entry
+	read := map[string]bool{} // the sessions read in the projects asked for
 	reviewers := map[string]int{}
 	paths, _ := cl.AllTranscripts()
 	// The sessions that ran: a start qm up logged without one takes no reviews.
@@ -235,6 +256,7 @@ func buildBaseline(cl outcomes.Claude, m outcomes.Matcher, all []route.Record, b
 		if err != nil {
 			continue
 		}
+		read[id] = true
 		start, err := time.Parse(time.RFC3339, t.Start)
 		if err != nil || !start.Before(before) || !m.IsWorker(t) {
 			continue
@@ -265,8 +287,12 @@ func buildBaseline(cl outcomes.Claude, m outcomes.Matcher, all []route.Record, b
 		}
 		sessions = append(sessions, outcomes.BaselineSession{Type: e.typ, Rounds: rounds, Transcript: e.t})
 	}
-	return outcomes.ComputeBaseline(outcomes.BaselineInput{Records: all, Before: before, Sessions: sessions,
-		Started: func(r route.Record) bool { return ran[r.ClaudeSession] }})
+	in := outcomes.BaselineInput{Records: all, Before: before, Sessions: sessions,
+		Started: func(r route.Record) bool { return ran[r.ClaudeSession] }}
+	if len(projects) > 0 {
+		in.Selected = func(r route.Record) bool { return read[r.ClaudeSession] }
+	}
+	return outcomes.ComputeBaseline(in)
 }
 
 func matchesProject(folder string, projects []string) bool {

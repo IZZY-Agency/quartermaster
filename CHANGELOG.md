@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.7.2
+
+- **`qm report` no longer lists workers as coordinator sessions.** Every
+  session that wrote a record was listed there, and workers write guard and
+  problem records, so nearly the whole list was workers and their cost was
+  counted twice. A coordinator is now a session `qm up` names as one, or one
+  a worker's record names as its spawner; a session with a worker record is
+  never listed. A line counts the workers with no recorded spawner.
+- **A review counts for the worker whose session ran it.** Until now a review
+  was tied to a worker only by the branch logged when the worker was spawned,
+  so a worker spawned on the main checkout got none. The branch still places
+  a review nobody's session claims; a review neither places is not linked,
+  and a line under `WORKERS` says how many are linked and how many are not.
+- **qm records who did what, from this version on.** A worker's record names
+  the session that spawned it. A review's record names the session that
+  called it, when it began, the pull request under review, and whether its
+  range ends off the checkout's branch. An `up` record names the session's
+  role. Records of older versions hold none of this, and the report counts
+  them as not recorded: nothing is guessed.
+- **`qm report --baseline` keeps a worker that logged a record**, and with
+  `--project` its P1+P2 medians take only the workers of those projects.
+- **README: the measured section's sentence on coordinator sessions quoted a
+  wrong figure** (it counted workers). It now quotes none.
+
 ## 0.7.1
 
 - **`qm up` and `qm down` answer in seconds in a project with hundreds of

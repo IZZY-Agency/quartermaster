@@ -106,6 +106,9 @@ func reviewInput(repo, base, diff, prompt string, round int) (route.ReviewInput,
 	return in, rng, nil
 }
 
+// resolveReview is reviewInput for a new review, a variable for the tests.
+var resolveReview = reviewInput
+
 func newReview(r reviewRequest, stdout, stderr io.Writer) error {
 	switch {
 	case r.prompt == "":
@@ -121,7 +124,10 @@ func newReview(r reviewRequest, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	in, rng, err := reviewInput(r.repo, r.base, r.diff, r.prompt, r.round)
+	// What is reviewed is what was there now: before the revisions are resolved
+	// and the review routed (qm report).
+	started := time.Now()
+	in, rng, err := resolveReview(r.repo, r.base, r.diff, r.prompt, r.round)
 	if err != nil {
 		return err
 	}
@@ -155,7 +161,10 @@ func newReview(r reviewRequest, stdout, stderr io.Writer) error {
 	printErrors(stderr, "qm spawn review", d)
 	d = deps.mark(d)
 
-	rec := route.Record{Project: in.Repo, Branch: branch, Round: in.Round, Override: strings.TrimSpace(r.why)}
+	// The session, the pull request and the branch say whose work was reviewed,
+	// and the start what was there to review (qm report).
+	rec := route.Record{Project: in.Repo, Branch: branch, Session: sessionOfCaller(), PRURL: change.PRURL,
+		OffBranch: change.OffBranch, Started: started, Round: in.Round, Override: strings.TrimSpace(r.why)}
 	// The problems the reviewer reports belong to the spawner's project; one
 	// that cannot be read leaves them untied, and the review runs.
 	wd, err := upWorkDir()
