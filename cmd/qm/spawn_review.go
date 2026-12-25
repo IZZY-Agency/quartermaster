@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -21,6 +23,7 @@ import (
 	"github.com/IZZY-Agency/quartermaster/internal/limits"
 	"github.com/IZZY-Agency/quartermaster/internal/plain"
 	"github.com/IZZY-Agency/quartermaster/internal/policy"
+	"github.com/IZZY-Agency/quartermaster/internal/problem"
 	"github.com/IZZY-Agency/quartermaster/internal/reviewin"
 	"github.com/IZZY-Agency/quartermaster/internal/route"
 	"github.com/IZZY-Agency/quartermaster/internal/spawn"
@@ -149,6 +152,11 @@ func newReview(r reviewRequest, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("reading the change under review: %w", err)
 	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	change.MemoryOff = !cfg.ReviewMemory()
 
 	deps, err := routeDeps()
 	if err != nil {
@@ -338,30 +346,53 @@ func waitReview(id, dir string, alive func() bool, stdout io.Writer) error {
 	return printReview(id, dir, stdout)
 }
 
-// problemsLine is what a done review's findings say of the problems its
-// reviewer reported with its task or environment: "" for none. A review with
-// problems and no findings is not a clean review: the reviewer may not have
-// done all of its work.
-func problemsLine(id string, findings []byte) string {
+// problemsLines is what a done review's findings say of the problems its
+// reviewer reported: a line on the task problems, a line on the environment
+// problems, none for none. A review with a task problem and no findings is not
+// a clean review: the reviewer may not have done all of its work. An
+// environment problem kept it from nothing the verdict needed (such a check is
+// a task problem), so it leaves a review clean, and this line is where the
+// coordinator reads of it: the watch wakes nobody for one.
+func problemsLines(id string, findings []byte) []string {
 	f, err := spawn.ParseFindings(findings)
-	if err != nil || len(f.Problems) == 0 {
-		return ""
+	if err != nil {
+		return nil
 	}
-	n := "1 problem"
-	if len(f.Problems) > 1 {
-		n = fmt.Sprintf("%d problems", len(f.Problems))
+	task := 0
+	causes := map[string]int{}
+	for _, p := range f.Problems {
+		if p.Kind == problem.Environment {
+			causes[p.Cause]++
+		} else {
+			task++
+		}
 	}
-	if len(f.Findings) == 0 {
-		return fmt.Sprintf("review %s: not a clean review: no findings, but the reviewer reported %s with its task or environment (problems, above), so the change may not have been reviewed in full", id, n)
+	var out []string
+	switch {
+	case task == 0:
+	case len(f.Findings) == 0:
+		out = append(out, fmt.Sprintf("review %s: not a clean review: no findings, but the reviewer reported %s with its task (problems, above), so the change may not have been reviewed in full", id, problem.Counted(task, "problem")))
+	default:
+		out = append(out, fmt.Sprintf("review %s: the reviewer also reported %s with its task (problems, above)", id, problem.Counted(task, "problem")))
 	}
-	return fmt.Sprintf("review %s: the reviewer also reported %s with its task or environment (problems, above)", id, n)
+	if env := len(f.Problems) - task; env > 0 {
+		names := slices.SortedFunc(maps.Keys(causes), func(a, b string) int {
+			return cmp.Or(cmp.Compare(causes[b], causes[a]), cmp.Compare(a, b))
+		})
+		for i, c := range names {
+			names[i] = fmt.Sprintf("%s %d", c, causes[c])
+		}
+		out = append(out, fmt.Sprintf("review %s: %s, which did not touch the verdict: %s", id, problem.Counted(env, "environment problem"), strings.Join(names, ", ")))
+	}
+	return out
 }
 
 // printReview prints a job's status; a done job's findings follow it, then a
-// line on the problems its reviewer reported, if any. A failed job is an
+// line on each kind of problem its reviewer reported and one on the problem
+// records that could not be written. A failed job is an
 // error.
 func printReview(id, dir string, stdout io.Writer) error {
-	st, err := spawn.ReviewStatus(dir)
+	st, warning, err := spawn.ReviewOutcome(dir)
 	if err != nil {
 		return fmt.Errorf("review %s: %w", id, err)
 	}
@@ -374,8 +405,13 @@ func printReview(id, dir string, stdout io.Writer) error {
 		if _, err = fmt.Fprintf(stdout, "review %s: done\n%s", id, plain.JSON(b)); err != nil {
 			return err
 		}
-		if line := problemsLine(id, b); line != "" {
-			_, err = fmt.Fprintln(stdout, line)
+		for _, line := range problemsLines(id, b) {
+			if _, err := fmt.Fprintln(stdout, line); err != nil {
+				return err
+			}
+		}
+		if warning != "" {
+			_, err = fmt.Fprintf(stdout, "review %s: %s\n", id, plain.Line(warning))
 		}
 		return err
 	case spawn.StatusFailed:

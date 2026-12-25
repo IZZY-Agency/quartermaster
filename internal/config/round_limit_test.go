@@ -43,3 +43,23 @@ func TestRoundLimitNotInDefaults(t *testing.T) {
 		t.Errorf("the defaults write round_limit: %s", b)
 	}
 }
+
+func TestReviewMemory(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{}`, true},
+		{`{"review":{"round_limit":2}}`, true},
+		{`{"review":{"memory":true}}`, true},
+		{`{"review":{"memory":false}}`, false},
+	} {
+		c := Defaults()
+		if err := json.Unmarshal([]byte(tc.body), &c); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.ReviewMemory(); got != tc.want {
+			t.Errorf("%s: ReviewMemory %v, want %v", tc.body, got, tc.want)
+		}
+	}
+}

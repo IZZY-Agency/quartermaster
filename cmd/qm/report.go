@@ -69,10 +69,12 @@ days mix both, a line under the table counts the softenings with no denials
 logged behind them, and says the denials and notes are a lower bound.
 
 PROBLEMS: what sessions (qm problem) and reviewers (a review's problems)
-found broken in their task or environment. The same problem reported again,
-in any case or spacing, is one row: how many times, from how many sessions (a
-review counts as one), and from whom (session, review or both), most reported
-first, in its latest wording.
+found broken in their task or environment. Task problems are listed: the same
+problem reported again, in any case or spacing, is one row: how many times,
+from how many sessions (a review counts as one), and from whom (session,
+review or both), most reported first, in its latest wording. Environment
+problems are one row per cause, with how many and from how many reviews.
+Those logged before qm kept the kind are counted as "kind not recorded".
 
 n/a or "no data" marks a figure with nothing recorded behind it; it is not 0.
 `

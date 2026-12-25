@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -114,10 +115,48 @@ func loggedReviews(t *testing.T) []route.Record {
 
 func TestCodexArgs(t *testing.T) {
 	got := CodexArgs(route.CodexTier{Model: "gpt-6.2-sol", Effort: "medium"}, "/repo", "/jobs/1/last.txt", "/jobs/1/findings.schema.json")
-	want := []string{"exec", "-m", "gpt-6.2-sol", "-c", `model_reasoning_effort="medium"`, "-s", "read-only", "--ephemeral", "--json",
+	want := []string{"exec", "-m", "gpt-6.2-sol", "-c", `model_reasoning_effort="medium"`,
+		"-s", "read-only", "-c", "allow_login_shell=false", "--ephemeral", "--json",
 		"-o", "/jobs/1/last.txt", "--output-schema", "/jobs/1/findings.schema.json", "-C", "/repo", "-"}
 	if !slices.Equal(got, want) {
 		t.Errorf("CodexArgs:\n got %q\nwant %q", got, want)
+	}
+}
+
+// In a checkout the user marked untrusted, Codex asks before every command, and
+// any explicit approval policy turns that off. qm sets none and trusts nothing,
+// so a review keeps the policy Codex derives from the user's config.
+func TestCodexReviewKeepsTheApprovalPolicy(t *testing.T) {
+	for _, trust := range []string{"trusted", "untrusted"} {
+		t.Run(trust, func(t *testing.T) {
+			reviewHermetic(t)
+			home := t.TempDir()
+			t.Setenv("CODEX_HOME", home)
+			repo := t.TempDir()
+			config := fmt.Sprintf("[projects.%q]\ntrust_level = %q\n", repo, trust)
+			if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			d := reviewDecision(t, 1, limits.CodexState{Available: true})
+			dir, err := NewReviewJob(ReviewJob{Repo: repo, Decision: d, Record: route.Record{Project: repo, Branch: "feature", Round: 1}}, []byte("p\n"), testChange())
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := t.TempDir()
+			codex := fakeBin(t, "codex", `printf '%s\n' "$@" > '`+out+`/args.txt'
+cat > /dev/null
+while [ "$1" != "-o" ]; do shift; done; printf '%s' '`+cleanFindings+`' > "$2"
+`)
+			if err := (ReviewRunner{Codex: codex, Claude: "/nonexistent/claude"}).Run(context.Background(), dir); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"exec", "-m", d.Codex.Model, "-c", fmt.Sprintf("model_reasoning_effort=%q", d.Codex.Effort),
+				"-s", "read-only", "-c", "allow_login_shell=false", "--ephemeral", "--json",
+				"-o", filepath.Join(dir, "last.txt"), "--output-schema", filepath.Join(dir, "findings.schema.json"), "-C", repo, "-"}
+			if got := readArgs(t, out); !slices.Equal(got, want) {
+				t.Errorf("codex args in a checkout marked %s:\n got %q\nwant %q", trust, got, want)
+			}
+		})
 	}
 }
 

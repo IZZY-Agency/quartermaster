@@ -30,8 +30,9 @@ the decision log keeps it, and qm report shows it.
 
 The record holds the time, the repository and branch, the qm up project and
 the session's name. qm watch tells the coordinator once, and qm report groups
-the same problem reported again. A reviewer reports its problems in the
-problems field of its findings instead.
+the same problem reported again. It is always a task problem, one somebody
+has to act on. A reviewer reports its problems in the problems field of its
+findings instead, each a task or an environment problem.
 
 qm problem always answers with the same line: go on with the work that does
 not need what is broken, and message the coordinator only when you are
@@ -83,7 +84,7 @@ func problemText(args []string) (string, error) {
 	return text, nil
 }
 
-// recordProblem appends text as a problem record of this session: its
+// recordProblem appends text as a task problem record of this session: its
 // repository and branch (the working folder's), its qm up project and its
 // name (QM_SESSION_NAME). It holds no session id: qm report takes a record's
 // Session for a coordinator's.
@@ -92,7 +93,7 @@ func problemText(args []string) (string, error) {
 // the repository and branch out, never the problem; a project that cannot be
 // read is said on stderr, and the problem is kept without it.
 func recordProblem(text string, stderr io.Writer) error {
-	rec := route.Record{Time: time.Now().UTC(), Kind: problem.Kind, Detail: text, Name: os.Getenv("QM_SESSION_NAME")}
+	rec := route.Record{Time: time.Now().UTC(), Kind: problem.Kind, ProblemKind: problem.Task, Detail: text, Name: os.Getenv("QM_SESSION_NAME")}
 	wd, err := upWorkDir()
 	if err == nil {
 		rec.Project = wd

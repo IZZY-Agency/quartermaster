@@ -64,11 +64,13 @@ With open questions and no unfinished worker the watch says it waits for
 their answers and has no check-in (a check-in is about workers); with
 workers, the start and a check-in add one line that counts the open questions
 and names the blocking ones. A watch with names waits for no question.
-A problem a session of the project recorded (qm problem) or a reviewer
+A task problem a session of the project recorded (qm problem) or a reviewer
 reported (a review's problems) is an event too: "NAME reported a problem:
 TEXT" ("review ID on branch BRANCH reported a problem: TEXT" for a reviewer's),
 and the notifier gets the line without the text. Each problem is reported
 once, the same way as an answer; a watch with names reports only its workers'.
+A reviewer's environment problem is no event: qm spawn review counts it with
+the review's result.
 A worker that stopped, was reported and has stayed stopped for longer than
 watch.done_reminder_minutes (30, 0: none) without being marked done is named
 in one more line, with the command that closes it (qm up done NAME; qm finish

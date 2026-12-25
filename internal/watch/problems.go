@@ -14,12 +14,13 @@ import (
 	"github.com/IZZY-Agency/quartermaster/internal/up"
 )
 
-// A problem a session of the project recorded (qm problem) or a reviewer
+// A task problem a session of the project recorded (qm problem) or a reviewer
 // reported (a review's problems) is an event (issue #181): reported once, by
 // the first watch that sees it, with its text. A watch by name reports the
-// problems of its workers only.
+// problems of its workers only. An environment problem is no event (issue
+// #193): qm spawn review says it with the review's result.
 
-// Problem is a problem record of the project.
+// Problem is a task problem recorded in the project.
 type Problem struct {
 	At time.Time
 	// Name is the session's name; a review's id for a reviewer's problem.
@@ -29,12 +30,14 @@ type Problem struct {
 	Text   string
 }
 
-// Problems are the problem records of recs tied to project p, in file order.
+// Problems are the task problems among recs tied to project p, in file order.
+// A record without a kind is from before qm kept it, and is left out: after an
+// upgrade the watch does not bring up old problems as new ones.
 func Problems(p up.Project, recs []route.Record) []Problem {
 	var out []Problem
 	for i := range recs {
 		r := &recs[i]
-		if r.Kind != problem.Kind || !p.Tied(r) {
+		if r.Kind != problem.Kind || r.ProblemKind != problem.Task || !p.Tied(r) {
 			continue
 		}
 		out = append(out, Problem{At: r.Time, Name: r.Name, Review: r.Type == problem.FromReview, Branch: r.Branch, Text: r.Detail})

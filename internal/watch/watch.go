@@ -25,8 +25,8 @@ var ErrUnknownName = errors.New("unknown worker")
 type Snapshot struct {
 	Rows []Row
 	Note string
-	// Problems are the problems the project's sessions and reviewers recorded
-	// (Problems), reported or not.
+	// Problems are the task problems the project's sessions and reviewers
+	// recorded (Problems), reported or not.
 	Problems []Problem
 }
 

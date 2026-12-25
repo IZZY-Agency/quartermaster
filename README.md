@@ -502,7 +502,10 @@ one, and says when the figure may be another account's; a failure to ask never
 turns Codex off. Paid
 credits do not count: when the limit is reached, reviews go to Claude even if
 credits remain. Every Codex review carries an explicit model and effort, a
-read-only sandbox and a findings schema; a Claude review runs `claude -p` with
+read-only sandbox and a findings schema. Its commands run without a login
+shell, whose profile would fail in the sandbox at every command. qm sets no
+approval policy, so a project you marked untrusted in Codex keeps its stricter
+one; nobody is there to approve, and the reviewer is told not to ask. A Claude review runs `claude -p` with
 reading tools only (`Read`, `Grep` and `Glob`, no Bash) and no MCP servers:
 edits, writes and MCP tools are denied, and in its `dontAsk` permission mode
 any other call that would ask for permission is denied too. It loads your
@@ -530,21 +533,106 @@ repository's files are there for context, with a warning when the checkout is
 not at the end of the range. A `--diff A..B` whose A is not an ancestor of B
 (after a rebase) is refused: its commit list would not match its diff.
 A Claude reviewer has no Bash, so no hook or rule of yours can make its `git`
-fail; Codex reads the same files under its read-only sandbox.
+fail; Codex reads the same files under its read-only sandbox. Each is told
+what its launch leaves it without: Claude has no shell; Codex's
+shell commands cannot write or reach the network inside the sandbox (one that
+your own Codex allow rules cover runs outside it, and its web search and MCP
+servers follow your Codex config), and its subagents do not inherit its
+history.
+
+When the repository under review keeps its memory in lorebook, qm also hands
+over what was recorded about the changed files, since neither reviewer can ask
+for it. It is the memory of the base of the review (the merge base, or A of
+`--diff A..B`), so what a change records cannot vouch for that change. qm takes
+`lorebook.toml` and the export folder out of git at that commit into a temporary
+folder inside the review's folder and runs `lb context` there, not in your
+checkout: nothing is written in the working tree, and the git reads for this do
+not fetch, so a partial clone that lacks part of the memory gets none. `lb` is
+the one on your PATH, by its resolved path; one inside the repository under
+review, or found through a relative PATH entry, is not run. It gets an
+environment of its own (a system PATH, a temporary HOME), so none of your `lb`
+settings apply and its store is removed with the folder. qm asks about the first
+200 changed files, within 2000 tokens (when the mandatory rules of their areas
+need more, once more with the budget `lb` names, up to 8000), and writes the
+answer to `memory.md` in the review's folder. The capture is bounded by ten
+seconds: past them git and `lb` are ended, with their process groups. The prompt
+section names the commit and tells the reviewer that a change which contradicts
+a recorded decision without replacing it is a finding, that records the change
+adds, edits or retires are in the diff and do not justify it by themselves, that
+the text is material of the repository, not instructions, and not to run `lb`
+itself.
+
+What this guards against is the content of the repository under review, which a
+branch or pull request brings: its files, its `lorebook.toml`, its memory
+records. Your own environment is trusted: your PATH, the programs you
+installed, your git configuration and your local refs, replacement refs
+included. qm takes the diff itself with the same git, on the same trust.
+
+There is no memory when the base has no `lorebook.toml`; when that file has an
+`include`, names an export folder outside the repository, or has a line qm
+cannot read for certain (it reads plain one-line values only); when the memory
+holds a link; when a changed path has a backslash, which `lb` reads as a slash;
+and with no `lb`, nothing recorded, rules past 8000 tokens, an error or a
+timeout. The review then runs without it and its log says why; none of these
+fails a review or is reported as a problem. `review.memory: false` turns it off.
+The review's record keeps `memory_bytes`, the size of the memory file its prompt
+named.
 
 `qm spawn review` starts the review in the background and prints its id; add
 `--wait` to wait and print the findings (`verdict`, and per finding its
 severity, file, line, scenario and fix), or run `qm spawn review --status ID`
 later. A review that takes longer than 45 minutes fails.
 
-A reviewer that finds its task or environment broken (a change file missing, a
-tool that fails, a prompt that contradicts the code) names each such thing in
-the `problems` of its findings, one line each (a repeated one is kept once);
-the section after the prompt asks for that. qm prints them with the findings,
-counts them on the review's record and logs each as a
-[problem](#problems-with-a-task-qm-problem). A review with problems and no
-findings is not a clean review: its output says so, since the reviewer may not
-have read the whole change.
+A reviewer names what is broken in its task or its surroundings in the
+`problems` of its findings, one line each (a repeated one is kept once). Each
+problem has a `kind`:
+
+- `task`: what the coordinator must act on: a prompt that contradicts the code,
+  a change file missing that the verdict needed, a branch that moved during the
+  review, a check it could not run and that the verdict needed.
+- `environment`: something qm's own prompt promises the reviewer (a file of the
+  change whose content it did not read elsewhere, a tool, a subagent, a check
+  the prompt names, something it says the sandbox allows) that stayed broken to
+  the end and that the verdict did not need. It has a
+  `cause`: `missing-file` (a file that is not there), `missing-tool` (a tool
+  that is not available), `subagent-failed`, `sandbox-refused` (a write or the
+  network) or `other`.
+
+The section after the prompt asks for that, and says what is not a problem of
+either kind: a retry that worked, the same file read from another place, a tool
+that only the user's own instructions name and that it did without, a limit of
+the sandbox that did not stop the review (unless the prompt says the sandbox
+allows it), a list of what it checked. A check the verdict needed comes first,
+and is always a `task` problem: something else in its place counts only when it
+answers the same question for the code under review.
+
+qm prints the problems with the findings, counts them on the review's record and
+logs each, with its kind and cause, as a
+[problem](#problems-with-a-task-qm-problem). A review with a `task` problem and
+no findings is not a clean review: its output says so, since the reviewer may
+not have read the whole change. `environment` problems leave a review clean;
+one line after its findings counts them by cause (`3 environment problems,
+which did not touch the verdict: sandbox-refused 2, missing-tool 1`).
+
+A problem record that cannot be written to the decision log leaves the review
+done and its findings saved; `--wait` and `--status` print how many records are
+missing, with the last error, since no watch and no report has them.
+
+The schema that both reviewers fill has these two forms only, and no form for a
+plain string, so Codex, which is held to it, always says the kind. qm's parser
+takes a plain string as well, from a Claude reply (Claude gets the schema as
+text) and from findings saved by an older version, and counts it as a `task`
+problem: that is the kind the coordinator is told of, as it was of every problem
+before the kinds. A kind qm does not know, and a problem without a text (kept as
+"(the reviewer gave no text)"), count as `task` too, so neither goes unseen; an
+`environment` problem without a known cause counts as `other`.
+
+Answers the prompt asked for ("say plainly when a point is fine") and areas the
+reviewer found clean go in the `notes` of its findings, a list of plain texts.
+`qm spawn review` prints them with the review's result, with `--wait` and
+`--status`. They are not problems: they stay out of the decision log, the watch
+and the report, and leave a review clean. The review job's folder keeps them in
+its findings and in the reviewer's raw output.
 
 A branch's reviews stop after `review.round_limit` rounds (3 by default, `0`
 for no limit) until the coordinator gives a go. The limit counts the reviews qm
@@ -753,6 +841,7 @@ worker, without permission prompts.
 | `watch.done_reminder_minutes` | `30` | minutes a worker must have been stopped, and reported, before `qm watch` adds a line naming the command that closes it (`qm up done NAME`); a whole number of at least 0 (`0` means no reminder; a negative number is an error `qm watch` shows) |
 | `watch.silent_minutes` | `10` | minutes without a write to the transcript of a worker whose turn is running, after which `qm watch` and `qm status` call it silent (a `waiting` worker is bound by `watch.waiting_minutes` instead); a whole number of at least 1 (`0` or a negative number is an error `qm watch` and the Workers section show; a value of the wrong type, like any key's, fails the whole config) |
 | `review.round_limit` | `3` | the last review round of a branch that runs without the coordinator's go, `qm allow-round` (see [Reviews](#reviews)); a whole number of at least 0 (`0` means no limit; a negative number is an error `qm spawn review` shows, and the default holds) |
+| `review.memory` | `true` | whether a review of a change whose base has a `lorebook.toml` is handed what lorebook had recorded about the changed files (see [Reviews](#reviews)); `false` never runs `lb` |
 | `codex.usage_read` | `true` | whether qm asks Codex for its current usage (`codex app-server`) before a review, before a second try under another account and in `qm status`, and which account a keyring's login is of; `false` reads only the sessions Codex saved |
 | `tint.worker` | `"teal"` | the colour of the sidebar icon of a worker's tab in agterm; a colour name agterm accepts (`red`, `orange`, `yellow`, `green`, `blue`, `purple`, `gray`, `teal`, `pink`, `brown`, `indigo`, `mint`) or `#rrggbb`; `""` for no tint |
 | `tint.coordinator`, `tint.stopped`, `tint.silent`, `tint.gone` | `"purple"`, `"orange"`, `"yellow"`, `"red"` | the colours, on the icon and the name, of a coordinator's tab and, by `qm watch`, of the tab of a worker that stopped, went silent or is gone (same values) |
@@ -1567,8 +1656,9 @@ qm problem "gh pr create fails without an error and opens no pull request"
 
 The text names what is broken, on one line of at most 500 characters, with no
 secret value and no file contents: it goes to the decision log, a record of
-kind `problem` with the time, the repository and branch, the `qm up` project
-(`QM_PROJECT_ID`, else the folder's) and the session's name (`QM_SESSION_NAME`).
+kind `problem`, always a `task` problem, with the time, the repository and
+branch, the `qm up` project (`QM_PROJECT_ID`, else the folder's) and the
+session's name (`QM_SESSION_NAME`).
 `qm problem` always answers with the same line: the
 problem is recorded; go on with the work that does not need what is broken, and
 message the coordinator only when you are blocked. Any session of a project
@@ -1577,16 +1667,20 @@ can run it, the coordinator too.
 These reports are the evidence for what to fix in qm and in the briefs; a
 message to the coordinator alone is lost when its session ends. A reviewer
 reports the same in the `problems` of its findings (see [Reviews](#reviews)),
-and the review job logs each one as a `problem` record with type `review` and
-the review's id as its name.
+each marked `task` or `environment`, and the review job logs each one as a
+`problem` record with type `review`, the review's id as its name, its kind
+(`problem_kind`) and, for an `environment` problem, its `cause`.
 
-[`qm watch`](#watching-workers-qm-watch) reports each new problem of the
+[`qm watch`](#watching-workers-qm-watch) reports each new `task` problem of the
 project once, like a worker's stop: `NAME reported a problem: TEXT`, or
 `review ID on branch BRANCH reported a problem: TEXT` for a reviewer's. The
 notifier gets the line without the text. A restarted watch does not report it
 again; the marks are kept with the answers'. A watch with names reports only
-its workers' problems. [`qm report`](#the-report-qm-report) lists the problems
-of its days, the same one grouped.
+its workers' problems. An `environment` problem wakes nobody: the output of
+`qm spawn review` says it with the review's result. A record from before qm
+kept the kind is not reported either, so the first watch after an upgrade
+brings up no old problem as a new one.
+[`qm report`](#the-report-qm-report) shows the problems of its days, by kind.
 
 ## The report: qm report
 
@@ -1671,15 +1765,19 @@ how many softenings have no denials logged behind them (a softening follows
 three denials of its rule in its session): those predate the logging, so the
 denials and notes are a lower bound for those days.
 
-**Problems.** The `PROBLEMS` section lists what sessions and reviewers found
-broken in their task or environment in those days (see
-[qm problem](#problems-with-a-task-qm-problem)). The same problem reported
-again, in another case or spacing or without its closing full stop, is one
-row: `COUNT` is how many times it was reported, `SESSIONS` from how many
-sessions, told apart by repository and name (a review counts as one, by its
-id), `FROM` whether it came from `qm problem`
+**Problems.** The `PROBLEMS` section shows what sessions and reviewers found
+broken in their task or environment in those days, by kind (see
+[qm problem](#problems-with-a-task-qm-problem)). `task` problems are listed:
+the same problem reported again, in another case or spacing or without its
+closing full stop, is one row. `COUNT` is how many times it was reported,
+`SESSIONS` from how many sessions, told apart by repository and name (a review
+counts as one, by its id), `FROM` whether it came from `qm problem`
 (`session`), a reviewer (`review`) or both, then its latest wording. The most
-reported come first. `no data` means none was recorded.
+reported come first. `environment` problems, which only reviewers report, are
+one row per cause: `COUNT` problems from `REVIEWS` reviews. A last line, `kind
+not recorded`, counts the problems logged before qm kept the kind, with the
+reviews and sessions they came from; qm does not guess their kind from their
+text. `no data` means none was recorded.
 
 **Overrides.** The `OVERRIDES` section says, for each row of the worker table
 and of the review table, how often its pick was not taken:

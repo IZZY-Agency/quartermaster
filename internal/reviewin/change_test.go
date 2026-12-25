@@ -137,7 +137,7 @@ func TestBuildChangeWithPullRequest(t *testing.T) {
 	for n, d := range got {
 		put(t, filepath.Join(out, n), []byte(d))
 	}
-	if sec := Section(out, "", rng.Summary()); !strings.Contains(sec, filepath.Join(out, "pr.md")) || !strings.Contains(sec, filepath.Join(out, "change.diff")) {
+	if sec, _ := Section(out, "", rng.Summary()); !strings.Contains(sec, filepath.Join(out, "pr.md")) || !strings.Contains(sec, filepath.Join(out, "change.diff")) {
 		t.Errorf("section:\n%s", sec)
 	}
 
@@ -332,8 +332,8 @@ func TestSection(t *testing.T) {
 	for _, n := range []string{DiffFile, CommitsFile, FilesFile} {
 		put(t, filepath.Join(dir, n), []byte("x"))
 	}
-	at := Section(dir, "", Summary{Spec: "main...HEAD", Mode: "...", Left: "aaa", Right: "bbb", Head: "bbb"})
-	for _, want := range []string{"since it forked from aaa", "`git diff aaa...bbb`", "the code at the end of the range"} {
+	at, _ := Section(dir, "", Summary{Spec: "main...HEAD", Mode: "...", Left: "aaa", Right: "bbb", Head: "bbb"})
+	for _, want := range []string{"since its merge base with aaa", "`git diff aaa...bbb`", "the code at the end of the range"} {
 		if !strings.Contains(at, want) {
 			t.Errorf("section lacks %q:\n%s", want, at)
 		}
@@ -341,10 +341,38 @@ func TestSection(t *testing.T) {
 	if strings.Contains(at, "pr.md") || strings.Contains(at, "not the end") {
 		t.Errorf("section:\n%s", at)
 	}
-	off := Section(dir, "", Summary{Spec: "aaa..bbb", Mode: "..", Left: "aaa", Right: "bbb", Head: "ccc"})
+	off, _ := Section(dir, "", Summary{Spec: "aaa..bbb", Mode: "..", Left: "aaa", Right: "bbb", Head: "ccc"})
 	for _, want := range []string{"from aaa to bbb", "`git diff aaa..bbb`", "The checked-out commit is ccc, not the end of that range"} {
 		if !strings.Contains(off, want) {
 			t.Errorf("section off the range's end lacks %q:\n%s", want, off)
+		}
+	}
+}
+
+// aaa is the tip of the base, which is the fork point only while the base has
+// no newer commit: a reviewer told that the branch forked from it reported the
+// difference as a problem.
+func TestSectionDoesNotCallTheBaseTheForkPoint(t *testing.T) {
+	sec, _ := Section(t.TempDir(), "", Summary{Mode: "...", Left: "aaa", Right: "bbb", Head: "bbb"})
+	if strings.Contains(sec, "forked from") {
+		t.Errorf("the section calls the base's tip the fork point:\n%s", sec)
+	}
+}
+
+func TestSectionSaysWhatIsAProblem(t *testing.T) {
+	sec, _ := Section(t.TempDir(), "", Summary{Mode: "...", Left: "aaa", Right: "bbb", Head: "bbb"})
+	is, not, ok := strings.Cut(sec, "These are not problems")
+	if !ok {
+		t.Fatalf("the section does not say what is not a problem:\n%s", sec)
+	}
+	for _, want := range []string{"contradicts the code", "is missing", "moved during the review", "could not run and that the verdict needed", "always a `task` problem", "what this prompt promises you, that stayed broken to the end", "a file named in this section is missing, and the verdict needed it", "is not there, and you did not read its content elsewhere", "a check this prompt asks for by name, that your tools can run, did not run", "the sandbox refused what this prompt says it allows", "the same question for the code at the end of the range", "no secret value and no file contents", "leave `problems` empty"} {
+		if !strings.Contains(is, want) {
+			t.Errorf("what is a problem lacks %q:\n%s", want, is)
+		}
+	}
+	for _, want := range []string{"worked on a retry", "read from another place, when it is the same at the end of the range", "a tool, a skill or an instruction file that only the user's or the repository's own instructions name, and that you did without", "a limit of your sandbox that did not stop the review, unless this prompt says the sandbox allows it", "a test you did not run, when this prompt did not ask for it by name", "what you checked", "An earlier finding"} {
+		if !strings.Contains(not, want) {
+			t.Errorf("what is not a problem lacks %q:\n%s", want, not)
 		}
 	}
 }
@@ -355,7 +383,7 @@ func TestSectionNamesTheRuleFiles(t *testing.T) {
 		put(t, filepath.Join(dir, n), []byte("x"))
 	}
 	sum := Summary{Mode: "...", Left: "aaa", Right: "bbb", Head: "bbb"}
-	if sec := Section(dir, repo, sum); strings.Contains(sec, "rule files") {
+	if sec, _ := Section(dir, repo, sum); strings.Contains(sec, "rule files") {
 		t.Errorf("a repository with no rule file got the list:\n%s", sec)
 	}
 	put(t, filepath.Join(repo, "CLAUDE.md"), []byte("rules"))
@@ -365,7 +393,7 @@ func TestSectionNamesTheRuleFiles(t *testing.T) {
 	if err := os.Symlink(filepath.Join(outside, "AGENTS.md"), filepath.Join(repo, "AGENTS.md")); err != nil {
 		t.Fatal(err)
 	}
-	sec := Section(dir, repo, sum)
+	sec, _ := Section(dir, repo, sum)
 	for _, want := range []string{
 		filepath.Join(repo, "CLAUDE.md") + ": the project's rules for its code: read them first.",
 		filepath.Join(repo, ".claude", "CLAUDE.md") + ": the project's rules for its code: read them first.",

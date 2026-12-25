@@ -91,7 +91,8 @@ description: How the coordinator starts workers and reviews through qm. Use befo
    A line `NAME reported a problem: TEXT` is a problem a worker recorded with
    `qm problem`: its task or environment is broken (a missing file, a tool
    that fails, a brief that contradicts the code). `review ID on branch
-   BRANCH reported a problem: TEXT` is one a reviewer reported. It is
+   BRANCH reported a problem: TEXT` is a `task` problem a reviewer reported (its
+   `environment` problems wake nobody: the review's output counts them). It is
    reported once and already kept for the owner, who reads them in `qm
    report` to fix qm and the briefs, so do not record it again: fix what you
    can (the brief, the file, the tool) or tell the worker what to do
@@ -112,14 +113,32 @@ description: How the coordinator starts workers and reviews through qm. Use befo
    review, or name that folder with `--repo`. Run from another checkout it
    has no diff to review and qm refuses it.
    The reviewer gets the change from qm as files (the diff, the commits, the
-   changed files, the pull request) and has no git or gh, so the prompt names
-   what to look at and what to check, not git commands. For a fix round pass
+   changed files, the pull request), so the prompt names what to look at and
+   what to check, not git commands: a Claude reviewer has no shell, so no git
+   or gh, and a Codex reviewer's shell commands cannot write or reach the
+   network inside its sandbox (only one that the user's own Codex allow rules
+   cover runs outside it). In a repository with a `lorebook.toml` qm also hands
+   over what lorebook had recorded about the changed files at the base of the
+   change, so do not ask the reviewer to run `lb`. For a fix round pass
    `--diff A..B`, the commits of that round, so the reviewer reads only them.
-   A reviewer that finds its task or environment broken says so in the
-   `problems` of its findings, which qm keeps for the owner. A review with
-   problems and no findings is not a clean review, and its output says so:
-   the reviewer may not have read the whole change. Fix what is broken and
-   review again.
+   A reviewer that finds something you must act on (a prompt that contradicts
+   the code, a branch that moved, a check it could not run and the verdict
+   needed) says so in the `problems` of its findings, as a `task` problem,
+   which qm keeps for the owner. An earlier finding still open comes back as
+   a finding; a fixed one is not listed. A review with a `task` problem and
+   no findings is not a clean review, and its output says so: the reviewer
+   may not have read the whole change. Fix what is broken and review again.
+   An `environment` problem (something qm's own prompt promises, such as a
+   file of the change whose content the reviewer did not read elsewhere, a
+   subagent, a named check or something it says the sandbox allows, that
+   stayed broken to the end) did not touch the verdict: the output counts them by cause on one
+   line, and there is nothing to do. A tool that only the user's own
+   instructions name, and that the reviewer did without, is no problem, and
+   nor is a limit of the sandbox that did not stop the review, unless the
+   prompt says the sandbox allows it. When
+   the output says a problem record could not be written, no watch will tell
+   you of that problem: read it in the findings. The answers your prompt asked
+   for ("say when a point is fine") are in the `notes` of its findings.
    Past the round limit (`review.round_limit`, 3 rounds of a branch by
    default, a review session of `--type review` included, an Agent-tool
    review not) qm refuses the next review until you give the go. When a

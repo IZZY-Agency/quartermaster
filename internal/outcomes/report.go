@@ -133,9 +133,8 @@ type Report struct {
 	Softened                       []route.Record
 	// Guards count each softening guard's denials, notes and softenings.
 	Guards []GuardCount
-	// Problems are the problems sessions and reviewers recorded, the same
-	// one grouped.
-	Problems  []ProblemCount
+	// Problems are the problems sessions and reviewers recorded, by kind.
+	Problems  Problems
 	Overrides Overrides
 	Flags     []string
 	Total     float64

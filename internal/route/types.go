@@ -262,6 +262,11 @@ type Record struct {
 	// Record is about (up.coordinator_model); "" when the user chose one, or
 	// none was given (up records).
 	DefaultModel string `json:"default_model,omitempty"`
+	// ProblemKind is a problem's kind, task or environment, and Cause what an
+	// environment problem came from (package problem; problem records). Both
+	// are "" in a record from before qm kept them.
+	ProblemKind string `json:"problem_kind,omitempty"`
+	Cause       string `json:"cause,omitempty"`
 	// Role is what qm up runs the session as: coordinator or worker (up
 	// records).
 	Role string `json:"role,omitempty"`
@@ -275,6 +280,9 @@ type Record struct {
 	// (review records), so qm report does not place the review by it. The round
 	// limit counts it on Branch all the same.
 	OffBranch bool `json:"off_branch,omitempty"`
+	// MemoryBytes is the size of the project's memory file the reviewer's
+	// prompt named (review records); 0 when it named none.
+	MemoryBytes int `json:"memory_bytes,omitempty"`
 }
 
 // Asker asks Jev a set of typed questions about one state. A nil Asker means

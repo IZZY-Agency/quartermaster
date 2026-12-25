@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.7.3
+
+- **Reviewers get the project's memory.** When the repository keeps its
+  memory in lorebook (`lorebook.toml` at its top, `lb` installed),
+  `qm spawn review` hands the reviewer what was recorded about the changed
+  files, as `memory.md` with the other files of the change. A change that
+  contradicts a recorded decision without replacing it is a finding. The
+  memory is that of the review's base commit, taken from a snapshot in the
+  review's own folder: qm runs no program in the checkout under review, and a
+  decision the change itself adds cannot justify the change. With no memory,
+  no `lb`, an error or more than ten seconds, the review runs as before.
+  `review.memory: false` switches it off; a review's record has
+  `memory_bytes`.
+- **A reviewer's problem is a `task` or an `environment` problem.** A `task`
+  problem is what the coordinator must act on: a prompt that contradicts the
+  code, a branch that moved, a check the verdict needed and could not be run.
+  An `environment` problem is something qm's prompt promises the reviewer
+  that stayed broken and that the verdict did not need; it has a cause from a
+  short list. `qm watch` wakes the coordinator for `task` problems only,
+  `qm spawn review` counts `environment` problems by cause on one line, and
+  `qm report` gives them one row per cause. Older records are counted as
+  "kind not recorded".
+- **Reviewers stop reporting their own surroundings.** Each reviewer is told
+  what is not a problem at all: a tool or file that only the user's own
+  instructions name, a command that failed and then worked, a sandbox limit
+  that did not stop the review. Codex reviewers no longer run commands in a
+  login shell, start subagents without saved history, and are told not to
+  wait for an approval nobody gives.
+- **`notes` in a review's findings.** Answers the prompt asked for, and areas
+  found clean, have their own field. It is printed with the result and is
+  never a problem.
+- **A problem record that could not be written is named.** `qm spawn review`
+  (`--wait` and `--status`) says how many and why; the review stays done and
+  its findings stay saved.
+
 ## 0.7.2
 
 - **`qm report` no longer lists workers as coordinator sessions.** Every

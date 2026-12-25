@@ -172,9 +172,12 @@ type Config struct {
 	} `json:"watch"`
 	// Review configures qm spawn review. RoundLimit is the last review round
 	// of a branch that runs without the coordinator's go (0: no limit); nil
-	// (left out) means the default, 3. Read it with RoundLimit.
+	// (left out) means the default, 3. Read it with RoundLimit. Memory is
+	// whether a reviewer is handed what the project's memory (lorebook) says
+	// about the changed files; nil means yes. Read it with ReviewMemory.
 	Review struct {
-		RoundLimit *int `json:"round_limit,omitempty"`
+		RoundLimit *int  `json:"round_limit,omitempty"`
+		Memory     *bool `json:"memory,omitempty"`
 	} `json:"review"`
 	// Codex configures the use of Codex. UsageRead is whether qm asks it for
 	// its usage (codex app-server); nil (left out) means yes.
@@ -391,6 +394,9 @@ func (c Config) NamePrefixMode() string {
 
 // DefaultHandoffPercent is worker.handoff_percent when it is unset.
 const DefaultHandoffPercent = 85
+
+// ReviewMemory is review.memory: on unless it is false.
+func (c Config) ReviewMemory() bool { return c.Review.Memory == nil || *c.Review.Memory }
 
 // DefaultRoundLimit is review.round_limit when it is unset.
 const DefaultRoundLimit = 3

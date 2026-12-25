@@ -132,10 +132,16 @@ func TestProblemWithoutWorkers(t *testing.T) {
 func TestProblemsOfProject(t *testing.T) {
 	p := up.Project{ID: "p1"}
 	recs := []route.Record{
-		{Time: t0, Kind: "problem", UpProject: "p1", Name: "qm-a", Branch: "b", Detail: "one"},
-		{Time: t0, Kind: "problem", UpProject: "p2", Name: "qm-b", Detail: "elsewhere"},
+		{Time: t0, Kind: "problem", UpProject: "p1", Name: "qm-a", Branch: "b", Detail: "one", ProblemKind: "task"},
+		// From before qm kept the kind: a watch restarted after the upgrade
+		// does not bring them up as new.
+		{Time: t0, Kind: "problem", UpProject: "p1", Name: "qm-a", Detail: "old"},
+		{Time: t0, Kind: "problem", Type: "review", UpProject: "p1", Name: "r0", Detail: "old review"},
+		{Time: t0, Kind: "problem", UpProject: "p2", Name: "qm-b", Detail: "elsewhere", ProblemKind: "task"},
 		{Time: t0, Kind: "guard", UpProject: "p1", Name: "qm-a", Detail: "no problem"},
-		{Time: t0.Add(time.Second), Kind: "problem", Type: "review", UpProject: "p1", Name: "r1", Branch: "feature", Detail: "two"},
+		{Time: t0.Add(time.Second), Kind: "problem", Type: "review", UpProject: "p1", Name: "r1", Branch: "feature", Detail: "two", ProblemKind: "task"},
+		// The reviewer's own surroundings: nobody is woken for it.
+		{Time: t0.Add(time.Second), Kind: "problem", Type: "review", UpProject: "p1", Name: "r1", Branch: "feature", Detail: "three", ProblemKind: "environment", Cause: "sandbox-refused"},
 	}
 	got := Problems(p, recs)
 	want := []Problem{

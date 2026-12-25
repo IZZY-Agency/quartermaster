@@ -281,9 +281,12 @@ done
 # Every tracked file is accounted for: exported, or kept back on purpose
 # (KEPT_BACK: matched against the path from the top, ignoring case). A
 # tracked file that is neither stops the run, so a new top-level folder or
-# file is never dropped from the export without anyone deciding it.
+# file is never dropped from the export without anyone deciding it. The
+# project memory (lorebook.toml, its export in .lorebook/ and the .ignore that
+# keeps searches out of it) is the working repository's own, like docs/.
 KEPT_BACK=(
   "docs/*" ".claude/*" ".codex/*" "claude.md" "agents.md" "design.md"
+  "lorebook.toml" ".lorebook/*" ".ignore"
   ".env*" "*.pem" "*.key" "*.p12" "*.pfx"
 )
 kept_back() {

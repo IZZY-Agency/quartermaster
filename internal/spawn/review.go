@@ -30,15 +30,19 @@ import (
 )
 
 // FindingsSchema is the JSON Schema every review reply must match: a verdict,
-// a list of findings (severity, file, line, scenario, fix) and a list of the
-// problems the reviewer found with its task or environment. It is
+// a list of findings (severity, file, line, scenario, fix), a list of notes
+// (answers the prompt asked for, areas found clean) and a list of the
+// problems the reviewer found with its task or environment (a task problem
+// has a kind and a text, an environment problem a cause first: Codex's strict
+// schemas want the forms of an anyOf told apart by their first key). It is
 // embedded so an installed qm, which has no source tree, can hand it to
 // Codex (preflight F18).
 //
 //go:embed findings.schema.json
 var FindingsSchema []byte
 
-// Review job status values, the whole content of a job's status file.
+// Review job status values, the first line of a job's status file; a done job
+// can have a warning on the second (ReviewOutcome).
 const (
 	StatusRunning = "running"
 	StatusDone    = "done"
@@ -94,7 +98,11 @@ type Findings struct {
 	Findings []Finding `json:"findings"`
 	// Problems are what the reviewer found broken in its task or environment
 	// (a change file missing, a tool that fails), one line each: no findings.
-	Problems []string `json:"problems,omitempty"`
+	Problems []problem.Found `json:"problems,omitempty"`
+	// Notes are the answers the prompt asked for and the areas found clean:
+	// neither findings nor problems, they are printed with the review's result
+	// and stay out of the decision log.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // Detail is the review record's Detail: compact JSON with the verdict and the
@@ -173,10 +181,21 @@ func NewReviewJob(job ReviewJob, prompt []byte, change *reviewin.Change) (string
 	if err != nil {
 		return "", err
 	}
+	write := func(f reviewin.File) error {
+		return os.WriteFile(filepath.Join(folder, f.Name), f.Data, 0o600)
+	}
 	files := []reviewin.File{{Name: jobFile, Data: append(b, '\n')}, {Name: promptFile, Data: prompt}, {Name: schemaFile, Data: FindingsSchema}}
 	for _, f := range append(files, extra...) {
-		if err := os.WriteFile(filepath.Join(folder, f.Name), f.Data, 0o600); err != nil {
+		if err := write(f); err != nil {
 			return "", err
+		}
+	}
+	// The memory comes after what the job needs, and never fails it.
+	if change != nil {
+		if note := change.WriteMemory(folder); note != "" {
+			// The runner appends to the log, so these stay its first lines.
+			log := "qm: " + strings.ReplaceAll(note, "\n", "\nqm: ") + "\n"
+			_ = write(reviewin.File{Name: logFile, Data: []byte(log)})
 		}
 	}
 	if err := writeStatus(folder, StatusRunning); err != nil {
@@ -188,11 +207,20 @@ func NewReviewJob(job ReviewJob, prompt []byte, change *reviewin.Change) (string
 
 // ReviewStatus reads a job's status: running, done or failed.
 func ReviewStatus(dir string) (string, error) {
+	status, _, err := ReviewOutcome(dir)
+	return status, err
+}
+
+// ReviewOutcome reads a job's status, and the warning that a done job can have
+// on the status file's second line, about its problem records (logProblems);
+// "" for none.
+func ReviewOutcome(dir string) (status, warning string, err error) {
 	b, err := os.ReadFile(filepath.Join(dir, statusFile))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return strings.TrimSpace(string(b)), nil
+	status, warning, _ = strings.Cut(strings.TrimSpace(string(b)), "\n")
+	return strings.TrimSpace(status), problem.Clean(warning), nil
 }
 
 // MarkReviewFailed sets a job's status to failed, for a job whose runner
@@ -225,9 +253,17 @@ func writeStatus(dir, status string) error {
 // message to the file last, shaped by the findings schema, run in repo. The
 // prompt argument is "-": codex exec reads the prompt from stdin, so a prompt
 // of any size, or one that starts with "-", passes intact.
+//
+// A login shell reads the user's profile before each command, and what the
+// profile cannot do in the sandbox (a file it sources, a temporary file) fails
+// in the output of every one; the reviewer has qm's environment without it.
+// No approval policy is set, "never" included, though nobody is there to
+// approve: in a project the user marked untrusted Codex wants an approval for
+// every command, and any explicit policy turns that off. codexLimits tells the
+// reviewer not to ask.
 func CodexArgs(c route.CodexTier, repo, last, schema string) []string {
 	return []string{"exec", "-m", c.Model, "-c", fmt.Sprintf("model_reasoning_effort=%q", c.Effort),
-		"-s", "read-only", "--ephemeral", "--json", "-o", last,
+		"-s", "read-only", "-c", "allow_login_shell=false", "--ephemeral", "--json", "-o", last,
 		"--output-schema", schema, "-C", repo, "-"}
 }
 
@@ -329,7 +365,8 @@ func (r ReviewRunner) Run(ctx context.Context, dir string) error {
 	if err := reviewin.Check(dir); err != nil {
 		return r.fail(dir, job, err)
 	}
-	prompt = append(bytes.TrimRight(prompt, "\n"), reviewin.Section(dir, job.Repo, *job.Change)...)
+	section, memory := reviewin.Section(dir, job.Repo, *job.Change)
+	prompt = append(bytes.TrimRight(prompt, "\n"), section...)
 
 	d := job.Decision
 	var f Findings
@@ -371,28 +408,46 @@ func (r ReviewRunner) Run(ctx context.Context, dir string) error {
 		return r.fail(dir, job, err)
 	}
 	rec := job.Record
-	rec.Name, rec.Detail = job.ID, f.Detail()
+	rec.Name, rec.Detail, rec.MemoryBytes = job.ID, f.Detail(), memory
 	if err := declog.AppendDecision(d, rec); err != nil {
 		_, _ = fmt.Fprintf(log, "qm: %v\n", err)
 	}
-	logProblems(job, f.Problems, log)
-	return writeStatus(dir, StatusDone)
+	status := StatusDone
+	if warning := logProblems(job, f.Problems, log); warning != "" {
+		// One write for both: the warning cannot be lost apart from the status.
+		status += "\n" + warning
+	}
+	return writeStatus(dir, status)
 }
 
 // logProblems logs each problem the reviewer reported as a problem record:
-// the review's id as its name, the project, branch and qm up project of the
-// job. A record that cannot be written is said in the job's log.
-func logProblems(job ReviewJob, problems []string, log io.Writer) {
+// its kind and cause, the review's id as its name, the project, branch and qm
+// up project of the job. A record that cannot be written is said in the job's
+// log. No watch and no report has it, so the warning says how many there are,
+// on one line, with the last error; "" when every record was written.
+func logProblems(job ReviewJob, problems []problem.Found, log io.Writer) (warning string) {
 	now := time.Now().UTC()
+	lost, last := 0, ""
 	for _, p := range problems {
 		err := declog.Append(route.Record{
 			Time: now, Kind: problem.Kind, Type: problem.FromReview, Name: job.ID,
-			Project: job.Record.Project, Branch: job.Record.Branch, UpProject: job.UpProject, Detail: p,
+			Project: job.Record.Project, Branch: job.Record.Branch, UpProject: job.UpProject,
+			Detail: p.Text, ProblemKind: p.Kind, Cause: p.Cause,
 		})
 		if err != nil {
 			_, _ = fmt.Fprintf(log, "qm: %v\n", err)
+			lost++
+			last = err.Error()
 		}
 	}
+	if lost == 0 {
+		return ""
+	}
+	them := "it"
+	if lost > 1 {
+		them = "them"
+	}
+	return problem.Clean(fmt.Sprintf("%s could not be written to the decision log, so qm watch and qm report do not have %s; the last error: %s", problem.Counted(lost, "problem record"), them, last))
 }
 
 // jobLog names the log of the job in dir, under qm's state folder, for a
@@ -508,7 +563,7 @@ func (r ReviewRunner) runCodex(ctx context.Context, login limits.Login, last, re
 	var out bytes.Buffer
 	cmd := reviewerCmd(ctx, r.Codex, CodexArgs(c, repo, last, filepath.Join(filepath.Dir(last), schemaFile))...)
 	cmd.Dir = repo
-	cmd.Stdin = strings.NewReader(prompt)
+	cmd.Stdin = strings.NewReader(prompt + codexLimits)
 	cmd.Stdout = io.MultiWriter(log, &out)
 	cmd.Stderr = cmd.Stdout
 	runErr := cmd.Run()
@@ -534,6 +589,19 @@ func (r ReviewRunner) runCodex(ctx context.Context, login limits.Login, last, re
 	}
 	return Findings{}, fmt.Errorf("codex wrote no last message: %w", readErr)
 }
+
+// codexLimits follow the prompt given to a Codex reviewer: what CodexArgs
+// leaves it without, and what to do instead. A subagent that is to inherit the
+// parent's saved history never starts, since --ephemeral saves none; one of
+// Codex's two subagent tools does that by default (fork_turns), the other only
+// when asked (fork_context).
+const codexLimits = `
+## Your sandbox
+
+- A shell command that runs inside the sandbox can read files, but not write, and has no network: a temporary file fails too, that of a shell here-document included. Pass a script to its interpreter as an argument instead.
+- Do not ask to run a command outside the sandbox: nobody is there to approve it.
+- Your session is not saved, so a subagent cannot inherit its history: start it without, with the option your tool has for that (` + "`fork_turns` set to `none`, or `fork_context` left out" + `), and put all it needs in its message.
+`
 
 // reviewerCmd is a reviewer command in its own process group; when ctx ends
 // the whole group is killed, so a reviewer's own children (a shell, git, a
@@ -593,8 +661,9 @@ func reviewerEnv(env []string) []string {
 	return out
 }
 
-// reviewerInstructions follow the prompt given to a Claude reviewer.
-const reviewerInstructions = "\n\nReply with JSON only, no other text, matching this JSON Schema:\n\n"
+// reviewerInstructions follow the prompt given to a Claude reviewer: the tools
+// ClaudeArgs leaves it, and the form of its reply.
+const reviewerInstructions = "\n## Your tools\n\nYou have Read, Grep and Glob only: no shell, so no git, no gh and no test run. Where the prompt asks for a command, use the change files and the repository's files instead when they answer the same question for the code at the end of the range. When they do not and the verdict needs the answer, name the check in `problems`, as a `task`.\n\nReply with JSON only, no other text, matching this JSON Schema:\n\n"
 
 // runClaude runs a Claude reviewer at tier t in repo, without qm-worker and
 // with qm-coordinator off, QM_ROLE=reviewer (preflight F16). Its raw reply is
@@ -638,19 +707,29 @@ func (r ReviewRunner) runClaude(ctx context.Context, dir, repo string, t route.T
 
 // ParseFindings reads a review reply and checks it against FindingsSchema:
 // every field present with its type, no other field, known verdict and
-// severities. A reply wrapped in a Markdown code fence is accepted. The one
-// field that may be missing is problems: a reviewer that leaves out an empty
-// list has still reviewed. Each problem is kept on one line, cut to
-// problem.MaxLen characters; an empty one is dropped.
+// severities. A reply wrapped in a Markdown code fence is accepted. The
+// fields that may be missing are problems and notes: a reviewer that leaves
+// out an empty list has still reviewed. Notes are trimmed, the empty ones
+// dropped, and never cut. A list given twice has its lists joined, and a
+// verdict given twice is an error. parseProblems says what is made of them.
 func ParseFindings(b []byte) (Findings, error) {
 	b = unfence(bytes.TrimSpace(b))
-	var top map[string]json.RawMessage
-	if err := strictUnmarshal(b, &top); err != nil {
+	values, err := objectValues(b)
+	if err != nil {
 		return Findings{}, fmt.Errorf("findings: %w", err)
 	}
+	if len(values["verdict"]) > 1 {
+		return Findings{}, errors.New("findings: verdict is given twice")
+	}
+	top := make(map[string]json.RawMessage, len(values))
+	for k, vs := range values {
+		top[k] = joinLists(vs)
+	}
 	keys := []string{"verdict", "findings"}
-	if _, ok := top["problems"]; ok {
-		keys = append(keys, "problems")
+	for _, k := range []string{"problems", "notes"} {
+		if _, ok := top[k]; ok {
+			keys = append(keys, k)
+		}
 	}
 	if err := exactKeys(top, keys...); err != nil {
 		return Findings{}, fmt.Errorf("findings: %w", err)
@@ -658,6 +737,10 @@ func ParseFindings(b []byte) (Findings, error) {
 	problems, err := parseProblems(top["problems"])
 	if err != nil {
 		return Findings{}, fmt.Errorf("findings: problems: %w", err)
+	}
+	notes, err := parseNotes(top["notes"])
+	if err != nil {
+		return Findings{}, fmt.Errorf("findings: notes: %w", err)
 	}
 	var f Findings
 	if err := json.Unmarshal(top["verdict"], &f.Verdict); err != nil {
@@ -692,14 +775,44 @@ func ParseFindings(b []byte) (Findings, error) {
 		}
 		f.Findings = append(f.Findings, x)
 	}
-	f.Problems = problems
+	f.Problems, f.Notes = problems, notes
 	return f, nil
 }
 
+// parseNotes reads a reply's notes list (raw is nil when the reply has none);
+// nil for none.
+func parseNotes(raw json.RawMessage) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var items []*string
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, errors.New("not a list of strings")
+	}
+	var out []string
+	for i, n := range items {
+		if n == nil {
+			return nil, fmt.Errorf("notes[%d] is null", i)
+		}
+		if s := strings.TrimSpace(*n); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
 // parseProblems reads a reply's problems list (raw is nil when the reply has
-// none): each one a string, cleaned and cut, the empty ones and the repeated
-// ones dropped; nil for none.
-func parseProblems(raw json.RawMessage) ([]string, error) {
+// none), the repeated ones dropped; nil for none.
+//
+// A Claude reviewer has the schema as text only, so a label can be wrong, and
+// that must not cost the whole review. A problem whose kind is missing or not
+// known is a task problem: the coordinator is told of it, so a doubt is never
+// silent. An environment problem without a known cause has the cause other.
+//
+// The schema has no form for a plain string, on purpose, but the parser takes
+// one, from a Claude reply and from findings an older qm saved, and counts it
+// as a task problem, which is what every problem was then.
+func parseProblems(raw json.RawMessage) ([]problem.Found, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -707,18 +820,123 @@ func parseProblems(raw json.RawMessage) ([]string, error) {
 	if err := json.Unmarshal(raw, &items); err != nil {
 		return nil, errors.New("not a list")
 	}
-	var out []string
+	var out []problem.Found
 	for i, item := range items {
-		var p string
-		// A null would decode as "" and be dropped unseen.
-		if bytes.Equal(bytes.TrimSpace(item), []byte("null")) || json.Unmarshal(item, &p) != nil {
-			return nil, fmt.Errorf("problems[%d] is not a string", i)
+		p, err := parseProblem(item)
+		if err != nil {
+			return nil, fmt.Errorf("problems[%d]: %w", i, err)
 		}
-		if p = problem.Cut(p); p != "" && !slices.Contains(out, p) {
+		if !slices.Contains(out, p) {
 			out = append(out, p)
 		}
 	}
 	return out, nil
+}
+
+// parseProblem reads one item of the problems list (parseProblems), its text
+// cleaned and cut. One without a text is kept as a task problem that says so.
+// A kind given twice is in doubt, so it is a task problem; a cause given
+// twice is other, and of texts the first that says something is taken.
+func parseProblem(raw json.RawMessage) (problem.Found, error) {
+	// A null would decode as "" and pass for a problem without a text.
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return problem.Found{}, errors.New("null is no problem")
+	}
+	var kind, cause, text string
+	if json.Unmarshal(raw, &text) != nil {
+		m, err := objectValues(raw)
+		if err != nil {
+			return problem.Found{}, errors.New("neither an object nor a string")
+		}
+		for _, v := range m["text"] {
+			var t string
+			if json.Unmarshal(v, &t) != nil && len(m["text"]) == 1 {
+				return problem.Found{}, errors.New("text is not a string")
+			}
+			if problem.Clean(text) == "" {
+				text = t
+			}
+		}
+		kind, cause = onlyString(m["kind"]), onlyString(m["cause"])
+	}
+	f := problem.Found{Kind: problem.Task, Text: problem.Cut(text)}
+	switch {
+	case f.Text == "":
+		f.Text = problem.NoText
+	case kind == problem.Environment:
+		f.Kind, f.Cause = problem.Environment, problem.CauseOther
+		if slices.Contains(problem.Causes, cause) {
+			f.Cause = cause
+		}
+	}
+	return f, nil
+}
+
+// joinLists is the lists vs, the values of one key, as one list in order. A
+// value that is not a list is returned as it is, for its parser to refuse.
+func joinLists(vs []json.RawMessage) json.RawMessage {
+	if len(vs) == 1 {
+		return vs[0]
+	}
+	all := []json.RawMessage{}
+	for _, v := range vs {
+		var items []json.RawMessage
+		if json.Unmarshal(v, &items) != nil || items == nil {
+			return v
+		}
+		all = append(all, items...)
+	}
+	b, err := json.Marshal(all)
+	if err != nil {
+		return nil // cannot be: each item was decoded from valid JSON
+	}
+	return b
+}
+
+// objectValues is every value of each key of the JSON object raw, in order;
+// anything after the object is an error.
+// Decoding into a struct would take a key in another case (Kind) for the
+// field, and a struct or a map keeps only the last value of a repeated key.
+func objectValues(raw json.RawMessage) (map[string][]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if t, err := dec.Token(); err != nil {
+		return nil, err
+	} else if t != json.Delim('{') {
+		return nil, errors.New("not an object")
+	}
+	m := map[string][]json.RawMessage{}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		k, ok := t.(string)
+		if !ok {
+			return nil, errors.New("a key is not a string")
+		}
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, err
+		}
+		m[k] = append(m[k], v)
+	}
+	if _, err := dec.Token(); err != nil { // the closing brace
+		return nil, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("data after the JSON value")
+	}
+	return m, nil
+}
+
+// onlyString is the string vs holds alone; "" for none, for more than one and
+// for another type.
+func onlyString(vs []json.RawMessage) string {
+	var s string
+	if len(vs) != 1 || json.Unmarshal(vs[0], &s) != nil {
+		return ""
+	}
+	return s
 }
 
 // unfence strips a Markdown code fence around b, if there is one. A reply

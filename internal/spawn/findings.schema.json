@@ -6,7 +6,8 @@
   "required": [
     "verdict",
     "findings",
-    "problems"
+    "problems",
+    "notes"
   ],
   "properties": {
     "verdict": {
@@ -55,6 +56,65 @@
     },
     "problems": {
       "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "text"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "description": "task: the coordinator must act on it, a check the verdict needed and you could not run included, whatever stopped it",
+                "enum": [
+                  "task"
+                ]
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "cause",
+              "kind",
+              "text"
+            ],
+            "properties": {
+              "cause": {
+                "type": "string",
+                "enum": [
+                  "missing-file",
+                  "missing-tool",
+                  "subagent-failed",
+                  "sandbox-refused",
+                  "other"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "description": "environment: something the prompt promises you stayed broken to the end, and it prevented no check the verdict needed",
+                "enum": [
+                  "environment"
+                ]
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "notes": {
+      "type": "array",
+      "description": "answers the prompt asked for and areas you checked and found clean, one per item; empty when there is nothing to say",
       "items": {
         "type": "string"
       }
