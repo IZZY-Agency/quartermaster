@@ -531,3 +531,17 @@ func TestLiveTmuxChangedAtTheKill(t *testing.T) {
 		})
 	}
 }
+
+// A missing session is created whatever real tmux answers has-session with:
+// no server yet, a server without that session, and one with no session at all.
+func TestLiveTmuxCreatesAMissingSession(t *testing.T) {
+	l := newLiveTmux(t)
+	l.spawn("first", "w", "exec sleep 600")
+	l.spawn("second", "w", "exec sleep 600")
+	l.do("set-option", "-g", "exit-empty", "off")
+	l.do("kill-session", "-t", "=first")
+	l.do("kill-session", "-t", "=second")
+	if ref := l.spawn("third", "w", "exec sleep 600"); ref.ID == "" {
+		t.Errorf("on a server with no session: %+v", ref)
+	}
+}

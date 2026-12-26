@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.7.5
+
+Fixes for a terminal that hangs, agterm or tmux. No routing change.
+
+- **agterm that does not answer no longer blocks qm.** Every call of
+  `agtermctl` has a bound of 30 seconds, so `qm spawn worker`, `qm up` and
+  `qm down` end instead of waiting for ever. The bound is for an agterm that
+  hangs, not a limit on speed. A call that was not answered is said to be
+  so, and a change it was to make counts as not known, never as not made.
+- **`qm up` does not open a second tab for a session it could not check.**
+  When agterm's listing fails, times out or misses a closed window, a
+  session with a recorded tab is held, not started in a new tab, and the
+  line says how to go on: run `qm up` again once agterm lists every window
+  (a closed one: File > Open Window), or `qm up --here` for the coordinator.
+- **tmux that does not answer stops the command.** Every `tmux` call has
+  the same bound. When a tmux server hangs, `qm spawn worker`, `qm up`,
+  `qm down` and `qm finish` say after 30 seconds who did not answer and stop
+  right there, as Ctrl-C would: nothing after that call is done. A window
+  qm was opening or closing in that call may or may not have opened or
+  closed, so look at what tmux shows (`tmux list-windows -a`) before you run
+  qm again.
+- **A new tmux session only when there is none.** `qm spawn worker` and
+  `qm up` took any failure of `tmux has-session` as "no such session" and
+  made a new one. Now only tmux's own answer that the session does not
+  exist does; any other failure is reported and nothing is started.
+
 ## 0.7.4
 
 Four additions for agterm and one fix. Nothing changes under tmux, and no

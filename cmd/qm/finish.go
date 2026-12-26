@@ -43,6 +43,7 @@ const finishStepTimeout = 2 * time.Minute
 // something, and said why, ran too); 1 without the proof, or when a step
 // failed; 2 on bad input, or outside a recorded project.
 func runFinish(args []string, stdout, stderr io.Writer) int {
+	defer stopOnSilentTmux("qm finish", stderr)()
 	err := finishMain(args, stdout, stderr)
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):

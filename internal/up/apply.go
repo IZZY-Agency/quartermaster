@@ -177,8 +177,10 @@ type Outcome struct {
 	// script is ready, and the caller runs it in place of qm when Err is nil.
 	Here bool
 	// waitFor is the session id typed into a reused tab, which Apply waits
-	// to see running once every step has started.
-	waitFor string
+	// to see running once every step has started. unanswered says the typing
+	// was not answered (Err): what was seen is then added to Err.
+	waitFor    string
+	unanswered bool
 	// warn is a warning of the start itself, joined into Ref.Warning.
 	warn string
 }
@@ -311,7 +313,8 @@ type Stale struct {
 // starting anything: Close (tmux windows), in order; Reuse, the idle agterm
 // tab recorded for a session, by the step's session id, which the session is
 // started in; Notes, a recorded tab left open; Warn, warnings by session id
-// (a listing that failed). Listed is set when the listing was complete, so
+// (a listing that failed); Held, by session id too, why a step is not started:
+// its recorded agterm tab could not be looked for (notChecked). Listed is set when the listing was complete, so
 // a recorded session it does not show is gone (under agterm every window
 // was read); Shown holds the sessions listed, by id, also those of a partial
 // listing.
@@ -320,6 +323,7 @@ type StalePlan struct {
 	Reuse  map[string]launch.SessionRef
 	Notes  []string
 	Warn   map[string][]string
+	Held   map[string]error
 	Listed bool
 	Shown  map[string]launch.SessionRef
 	reused []reuse // Reuse in step order, for RenderStale
@@ -334,7 +338,8 @@ type reuse struct {
 // id wherever it is; tmux: the project's tmux session) and says what Apply
 // does about the terminal session recorded for each session about to start:
 // an agterm tab that is listed by id and idle is reused (Reuse); one not
-// found while an agterm window was not read is left alone with a note; one that is busy is left
+// found because the listing failed or an agterm window was not read is left
+// alone and its session is not started (Held, decision 52); one that is busy is left
 // open with a note and a new tab is opened; one not listed is a new session.
 // A tmux window is closed when its id and name match the record, it has one
 // pane, that pane is dead or runs a shell, and qm opened it (Close): a window
@@ -345,7 +350,7 @@ type reuse struct {
 // asking. Without a Lister or Closer, or with nothing to start, it lists
 // nothing.
 func PlanStale(ctx context.Context, p *Project, steps []Step, d Deps) *StalePlan {
-	sp := &StalePlan{Warn: map[string][]string{}, Reuse: map[string]launch.SessionRef{}}
+	sp := &StalePlan{Warn: map[string][]string{}, Reuse: map[string]launch.SessionRef{}, Held: map[string]error{}}
 	if d.Lister == nil || d.Closer == nil || Starts(steps) == 0 {
 		return sp
 	}
@@ -353,9 +358,21 @@ func PlanStale(ctx context.Context, p *Project, steps []Step, d Deps) *StalePlan
 	// A partial listing (an agterm window not read) is used for the tabs it
 	// shows; a tab it does not show is not known, so nothing is dropped.
 	partial := errors.Is(err, launch.ErrPartial)
+	// keepID are the tabs known to be there, never reused or closed.
+	keepID := map[string]bool{}
+	for _, id := range d.Self {
+		keepID[id] = true
+	}
+	for _, s := range steps {
+		if s.Action == Leave {
+			if ref, ok := p.Sessions[s.SessionID]; ok {
+				keepID[ref.ID] = true
+			}
+		}
+	}
 	if err != nil && !partial {
 		for _, s := range steps {
-			if s.Action == Resume || s.Action == Fresh {
+			if (s.Action == Resume || s.Action == Fresh) && !sp.hold(p, s, d, err) {
 				sp.Warn[s.SessionID] = append(sp.Warn[s.SessionID], "stale sessions not closed: "+err.Error())
 			}
 		}
@@ -369,17 +386,6 @@ func PlanStale(ctx context.Context, p *Project, steps []Step, d Deps) *StalePlan
 	sp.Listed, sp.Shown = !partial, map[string]launch.SessionRef{}
 	for _, l := range listed {
 		sp.Shown[l.ID] = l
-	}
-	keepID := map[string]bool{}
-	for _, id := range d.Self {
-		keepID[id] = true
-	}
-	for _, s := range steps {
-		if s.Action == Leave {
-			if ref, ok := p.Sessions[s.SessionID]; ok {
-				keepID[ref.ID] = true
-			}
-		}
 	}
 	taken := map[string]bool{}
 	for _, s := range steps {
@@ -419,6 +425,9 @@ func PlanStale(ctx context.Context, p *Project, steps []Step, d Deps) *StalePlan
 				sp.Notes = append(sp.Notes, fmt.Sprintf("%s: its tab (agterm %s) is busy: left open, a new tab will be opened", oneLine(s.Name), l.ID))
 			}
 		}
+		if !shown && partial && sp.hold(p, s, d, err) {
+			continue
+		}
 		if !shown && !keepID[rec.ID] && partial {
 			sp.Notes = append(sp.Notes, fmt.Sprintf("%s: its tab (%s %s) was not found, and %v: left alone, a new tab will be opened", oneLine(s.Name), rec.Launcher, rec.ID, err))
 		} else if !shown && !keepID[rec.ID] {
@@ -428,6 +437,42 @@ func PlanStale(ctx context.Context, p *Project, steps []Step, d Deps) *StalePlan
 		}
 	}
 	return sp
+}
+
+// hold keeps step s from starting when it has a recorded agterm tab that the
+// listing could not look for (cause), and notes it; it says whether it did. A
+// tab of keepID is held too: keeping it from being reused or closed is not
+// having seen it. A coordinator started here (d.Here) needs no earlier tab.
+func (sp *StalePlan) hold(p *Project, s Step, d Deps, cause error) bool {
+	rec, ok := p.Sessions[s.SessionID]
+	if !ok || rec.ID == "" || rec.Launcher != "agterm" || launcherKind(d.Launcher) != "agterm" {
+		return false
+	}
+	if d.Here != nil && s.Role == RoleCoordinator {
+		return false
+	}
+	held := notChecked(s, rec, cause)
+	sp.Held[s.SessionID] = held
+	sp.Notes = append(sp.Notes, oneLine(s.Name)+": "+held.Error())
+	return true
+}
+
+// notChecked is the error of step s that is not started because its recorded
+// agterm tab old could not be checked (cause): a tab not found then is unknown,
+// never gone (decision 52). It names the way out; only the coordinator's tab
+// can be given up (qm up --here). Only cause's words are kept: a listing that
+// could not be read made no launch call, so it is no launch.ErrMaybeStarted,
+// and the words of that mark are not said.
+func notChecked(s Step, old launch.SessionRef, cause error) error {
+	way := "run qm up again once agterm answers and lists every window (a closed one: File > Open Window)"
+	if s.Role == RoleCoordinator {
+		way += ", or start the coordinator in this tab with qm up --here"
+	}
+	said := cause.Error()
+	if errors.Is(cause, launch.ErrMaybeStarted) {
+		said = "agterm's answer could not be read"
+	}
+	return fmt.Errorf("its tab (agterm %s) could not be checked (%s): nothing was started; %s", old.ID, said, way)
 }
 
 // RenderStale says what PlanStale found: a line per tab reused, a line per
@@ -579,6 +624,11 @@ func start(ctx context.Context, p *Project, steps []Step, s Step, d Deps, sp *St
 		live, err := d.Live()
 		if err != nil {
 			o.Err = fmt.Errorf("the running sessions were not read again, so %s was not started (it may have been resumed by hand meanwhile): %w", s.Name, err)
+			_, runs := live[s.SessionID]
+			_, instead := live[s.Instead]
+			if sp != nil && sp.Held[s.SessionID] != nil && !runs && !instead {
+				o.Err = fmt.Errorf("%w; %w", sp.Held[s.SessionID], o.Err)
+			}
 			return
 		}
 		for _, id := range []string{s.SessionID, s.Instead} {
@@ -593,6 +643,10 @@ func start(ctx context.Context, p *Project, steps []Step, s Step, d Deps, sp *St
 			}
 			return
 		}
+	}
+	if sp != nil && sp.Held[s.SessionID] != nil {
+		o.Err = sp.Held[s.SessionID]
+		return
 	}
 	var (
 		script string
@@ -760,9 +814,13 @@ func start(ctx context.Context, p *Project, steps []Step, s Step, d Deps, sp *St
 				return
 			}
 		}
-		var reused bool
-		if o.Ref, reused, err = launchStep(ctx, p, s, d, sp, o.Script); err != nil {
+		var typed bool
+		if o.Ref, typed, err = launchStep(ctx, p, s, d, sp, o.Script); err != nil {
 			o.Err = err
+			if typed {
+				// The line may be in the tab: watched like a typed one.
+				o.waitFor, o.unanswered = sid, true
+			}
 			if withdraw != nil {
 				o.Err = startFailed(p, sid, newRec, withdraw, d, err, o.Script)
 			} else if !errors.Is(err, launch.ErrMaybeStarted) {
@@ -770,7 +828,7 @@ func start(ctx context.Context, p *Project, steps []Step, s Step, d Deps, sp *St
 			}
 			return
 		}
-		if reused {
+		if typed {
 			// Checked once every step has started (waitStarted). A fresh
 			// start's worker Record is logged either way: should the line
 			// never run, the next plan falls back to the session it
@@ -876,14 +934,15 @@ func logStarted(p *Project, sid string, r route.Record, d Deps) error {
 }
 
 // launchStep starts the script of step s: in its recorded idle agterm tab
-// when sp plans to reuse it, else in a new session; reused says which. Right
+// when sp plans to reuse it, else in a new session; typed says which. Right
 // before a reuse it lists the terminal again: a tab no longer listed, or no
-// longer an idle shell, is left alone (a note) and a new session opened.
+// longer an idle shell, is left alone (a note) and a new session opened; a
+// tab that could not be checked is an error and nothing is started.
 // Only agterm's definite refusal (launch.ErrRefused) falls back to a new
 // session and then closes the old tab, whose failure is a Warning on the
 // returned ref; any other failure is the error, and the tab may have
-// received the line, so nothing else is started.
-func launchStep(ctx context.Context, p *Project, s Step, d Deps, sp *StalePlan, script string) (ref launch.SessionRef, reused bool, err error) {
+// received the line (typed is set with it), so nothing else is started.
+func launchStep(ctx context.Context, p *Project, s Step, d Deps, sp *StalePlan, script string) (ref launch.SessionRef, typed bool, err error) {
 	spec := launch.LaunchSpec{Name: s.Name, Cwd: s.Cwd, Script: script, WorkspaceName: p.Workspace}
 	var old launch.SessionRef
 	var planned bool
@@ -895,7 +954,11 @@ func launchStep(ctx context.Context, p *Project, s Step, d Deps, sp *StalePlan, 
 		ref, err = d.Launcher.Spawn(ctx, spec)
 		return ref, false, err
 	}
-	if note := stillIdle(ctx, p, d, old); note != "" {
+	note, unchecked := stillIdle(ctx, p, d, old)
+	if unchecked != nil {
+		return launch.SessionRef{}, false, notChecked(s, old, unchecked)
+	}
+	if note != "" {
 		ref, err = d.Launcher.Spawn(ctx, spec)
 		ref.Warning = strings.Join(append([]string{note}, nonEmpty(ref.Warning)...), "; ")
 		return ref, false, err
@@ -904,14 +967,18 @@ func launchStep(ctx context.Context, p *Project, s Step, d Deps, sp *StalePlan, 
 		return ref, true, nil
 	}
 	if !errors.Is(err, launch.ErrRefused) {
-		return launch.SessionRef{}, false, fmt.Errorf("%w: %w; the tab (agterm %s) may have received the launch line: look at it before running qm up again", launch.ErrMaybeStarted, err, old.ID)
+		return launch.SessionRef{}, true, fmt.Errorf("%w: %w; the tab (agterm %s) may have received the launch line: look at it before running qm up again", launch.ErrMaybeStarted, err, old.ID)
 	}
 	if ref, err = d.Launcher.Spawn(ctx, spec); err != nil {
 		return ref, false, err
 	}
 	// The old tab is closed only while it is still an idle shell of one pane
 	// with no companions (stillIdle, read again now).
-	if note := stillIdle(ctx, p, d, old); note != "" {
+	note, unchecked = stillIdle(ctx, p, d, old)
+	if unchecked != nil {
+		note = unchecked.Error()
+	}
+	if note != "" {
 		ref.Warning = strings.Join(append(nonEmpty(ref.Warning), fmt.Sprintf("stale session %s not closed: %s", old.ID, note)), "; ")
 	} else if d.Closer != nil {
 		if err := d.Closer.Close(ctx, old); err != nil && !errors.Is(err, launch.ErrGone) {
@@ -922,34 +989,35 @@ func launchStep(ctx context.Context, p *Project, s Step, d Deps, sp *StalePlan, 
 }
 
 // stillIdle lists agterm's tabs again and says why tab old may not
-// be typed into now ("" when it may): it is no longer listed, or no longer
-// an idle shell, or the listing failed. Without a Lister it trusts the plan.
-func stillIdle(ctx context.Context, p *Project, d Deps, old launch.SessionRef) string {
+// be typed into now (note "" when it may): it is no longer listed, or no longer
+// an idle shell. unchecked is set instead when that cannot be said: the listing
+// failed, or was partial without the tab. Without a Lister it trusts the plan.
+func stillIdle(ctx context.Context, p *Project, d Deps, old launch.SessionRef) (note string, unchecked error) {
 	if d.Lister == nil {
-		return ""
+		return "", nil
 	}
 	listed, err := d.Lister.Sessions(ctx, p.Workspace)
 	if err != nil && !errors.Is(err, launch.ErrPartial) {
-		return fmt.Sprintf("agterm was not listed again (%v): its tab (agterm %s) left alone, a new tab opened", err, old.ID)
+		return "", fmt.Errorf("agterm was not listed again: %w", err)
 	}
 	for _, l := range listed {
 		if l.ID == old.ID {
 			if l.Split {
-				return fmt.Sprintf("its tab (agterm %s) is now split into several panes: left open, a new tab opened", old.ID)
+				return fmt.Sprintf("its tab (agterm %s) is now split into several panes: left open, a new tab opened", old.ID), nil
 			}
 			if l.Companions {
-				return fmt.Sprintf("its tab (agterm %s) has companion sessions: left open, a new tab opened", old.ID)
+				return fmt.Sprintf("its tab (agterm %s) has companion sessions: left open, a new tab opened", old.ID), nil
 			}
 			if l.Idle {
-				return ""
+				return "", nil
 			}
-			return fmt.Sprintf("its tab (agterm %s) is no longer an idle shell: left open, a new tab opened", old.ID)
+			return fmt.Sprintf("its tab (agterm %s) is no longer an idle shell: left open, a new tab opened", old.ID), nil
 		}
 	}
 	if err != nil {
-		return fmt.Sprintf("its tab (agterm %s) was not found, and %v: left alone, a new tab opened", old.ID, err)
+		return "", err
 	}
-	return fmt.Sprintf("its tab (agterm %s) is no longer listed: a new tab opened", old.ID)
+	return fmt.Sprintf("its tab (agterm %s) is no longer listed: a new tab opened", old.ID), nil
 }
 
 // reuseStep is how often waitStarted reads the running sessions.
@@ -960,14 +1028,16 @@ const reuseStep = 500 * time.Millisecond
 // deadline for all, d.ReuseWait (15 seconds by default), read every
 // reuseStep, with a progress line, and no longer than ctx. A session that
 // never shows gets the warning "typed into agterm ID but claude did not
-// start". Without d.Live it does not check.
+// start". For a typing that was not answered (unanswered) what was seen is
+// added to the Outcome's Err instead, and "did not start" only when the last
+// read was complete. Without d.Live it does not check.
 func waitStarted(ctx context.Context, d Deps, outs []Outcome) {
 	if d.Live == nil {
 		return
 	}
 	pending := map[string]int{}
 	for i := range outs {
-		if id := outs[i].waitFor; id != "" && outs[i].Err == nil {
+		if id := outs[i].waitFor; id != "" && (outs[i].Err == nil || outs[i].unanswered) {
 			pending[id] = i
 		}
 	}
@@ -985,10 +1055,15 @@ func waitStarted(ctx context.Context, d Deps, outs []Outcome) {
 		d.Progress(fmt.Sprintf("waiting up to %s for claude to start in %d reused tab(s)", wait, len(pending)))
 	}
 	why := "claude did not start"
+	var unread error
 	for i := 0; len(pending) > 0; i++ {
-		live, _ := d.Live() // those read, when not all are known
-		for id := range pending {
+		live, err := d.Live() // those read, when not all are known
+		unread = err
+		for id, i := range pending {
 			if _, ok := live[id]; ok {
+				if outs[i].unanswered {
+					outs[i].Err = fmt.Errorf("%w; claude started there", outs[i].Err)
+				}
 				delete(pending, id)
 			}
 		}
@@ -1006,6 +1081,14 @@ func waitStarted(ctx context.Context, d Deps, outs []Outcome) {
 	}
 	for _, i := range pending {
 		o := &outs[i]
+		if o.unanswered {
+			said := why
+			if unread != nil {
+				said = "qm could not tell whether claude started"
+			}
+			o.Err = fmt.Errorf("%w; %s there", o.Err, said)
+			continue
+		}
 		o.Ref.Warning = strings.Join(append(nonEmpty(o.Ref.Warning), fmt.Sprintf("typed into agterm %s but %s", o.Ref.ID, why)), "; ")
 	}
 }

@@ -68,7 +68,7 @@ func TestUpUnderTmuxRenamesNothing(t *testing.T) {
 			}
 			switch args[0] {
 			case "has-session":
-				return nil, errors.New("can't find session")
+				return nil, errors.New("can't find session: proj")
 			case "list-windows":
 				return nil, errors.New("can't find session: clients")
 			}

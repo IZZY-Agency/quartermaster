@@ -95,7 +95,8 @@ func TestUpReusesAnIdleTabInAnotherWindow(t *testing.T) {
 }
 
 // qm up: a recorded tab not found while a window was not read is neither
-// reused nor dropped from the state; the plan says why.
+// reused nor dropped from the state, and its session is not started (decision
+// 52); the plan says why.
 func TestUpTabNotFoundInAPartialListingIsKept(t *testing.T) {
 	var logged []route.Record
 	f := &fakeAgterm{ws: "repo", tree: []launch.SessionRef{{ID: "s-coord", Name: "repo-coord"}}, otherBad: true}
@@ -109,26 +110,30 @@ func TestUpTabNotFoundInAPartialListingIsKept(t *testing.T) {
 	recs := []route.Record{profiled(w, warmID, "w-warm", "warm", now.Add(-time.Hour))}
 	steps := w.plan(t, recs, []claudecode.Proc{{PID: 301, Cmd: "claude -n repo-coord"}})
 	sp := PlanStale(context.Background(), &w.project, steps, d)
-	Apply(context.Background(), &w.project, steps, d)
+	outs := Apply(context.Background(), &w.project, steps, d)
 	if _, ok := w.project.Sessions["gone"]; !ok {
 		t.Errorf("a tab that may be in the unread window was dropped: %v", w.project.Sessions)
 	}
 	if !slices.ContainsFunc(sp.Notes, func(n string) bool {
-		return strings.Contains(n, "s-warm-old) was not found") && strings.Contains(n, "window win1 was not read")
+		return strings.Contains(n, "s-warm-old) could not be checked") && strings.Contains(n, "window win1 was not read")
 	}) {
 		t.Errorf("the plan does not say a window was not read: notes %q warn %v", sp.Notes, sp.Warn)
 	}
 	if len(sp.Reuse) != 0 || len(sp.Close) != 0 {
 		t.Errorf("acted on a tab not known: %+v", sp)
 	}
-	// The restored worker's own old tab is neither typed into nor closed;
-	// the worker starts in a new tab, which the state records in its place
-	// (as for a busy old tab: the note above says the old one was left).
-	if len(f.typed) != 0 || slices.Contains(f.verbs(), "session close s-warm-old") {
-		t.Errorf("the worker's old tab was touched: typed %q, calls %v", f.typed, f.verbs())
+	// The worker's own old tab is neither typed into nor closed, no new one is
+	// opened, and the state keeps it.
+	if len(f.typed) != 0 || slices.ContainsFunc(f.verbs(), func(v string) bool {
+		return strings.HasPrefix(v, "session new") || v == "session close s-warm-old"
+	}) {
+		t.Errorf("something was started or touched: typed %q, calls %v", f.typed, f.verbs())
 	}
-	if got := w.project.Sessions[warmID]; got.ID != "s-1" {
-		t.Errorf("the worker's ref is %+v, want its new tab s-1", got)
+	if got := w.project.Sessions[warmID]; got.ID != "s-warm-old" {
+		t.Errorf("the worker's ref is %+v, want its recorded tab s-warm-old", got)
+	}
+	if o := outcomeOf(t, outs, "w-warm"); o.Err == nil || !strings.Contains(o.Err.Error(), "nothing was started") {
+		t.Errorf("outcome %+v, want it not started", o)
 	}
 }
 

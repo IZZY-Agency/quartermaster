@@ -56,6 +56,6 @@ const noRun = "00000000-0000-0000-0000-000000000000"
 // "event run changed" at once, an unknown one "invalid event kind" (verified
 // live). Any other answer reads as unknown.
 func (a Agterm) KnowsEvent(ctx context.Context, kind string) bool {
-	_, err := a.Run(ctx, a.Bin, "events", "--json", "--kind", kind, "--run", noRun, "--after", "0")
+	_, err := a.run(ctx, "events", "--json", "--kind", kind, "--run", noRun, "--after", "0")
 	return err != nil && strings.Contains(err.Error(), "event run changed")
 }

@@ -1020,6 +1020,16 @@ previous coordinator's handoff note, your last messages and the git state.
 Resuming a cold session writes its whole context to the cache again, which is
 why the plan shows the cost before you answer.
 
+**A recorded tab qm cannot check.** Under agterm `qm up` opens a new tab for a
+session in place of its recorded one only when it can see that one is gone or in
+use. When the tabs cannot be listed, or a window cannot be read (a closed one
+included) and the tab is not among those read, that session is not started: the
+tab stays recorded, the plan and the step's line say so, and the other sessions
+go on. Run `qm up` again once agterm answers and lists every window (a closed
+window: File > Open Window), or give the coordinator's tab up with `qm up --here`.
+A call to agterm that gets no answer ends after 30 seconds, which is meant for an
+agterm that hangs, not one that is slow.
+
 **qm down.** Records each session's context and last activity in the decision
 log, saves the state, then closes the workers' terminal sessions and the
 coordinator's last. In agterm a recorded tab is found by its id in every

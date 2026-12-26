@@ -266,7 +266,9 @@ func (a Agterm) allSessions(ctx context.Context) (refs []SessionRef, complete bo
 // allWorkspaces reads the workspaces of every open window. complete is false
 // when the window list or one window's tree could not be read, and why says
 // what was not read; the workspaces read are returned all the same, from the
-// frontmost window alone when the list fails. Nothing read is an error.
+// frontmost window alone when the list fails. Nothing read is an error. why
+// and err name the first thing not read, and a call agterm did not answer
+// (ErrNoAnswer) beside it.
 func (a Agterm) allWorkspaces(ctx context.Context) (out []Workspace, complete bool, why error, err error) {
 	windows, closed, werr := a.openWindows(ctx)
 	var closedErr error
@@ -282,7 +284,13 @@ func (a Agterm) allWorkspaces(ctx context.Context) (out []Workspace, complete bo
 			if closedErr != nil {
 				err = fmt.Errorf("%w; %w", err, closedErr)
 			}
+			err = keepNoAnswer(err, werr)
 			return nil, false, nil, err
+		}
+		// agterm listed no window at all, open or closed, and its tree an empty
+		// list of workspaces: nothing is left unread.
+		if werr == nil && windows != nil && len(closed) == 0 && wss != nil && len(wss) == 0 {
+			return wss, true, nil, nil
 		}
 		switch {
 		case werr != nil:
@@ -301,9 +309,11 @@ func (a Agterm) allWorkspaces(ctx context.Context) (out []Workspace, complete bo
 		wss, err := a.workspaces(ctx, w)
 		if err != nil {
 			complete = false
+			err = fmt.Errorf("window %s was not read: %w", w, err)
 			if firstErr == nil {
-				firstErr = fmt.Errorf("window %s was not read: %w", w, err)
+				firstErr = err
 			}
+			firstErr = keepNoAnswer(firstErr, err)
 			continue
 		}
 		read++
@@ -313,6 +323,15 @@ func (a Agterm) allWorkspaces(ctx context.Context) (out []Workspace, complete bo
 		return nil, false, nil, firstErr
 	}
 	return out, complete, firstErr, nil
+}
+
+// keepNoAnswer is err with other added when only other says that agterm did
+// not answer, so a timeout is not hidden behind an earlier fault.
+func keepNoAnswer(err, other error) error {
+	if errors.Is(other, ErrNoAnswer) && !errors.Is(err, ErrNoAnswer) {
+		return fmt.Errorf("%w; %w", err, other)
+	}
+	return err
 }
 
 func flatten(wss []Workspace) []SessionRef {
@@ -325,7 +344,8 @@ func flatten(wss []Workspace) []SessionRef {
 
 // openWindows lists the ids of agterm's open windows; closed names each
 // closed window listed too (its name, quoted, else its id), whose live
-// sessions no tree read shows.
+// sessions no tree read shows. ids is nil only when the answer holds no list
+// of windows: a list with no open one gives an empty ids.
 func (a Agterm) openWindows(ctx context.Context) (ids, closed []string, err error) {
 	raw, err := a.call(ctx, "window list", "window", "list", "--json")
 	if err != nil {
@@ -340,6 +360,9 @@ func (a Agterm) openWindows(ctx context.Context) (ids, closed []string, err erro
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, nil, err
+	}
+	if res.Windows != nil {
+		ids = []string{} // nil only when the answer holds no list
 	}
 	for _, w := range res.Windows {
 		switch {

@@ -290,7 +290,7 @@ func TestWorkspaceAndNameBothError(t *testing.T) {
 
 func TestTmuxNewSessionWhenMissing(t *testing.T) {
 	spec := LaunchSpec{Name: "coordinator", Cwd: "/work/repo", Script: "/s/c.sh", WorkspaceName: "proj"}
-	r := &recorder{out: "@1\n", fail: func(a []string) bool { return a[0] == "has-session" }}
+	r := &recorder{out: "@1\n", err: "can't find session: proj", fail: func(a []string) bool { return a[0] == "has-session" }}
 	ref, err := Tmux{Bin: "tmux", Run: r.run, Inside: true}.Spawn(context.Background(), spec)
 	if err != nil {
 		t.Fatal(err)
@@ -865,7 +865,7 @@ func TestTmuxPaneOf(t *testing.T) {
 func TestTmuxNames(t *testing.T) {
 	ctx := context.Background()
 	for _, n := range []string{"", "a#(id)b", "#S", `a\b`, "tab\tx", "\x1b[31m", "bad\xff", "end;", "a|qm|b", "my.site", "a:b", "$1"} {
-		r := &recorder{out: "@1\n", fail: func(a []string) bool { return a[0] == "has-session" }}
+		r := &recorder{out: "@1\n", err: "can't find session: proj", fail: func(a []string) bool { return a[0] == "has-session" }}
 		tm := Tmux{Bin: "tmux", Run: r.run}
 		if n != "" { // no workspace asked for
 			if _, err := tm.Spawn(ctx, LaunchSpec{Name: "w", Cwd: "/w", Script: "/s.sh", WorkspaceName: n}); err == nil || !strings.Contains(err.Error(), "tmux session") {

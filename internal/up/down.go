@@ -112,7 +112,7 @@ func Down(ctx context.Context, p *Project, steps []Step, terms Terminals, keepOp
 	var listErr map[string]error
 	if !keepOpen && terms != nil {
 		var partial map[string]map[string]launch.SessionRef
-		listed, listErr, partial = listRecorded(ctx, p, terms, func(l string) bool { return l == "agterm" })
+		listed, listErr, partial, _ = listRecorded(ctx, p, terms, func(l string) bool { return l == "agterm" })
 		for id, ref := range p.Sessions {
 			if notKnownRef(ref, partial) {
 				p.keepMarker(id, before)
@@ -145,7 +145,7 @@ func Down(ctx context.Context, p *Project, steps []Step, terms Terminals, keepOp
 	if keepOpen {
 		return outs
 	}
-	others, othersErr, _ := listRecorded(ctx, p, terms, func(l string) bool { return l != "agterm" })
+	others, othersErr, _, _ := listRecorded(ctx, p, terms, func(l string) bool { return l != "agterm" })
 	maps.Copy(listed, others)
 	maps.Copy(listErr, othersErr)
 	// A tmux window moved to another session or renamed by hand is no longer
@@ -427,10 +427,11 @@ func movedWhy(ctx context.Context, finder any, workspace string, rec launch.Sess
 // in, as Down does, for showing what Down will do: the listed sessions by
 // launcher and id (a launcher whose listing failed is absent). A partial
 // agterm listing gives the tabs it shows, and each recorded tab it does not
-// show as not known (WillClose says so); so does each recorded tab of an
-// agterm whose listing failed, which Down does not close.
+// show as not known (WillClose says so, and when agterm did not answer, what
+// was not read); so does each recorded tab of an agterm whose listing failed,
+// which Down does not close.
 func DownListing(ctx context.Context, p *Project, terms Terminals) map[string]map[string]launch.SessionRef {
-	listed, failed, partial := listRecorded(ctx, p, terms, nil)
+	listed, failed, partial, unread := listRecorded(ctx, p, terms, nil)
 	if err := failed["agterm"]; err != nil {
 		byID := map[string]launch.SessionRef{}
 		for _, ref := range p.Sessions {
@@ -441,9 +442,13 @@ func DownListing(ctx context.Context, p *Project, terms Terminals) map[string]ma
 		listed["agterm"] = byID
 	}
 	for l, byID := range partial {
+		warning := notKnown
+		if err := unread[l]; errors.Is(err, launch.ErrNoAnswer) {
+			warning += " (" + err.Error() + ")"
+		}
 		for _, ref := range p.Sessions {
 			if _, seen := byID[ref.ID]; ref.Launcher == l && ref.ID != "" && !seen {
-				byID[ref.ID] = launch.SessionRef{Launcher: l, ID: ref.ID, Name: ref.Name, Warning: notKnown}
+				byID[ref.ID] = launch.SessionRef{Launcher: l, ID: ref.ID, Name: ref.Name, Warning: warning}
 			}
 		}
 		listed[l] = byID
@@ -543,11 +548,11 @@ func RunsOther(l launch.SessionRef, ids []string, cwd string, live bool) bool {
 // listed sessions by launcher and id, the listings that failed, and the
 // partial agterm listings apart (what they do not show is not known, so
 // nothing is dropped by them, and each tab is looked for again right before
-// its close).
-func listRecorded(ctx context.Context, p *Project, terms Terminals, of func(launcher string) bool) (listed map[string]map[string]launch.SessionRef, failed map[string]error, partial map[string]map[string]launch.SessionRef) {
+// its close). unread is what each partial listing did not read.
+func listRecorded(ctx context.Context, p *Project, terms Terminals, of func(launcher string) bool) (listed map[string]map[string]launch.SessionRef, failed map[string]error, partial map[string]map[string]launch.SessionRef, unread map[string]error) {
 	listed = map[string]map[string]launch.SessionRef{}
 	failed = map[string]error{}
-	partial = map[string]map[string]launch.SessionRef{}
+	partial, unread = map[string]map[string]launch.SessionRef{}, map[string]error{}
 	for _, ref := range p.Sessions {
 		l := ref.Launcher
 		if ref.ID == "" || listed[l] != nil || failed[l] != nil || partial[l] != nil || of != nil && !of(l) {
@@ -566,12 +571,12 @@ func listRecorded(ctx context.Context, p *Project, terms Terminals, of func(laun
 			}
 		}
 		if err != nil {
-			partial[l] = byID
+			partial[l], unread[l] = byID, err
 			continue
 		}
 		listed[l] = byID
 	}
-	return listed, failed, partial
+	return listed, failed, partial, unread
 }
 
 // pruneUnlisted drops from p.Sessions (remembering it in p.Dropped) every

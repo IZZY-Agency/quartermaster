@@ -21,12 +21,53 @@ type Tmux struct {
 	Inside bool // qm runs inside tmux (TMUX is set)
 }
 
+// silentProgram is tmux, or the ps it reads a window's processes with, that
+// did not answer within CallDeadline: a timeout, of which nothing about a
+// window or a session is known.
+type silentProgram string
+
+func (p silentProgram) Error() string { return string(p) + " did not answer" }
+
+func (p silentProgram) Is(target error) bool { return target == context.DeadlineExceeded }
+
+// OnSilentTmux, when set, gets the error of a tmux or ps run of a Tmux that was
+// ended at CallDeadline, before that error reaches the caller. It is unset by
+// default: the caller alone gets the error. cmd/qm sets it for the commands
+// that stop there instead (stopOnSilentTmux).
+var OnSilentTmux func(err error)
+
+// run is the one place a Tmux starts a command, bin being tmux (t.Bin) or ps:
+// a context without a deadline gets CallDeadline (bounded).
+func (t Tmux) run(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	silent := silentProgram("tmux")
+	if bin != t.Bin {
+		silent = silentProgram(bin)
+	}
+	out, err := bounded(ctx, silent, t.Run, bin, args...)
+	if OnSilentTmux != nil && errors.As(err, new(noAnswer)) {
+		OnSilentTmux(err)
+	}
+	return out, err
+}
+
+// failed is err of a run as the launcher returns it: one that was not answered
+// already says who did not answer.
+func failed(err error) error {
+	if errors.As(err, new(noAnswer)) {
+		return err
+	}
+	return fmt.Errorf("tmux: %w", err)
+}
+
 // Spawn runs, with a WorkspaceName WS: tmux has-session -t =WS, then, if it
 // exists, tmux new-window -d -P -F '#{window_id}' -t =WS: -n NAME -c DIR
 // "/bin/sh SCRIPT", else tmux new-session -d -P -F '#{window_id}' -s WS -n
 // NAME -c DIR "/bin/sh SCRIPT". Without one, inside tmux: tmux new-window -d
 // -P -F '#{window_id}' -n NAME -c DIR "/bin/sh SCRIPT"; outside: tmux
-// new-session -d -P -F '#{session_id}' -s NAME -c DIR "/bin/sh SCRIPT". The
+// new-session -d -P -F '#{session_id}' -s NAME -c DIR "/bin/sh SCRIPT". Only
+// tmux's own answer that there is no such session (noSession) means that WS
+// does not exist; any other failure of has-session is returned and nothing is
+// started. The
 // id is what -P prints, checked to be one. A session or window name tmux
 // would change, expand or run (checkSession, checkWindow) is refused before
 // tmux runs; DIR is escaped (arg).
@@ -44,9 +85,13 @@ func (t Tmux) Spawn(ctx context.Context, s LaunchSpec) (SessionRef, error) {
 		if err := checkTarget(s.WorkspaceName); err != nil {
 			return SessionRef{}, err
 		}
-		if _, err := t.Run(ctx, t.Bin, "has-session", "-t", "="+s.WorkspaceName); err == nil {
+		_, err := t.run(ctx, t.Bin, "has-session", "-t", "="+s.WorkspaceName)
+		switch {
+		case err == nil:
 			args = []string{"new-window", "-d", "-P", "-F", "#{window_id}", "-t", "=" + s.WorkspaceName + ":", "-n", s.Name}
-		} else {
+		case !noSession(t.Bin, err):
+			return SessionRef{}, failed(err)
+		default:
 			if err := checkSession(s.WorkspaceName); err != nil {
 				return SessionRef{}, err
 			}
@@ -62,12 +107,12 @@ func (t Tmux) Spawn(ctx context.Context, s LaunchSpec) (SessionRef, error) {
 		args = []string{"new-session", "-d", "-P", "-F", "#{session_id}", "-s", s.Name}
 	}
 	args = append(args, "-c", arg(s.Cwd), Command(s.Script))
-	out, err := t.Run(ctx, t.Bin, args...)
+	out, err := t.run(ctx, t.Bin, args...)
 	if err != nil {
-		if killed(err) {
+		if killed(err) || errors.Is(err, silentProgram("tmux")) {
 			err = fmt.Errorf("%w (%w)", err, ErrMaybeStarted)
 		}
-		return SessionRef{}, fmt.Errorf("tmux: %w", err)
+		return SessionRef{}, failed(err)
 	}
 	got := strings.TrimSpace(string(out))
 	if !id.MatchString(got) {
@@ -182,14 +227,14 @@ func (t Tmux) windows(ctx context.Context, workspaceName string, idle func(id st
 	if err := checkTarget(workspaceName); err != nil {
 		return nil, err
 	}
-	out, err := t.Run(ctx, t.Bin, "-u", "list-windows", "-t", "="+workspaceName, "-F", strings.Join(windowFields, sep))
+	out, err := t.run(ctx, t.Bin, "-u", "list-windows", "-t", "="+workspaceName, "-F", strings.Join(windowFields, sep))
 	if err != nil {
 		// Only tmux's own "not found" answers mean no windows; a missing
 		// binary or any other failure is an error, never "nothing running".
 		if notThere(err) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("tmux: %w", err)
+		return nil, failed(err)
 	}
 	var refs []SessionRef
 	var ps []process
@@ -240,6 +285,31 @@ func notThere(err error) bool {
 	return strings.Contains(msg, "error connecting to") && strings.Contains(msg, "no such file or directory")
 }
 
+// noSession says whether has-session of bin failed because the session does
+// not exist: one of tmux's own answers to that, read as the whole message, with
+// exit status 1 where err carries a status. The words of one found elsewhere,
+// in a socket's path, say nothing.
+func noSession(bin string, err error) bool {
+	msg := err.Error()
+	var exit interface {
+		error
+		ExitCode() int
+	}
+	if errors.As(err, &exit) {
+		if exit.ExitCode() != 1 {
+			return false
+		}
+		msg = strings.TrimSuffix(strings.TrimPrefix(msg, bin+": "), ": "+exit.Error()) // as Exec wraps it
+	}
+	switch {
+	case strings.HasPrefix(msg, "can't find session: "), strings.HasPrefix(msg, "no server running on "):
+		return true
+	case msg == "no current target": // a server that has no session at all
+		return true
+	}
+	return strings.HasPrefix(msg, "error connecting to ") && strings.HasSuffix(msg, "(No such file or directory)")
+}
+
 // process is one line of ps.
 type process struct {
 	pid, ppid int
@@ -250,7 +320,7 @@ type process struct {
 
 // processes runs ps for every process but the ended ones (zombies).
 func (t Tmux) processes(ctx context.Context) ([]process, error) {
-	out, err := t.Run(ctx, "ps", "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "tty=", "-o", "args=")
+	out, err := t.run(ctx, "ps", "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "tty=", "-o", "args=")
 	if err != nil {
 		return nil, fmt.Errorf("tmux: the processes of a window not read: %w", err)
 	}
@@ -345,12 +415,12 @@ func (t Tmux) Locate(ctx context.Context, ref SessionRef) ([]SessionRef, error) 
 	if !windowID.MatchString(ref.ID) {
 		return nil, fmt.Errorf("tmux: %q is not a window id", ref.ID)
 	}
-	out, err := t.Run(ctx, t.Bin, "-u", "list-windows", "-a", "-F", strings.Join([]string{"#{window_id}", "#{session_name}", "#{window_name}"}, sep))
+	out, err := t.run(ctx, t.Bin, "-u", "list-windows", "-a", "-F", strings.Join([]string{"#{window_id}", "#{session_name}", "#{window_name}"}, sep))
 	if err != nil {
 		if notThere(err) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("tmux: %w", err)
+		return nil, failed(err)
 	}
 	var refs []SessionRef
 	for line := range strings.Lines(string(out)) {
@@ -404,12 +474,12 @@ func (t Tmux) Close(ctx context.Context, ref SessionRef) error {
 	// the condition compares its id and its session's, and then ID is the
 	// window it looked at, in the session it was read in.
 	same := fmt.Sprintf("#{&&:#{==:#{window_id},%s},#{&&:#{==:#{session_id},%s},#{&&:#{==:#{window_panes},1},#{&&:#{==:#{window_linked},0},#{==:#{pane_pid},%d}}}}}", ref.ID, now.tmuxSession, now.PanePID)
-	out, err := t.Run(ctx, t.Bin, "if-shell", "-F", "-t", "="+ref.Workspace+":"+ref.ID, same, "kill-window -t "+ref.ID, "display-message -p "+changedWord)
+	out, err := t.run(ctx, t.Bin, "if-shell", "-F", "-t", "="+ref.Workspace+":"+ref.ID, same, "kill-window -t "+ref.ID, "display-message -p "+changedWord)
 	switch {
 	case err != nil && notThere(err):
 		return fmt.Errorf("tmux: %w: %v", ErrGone, err)
 	case err != nil:
-		return fmt.Errorf("tmux: %w", err)
+		return failed(err)
 	case strings.TrimSpace(string(out)) == changedWord:
 		return &ChangedError{ID: ref.ID, Why: "it changed right before its close"}
 	}
@@ -485,9 +555,9 @@ func (t Tmux) PaneOf(ctx context.Context, pane string) (session, window, windowN
 	if !paneID.MatchString(pane) {
 		return "", "", "", fmt.Errorf("tmux: %q is not a pane id", pane)
 	}
-	out, err := t.Run(ctx, t.Bin, "-u", "display-message", "-p", "-t", pane, strings.Join([]string{"#{pane_id}", "#{window_id}", "#{window_linked}", "#{session_group_size}", "#{session_name}", "#{window_name}"}, sep))
+	out, err := t.run(ctx, t.Bin, "-u", "display-message", "-p", "-t", pane, strings.Join([]string{"#{pane_id}", "#{window_id}", "#{window_linked}", "#{session_group_size}", "#{session_name}", "#{window_name}"}, sep))
 	if err != nil {
-		return "", "", "", fmt.Errorf("tmux: %w", err)
+		return "", "", "", failed(err)
 	}
 	line := strings.TrimRight(string(out), "\r\n")
 	parts := strings.Split(line, sep)
@@ -512,9 +582,9 @@ func (t Tmux) WindowOf(ctx context.Context, pane string) (string, error) {
 	if !paneID.MatchString(pane) {
 		return "", fmt.Errorf("tmux: %q is not a pane id", pane)
 	}
-	out, err := t.Run(ctx, t.Bin, "display-message", "-p", "-t", pane, "#{pane_id} #{window_id}")
+	out, err := t.run(ctx, t.Bin, "display-message", "-p", "-t", pane, "#{pane_id} #{window_id}")
 	if err != nil {
-		return "", fmt.Errorf("tmux: %w", err)
+		return "", failed(err)
 	}
 	got, id, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
 	if got != pane || !windowID.MatchString(id) {
@@ -540,12 +610,12 @@ func (t Tmux) panes(ctx context.Context, target string) ([]pane, error) {
 	if !windowID.MatchString(id) && (id != target || !paneID.MatchString(id)) {
 		return nil, fmt.Errorf("tmux: %q is not a window id", target)
 	}
-	out, err := t.Run(ctx, t.Bin, "list-panes", "-t", target, "-F", strings.Join([]string{"#{window_id}", "#{pane_id}", "#{pane_dead}", "#{pane_tty}"}, sep))
+	out, err := t.run(ctx, t.Bin, "list-panes", "-t", target, "-F", strings.Join([]string{"#{window_id}", "#{pane_id}", "#{pane_dead}", "#{pane_tty}"}, sep))
 	if err != nil {
 		if notThere(err) {
 			return nil, fmt.Errorf("tmux: %w: %v", ErrGone, err)
 		}
-		return nil, fmt.Errorf("tmux: %w", err)
+		return nil, failed(err)
 	}
 	var ps []pane
 	for line := range strings.Lines(string(out)) {
@@ -596,8 +666,8 @@ func (t Tmux) RenameWindow(ctx context.Context, window, name string) error {
 	if err := checkWindow(name); err != nil {
 		return err
 	}
-	if _, err := t.Run(ctx, t.Bin, "rename-window", "-t", window, "--", name); err != nil {
-		return fmt.Errorf("tmux: %w", err)
+	if _, err := t.run(ctx, t.Bin, "rename-window", "-t", window, "--", name); err != nil {
+		return failed(err)
 	}
 	return nil
 }

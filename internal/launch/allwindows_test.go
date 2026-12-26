@@ -155,3 +155,28 @@ func TestAgtermOnlyClosedWindowsAreNamed(t *testing.T) {
 		t.Errorf("err %v, want one that names the closed window", err)
 	}
 }
+
+// An agterm that lists no window at all, open or closed, and whose tree holds
+// an empty list of workspaces, has been read whole: a recorded tab is gone. A
+// list without the windows, a tree without its workspaces, or one that shows a
+// workspace all the same, stays partial.
+func TestAgtermNoWindowIsNotPartial(t *testing.T) {
+	empty := `{"ok":true,"result":{"tree":{"workspaces":[]}}}`
+	tabs := `{"ok":true,"result":{"tree":{"workspaces":[{"id":"w","name":"a","sessions":[{"id":"s1","name":"x"}]}]}}}`
+	for name, c := range map[string]struct {
+		windows, tree string
+		partial       bool
+	}{
+		"no window":              {windows: `[]`, tree: empty},
+		"no window list":         {windows: `null`, tree: empty, partial: true},
+		"no window, but its tab": {windows: `[]`, tree: tabs, partial: true},
+		"no tree":                {windows: `[]`, tree: `{"ok":true,"result":{}}`, partial: true},
+		"no workspaces":          {windows: `[]`, tree: `{"ok":true,"result":{"tree":{}}}`, partial: true},
+		"null workspaces":        {windows: `[]`, tree: `{"ok":true,"result":{"tree":{"workspaces":null}}}`, partial: true},
+	} {
+		_, err := (Agterm{Bin: "agtermctl", Run: rawAgterm(c.windows, c.tree)}).Sessions(context.Background(), "")
+		if errors.Is(err, ErrPartial) != c.partial || (err != nil) != c.partial {
+			t.Errorf("%s: err %v, want partial %v", name, err, c.partial)
+		}
+	}
+}

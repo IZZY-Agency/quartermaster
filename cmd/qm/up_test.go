@@ -59,6 +59,13 @@ type upAgterm struct {
 	failList error
 	// unread is a window whose tree is not answered.
 	unread string
+	// never picks the calls agterm neither does nor answers, lost those it
+	// does and then does not answer. Either ends only with its context.
+	never, lost func(call string) bool
+	// refuse answers every session type with agterm's refusal.
+	refuse bool
+	// typed is what was typed into each tab, by its id.
+	typed map[string]string
 }
 
 // inWindow says whether window holds session id.
@@ -174,8 +181,17 @@ func (f *upAgterm) acted() []string {
 	})
 }
 
-func (f *upAgterm) run(_ context.Context, _ string, args ...string) ([]byte, error) {
-	f.calls = append(f.calls, strings.Join(args, " "))
+func (f *upAgterm) run(ctx context.Context, _ string, args ...string) ([]byte, error) {
+	call := strings.Join(args, " ")
+	f.calls = append(f.calls, call)
+	if f.never != nil && f.never(call) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	lost := f.lost != nil && f.lost(call)
+	if lost && len(args) >= 2 && args[0] == "session" && args[1] == "close" {
+		delete(f.open, args[slices.Index(args, "--target")+1])
+	}
 	result := any(map[string]any{})
 	switch {
 	case len(args) >= 2 && args[0] == "session" && args[1] == "new":
@@ -191,6 +207,13 @@ func (f *upAgterm) run(_ context.Context, _ string, args ...string) ([]byte, err
 		return nil, errors.New("agtermctl: session close failed")
 	case len(args) >= 2 && args[0] == "session" && args[1] == "type":
 		// typed into a session: answered ok.
+		if f.refuse {
+			return []byte(`{"ok":false,"error":"no such session"}`), nil
+		}
+		if f.typed == nil {
+			f.typed = map[string]string{}
+		}
+		f.typed[args[slices.Index(args, "--target")+1]] += args[len(args)-1]
 	case len(args) >= 2 && args[0] == "workspace" && args[1] == "new":
 		result = map[string]string{"id": "w-new"}
 	case len(args) >= 2 && args[0] == "window" && args[1] == "list":
@@ -263,6 +286,10 @@ func (f *upAgterm) run(_ context.Context, _ string, args ...string) ([]byte, err
 			tree["projections"] = lists
 		}
 		result = map[string]any{"tree": tree}
+	}
+	if lost {
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
 	return json.Marshal(map[string]any{"ok": true, "result": result})
 }
@@ -716,7 +743,7 @@ func TestUpLaterRunTmuxAttachHint(t *testing.T) {
 			}
 			switch args[0] {
 			case "has-session":
-				return nil, errors.New("can't find session")
+				return nil, errors.New("can't find session: proj")
 			case "list-windows":
 				return nil, errors.New("can't find session: proj")
 			}

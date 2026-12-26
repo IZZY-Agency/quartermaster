@@ -10,6 +10,10 @@ import (
 	"strings"
 )
 
+// ErrNoAnswer: a run of agtermctl was ended at CallDeadline. What the call
+// was to change may have happened all the same (newErr, Reuse).
+var ErrNoAnswer = errors.New("agterm did not answer")
+
 // Agterm starts a session with agtermctl session new.
 type Agterm struct {
 	Bin string // agtermctl
@@ -155,8 +159,12 @@ const usageExit = 64
 // newErr is a failed session new, marked ErrMaybeStarted unless agtermctl
 // says the session was not opened: agterm answered ok:false, it could not
 // connect to agterm, it refused its arguments, or it did not run at all. Any
-// other failed run (a lost reply, a kill) may have opened it.
+// other failed run (a lost reply, a kill, no answer in time) may have opened
+// it.
 func newErr(err error) error {
+	if errors.Is(err, ErrNoAnswer) {
+		return fmt.Errorf("%w (%w)", err, ErrMaybeStarted)
+	}
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) {
 		return err
@@ -168,6 +176,13 @@ func newErr(err error) error {
 	return fmt.Errorf("%w (%w)", err, ErrMaybeStarted)
 }
 
+// run is the one place an Agterm starts agtermctl. A context without a
+// deadline gets CallDeadline, so an agterm that does not answer ends the call
+// (ErrNoAnswer); a context that has a deadline keeps it, shorter or longer.
+func (a Agterm) run(ctx context.Context, args ...string) ([]byte, error) {
+	return bounded(ctx, ErrNoAnswer, a.Run, a.Bin, args...)
+}
+
 // call runs agtermctl with args (verb names the command in errors), decodes
 // the {"ok":...,"error":...,"result":...} envelope and returns its result. A
 // runner error, unreadable output or ok:false is an error.
@@ -175,7 +190,10 @@ func (a Agterm) call(ctx context.Context, verb string, args ...string) (json.Raw
 	if a.Socket != "" && !slices.Contains(args, "--") {
 		args = append(slices.Clip(args), "--socket", a.Socket)
 	}
-	out, err := a.Run(ctx, a.Bin, args...)
+	out, err := a.run(ctx, args...)
+	if errors.Is(err, ErrNoAnswer) {
+		return nil, fmt.Errorf("%s %s: %w", a.Bin, verb, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -265,6 +283,9 @@ func (a Agterm) workspaces(ctx context.Context, window string) ([]Workspace, err
 		}
 	}
 	var out []Workspace
+	if res.Tree.Workspaces != nil {
+		out = []Workspace{} // nil only when the answer holds no list
+	}
 	for _, w := range res.Tree.Workspaces {
 		ws := Workspace{ID: w.ID, Name: w.Name}
 		for _, s := range w.Sessions {
@@ -304,7 +325,7 @@ func (a Agterm) AllWorkspaces(ctx context.Context) ([]Workspace, error) {
 		return nil, err
 	}
 	if !complete {
-		return wss, fmt.Errorf("agterm: %w: %v", ErrPartial, why)
+		return wss, fmt.Errorf("agterm: %w: %w", ErrPartial, why)
 	}
 	return wss, nil
 }

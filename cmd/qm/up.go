@@ -243,6 +243,7 @@ func runUp(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprint(stdout, upUsage)
 		return 0
 	}
+	defer stopOnSilentTmux("qm up", stderr)()
 	var err error
 	switch {
 	case len(args) > 0 && args[0] == "done":
@@ -652,8 +653,17 @@ func inWorkspace(l launch.Launcher, ws string) string {
 	return " in workspace " + ws
 }
 
+// coordinatorHeld says the plan does not start the coordinator, since its
+// recorded tab could not be checked (up.StalePlan.Held).
+func coordinatorHeld(steps []up.Step, sp *up.StalePlan) bool {
+	return sp != nil && slices.ContainsFunc(steps, func(s up.Step) bool {
+		return s.Role == up.RoleCoordinator && sp.Held[s.SessionID] != nil
+	})
+}
+
 // restoreWhere is whereLine for a restore: the coordinator's earlier tab
-// when the plan reuses it, its launch line when there is no launcher.
+// when the plan reuses it, its launch line when there is no launcher, and
+// that it is not started when the plan holds it.
 func restoreWhere(o upOptions, steps []up.Step, sp *up.StalePlan, noLauncher bool) string {
 	verb := "will start"
 	if o.dryRun {
@@ -664,6 +674,8 @@ func restoreWhere(o upOptions, steps []up.Step, sp *up.StalePlan, noLauncher boo
 		return whereLine(o, o.dryRun)
 	case noLauncher:
 		return "the coordinator " + verb + " from its launch line, run in a terminal of your choice"
+	case coordinatorHeld(steps, sp):
+		return "the coordinator is not started: its recorded tab could not be checked"
 	}
 	if sp != nil {
 		for _, s := range steps {
@@ -950,7 +962,9 @@ func upRestore(p *up.Project, recs []route.Record, o upOptions, d up.Deps, pickE
 	}
 	if coordStarts {
 		printLine(stdout, "%s", restoreWhere(o, steps, d.Stale, pickErr != nil))
-		printModel(stdout, model, o.dryRun)
+		if !coordinatorHeld(steps, d.Stale) {
+			printModel(stdout, model, o.dryRun)
+		}
 		if o.hereNote != "" {
 			printLine(stdout, "note: %s", o.hereNote)
 		}

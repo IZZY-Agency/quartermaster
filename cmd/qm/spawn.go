@@ -58,6 +58,7 @@ func runSpawn(args []string, stdout, stderr io.Writer) int {
 // runSpawnWorker runs qm spawn worker. Exit 2 on bad input, 1 when routing
 // or launching fails.
 func runSpawnWorker(args []string, stdout, stderr io.Writer) int {
+	defer stopOnSilentTmux("qm spawn", stderr)()
 	err := spawnWorker(args, stdout, stderr)
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):

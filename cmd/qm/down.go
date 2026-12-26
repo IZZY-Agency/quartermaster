@@ -36,6 +36,7 @@ func init() {
 // no terminal to ask in without --yes; 2 on bad input, or outside a recorded
 // project.
 func runDown(args []string, stdout, stderr io.Writer) int {
+	defer stopOnSilentTmux("qm down", stderr)()
 	if isHelp(args) {
 		_, _ = fmt.Fprint(stdout, downUsage)
 		return 0
