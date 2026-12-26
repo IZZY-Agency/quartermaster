@@ -643,7 +643,7 @@ var (
 		"CLAUDE_CODE_SESSION_ID": true, "CLAUDE_CODE_ENTRYPOINT": true, "CLAUDE_CODE_EXECPATH": true,
 		"CLAUDE_CODE_SSE_PORT": true, "CLAUDE_CODE_SESSION_ATTENDED": true,
 		"CLAUDE_PLUGIN_ROOT": true, "CLAUDE_PLUGIN_DATA": true,
-		"QM_SESSION_NAME": true, "QM_LSP": true, "QM_AUTOCOMPACT": true, "QM_ROLE": true,
+		"QM_SESSION_NAME": true, "QM_LSP": true, "QM_AUTOCOMPACT": true, "QM_ROLE": true, TierEnv: true,
 	}
 	sessionEnvPrefixes = []string{"CLAUDE_CODE_MESSAGING_", "CLAUDE_CODE_CHILD_"}
 )

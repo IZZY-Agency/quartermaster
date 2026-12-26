@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -319,5 +320,45 @@ func TestRootIgnoresInheritedGitVariables(t *testing.T) {
 	}
 	if want, _ := filepath.EvalSymlinks(dir); got != want {
 		t.Errorf("Root = %q, want %q", got, want)
+	}
+}
+
+// AllCtx ends at the first project file it cannot read, at once: a later one,
+// here a FIFO nobody writes to, is not opened.
+func TestAllEndsAtTheFirstError(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir, err := projectsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(dir, "a-00000000.json")
+	if err := os.WriteFile(bad, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(dir, "b-00000000.json")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Releases a reader that did open it.
+	t.Cleanup(func() {
+		if f, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = f.Close()
+		}
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := All()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), bad) {
+			t.Errorf("err %v, want it to name %s", err, bad)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a later project file was opened")
 	}
 }

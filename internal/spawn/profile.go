@@ -628,8 +628,26 @@ func modelArg(p route.Profile, t route.Tier) string {
 	return "sonnet"
 }
 
-// claudeLine is a worker's command, unquoted: exec env with the worker's
-// variables, then claude on tier t with the profile's flags, named name, its
+// TierEnv names a worker's tier, model/effort, in its environment: its
+// context-limit hook puts it on the worker's agterm row.
+const TierEnv = "QM_TIER"
+
+// tierName is the routing name of the model a worker starts on (modelArg).
+func tierName(t route.Tier) string {
+	if slices.Contains(policy.ModelNames, t.Model) {
+		return t.Model
+	}
+	return "sonnet"
+}
+
+// compactEnv are Claude Code's variables that move a session's compaction:
+// the first wins over --autocompact, the second sets the point inside the
+// window. Inherited by a worker, either can compact it before its handoff
+// note is due.
+var compactEnv = []string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"}
+
+// claudeLine is a worker's command, unquoted: exec env without compactEnv
+// and with the worker's variables, then claude on tier t with the profile's flags, named name, its
 // task in the file brief (no path for none). A worker whose profile names a
 // Claude Code folder (a connector worker's, the one its guard checked, kept
 // when a restore drops the connector) is bound to it: the profile's
@@ -639,6 +657,9 @@ func modelArg(p route.Profile, t route.Tier) string {
 // PATH's); p.Launch names its executable and config file when it knows them.
 func claudeLine(p route.Profile, t route.Tier, name string, brief briefFile, qmDir string) []string {
 	w := []string{"exec", "env"}
+	for _, k := range compactEnv {
+		w = append(w, "-u", k)
+	}
 	if _, bound := p.Env[claudeConfigEnv]; bound || len(p.MCPAllow) > 0 {
 		if d := p.Env[claudeConfigEnv]; d != "" {
 			w = append(w, claudeConfigEnv+"="+d)
@@ -646,7 +667,7 @@ func claudeLine(p route.Profile, t route.Tier, name string, brief briefFile, qmD
 			w = append(w, "-u", claudeConfigEnv)
 		}
 	}
-	w = append(w, "QM_ROLE=worker", "QM_SESSION_NAME="+name)
+	w = append(w, "QM_ROLE=worker", "QM_SESSION_NAME="+name, TierEnv+"="+tierName(t)+"/"+t.Effort)
 	if p.Quiet {
 		w = append(w, quietEnv)
 	}
@@ -699,12 +720,20 @@ type CoordinatorLaunch struct {
 	Args       []string // the coordinator's own claude arguments
 	// Resume resumes SessionID; otherwise a new session takes that id.
 	Resume bool
+	// IgnoreShells sets AGTERM_CLAUDE_IGNORE_SHELLS=1: agterm's status hook
+	// then does not count the background shells (a coordinator's qm watch
+	// runs in one) as work. A running subagent still counts. Without it the
+	// variable is unset.
+	IgnoreShells bool
 }
+
+// ignoreShellsEnv tells agterm's status hook to leave background shells out.
+const ignoreShellsEnv = "AGTERM_CLAUDE_IGNORE_SHELLS"
 
 // CoordinatorScript is the /bin/sh script that starts or resumes a qm up
 // coordinator (design 5.5): the PATH and cd of LaunchScript, then exec claude
-// with the project, workspace, session name and handoff note file in its
-// environment, the coordinator's own arguments, -n NAME, and --resume ID or
+// with the project, workspace, session name, handoff note file and, when
+// asked (IgnoreShells; else unset), agterm's variable in its environment, the coordinator's own arguments, -n NAME, and --resume ID or
 // --session-id ID; then a prompt that points to the prompt file when there is
 // one (coordinatorPrompt), readable without asking unless the arguments name
 // settings of their own. An empty
@@ -716,7 +745,15 @@ func CoordinatorScript(c CoordinatorLaunch) (string, error) {
 	case c.Name == "" || c.Name == "." || c.Name == ".." || filepath.Base(c.Name) != c.Name:
 		return "", fmt.Errorf("coordinator script: name %q is not a plain file name", c.Name)
 	}
-	w := []string{"exec", "env", "QM_PROJECT_ID=" + c.ProjectID, "QM_WORKSPACE=" + c.Workspace, "QM_SESSION_NAME=" + c.Name}
+	w := []string{"exec", "env"}
+	if !c.IgnoreShells {
+		// An inherited value, of qm's caller or a tmux server, is not passed on.
+		w = append(w, "-u", ignoreShellsEnv)
+	}
+	w = append(w, "QM_PROJECT_ID="+c.ProjectID, "QM_WORKSPACE="+c.Workspace, "QM_SESSION_NAME="+c.Name)
+	if c.IgnoreShells {
+		w = append(w, ignoreShellsEnv+"=1")
+	}
 	if c.HandoffPath != "" {
 		w = append(w, "QM_HANDOFF="+c.HandoffPath)
 	}

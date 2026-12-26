@@ -249,7 +249,9 @@ The decision line then says so, the pin is kept in the worker's launch profile
 gets. A `models` that is wrong (a key that is no model name, a value that is
 no model id) stops `qm spawn worker`, `qm spawn review`, `qm route worker`
 and `qm route review` with the reason. It also sets `--autocompact` to 250,000 tokens for Sonnet
-and 400,000 for Opus and Fable (`worker_window`); `--strict-mcp-config`
+and 400,000 for Opus and Fable (`worker_window`), and unsets
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW` and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` for
+the worker, so set a worker's window in qm's configuration; `--strict-mcp-config`
 with one `--mcp-config` per file it is given: the repository's `project_mcp`
 file and the servers named with `--mcp` (default none; a worker given an
 account connector starts with an allowlist instead; see
@@ -698,7 +700,7 @@ do not block) or `off`; a rule not listed is on.
 | `explorer-model` | worker | runs explorer sub-agents on Haiku |
 | `lsp-note` | worker | notes that the LSP tool is there when a search looks like a symbol lookup |
 | `write-note` | worker | notes that `Edit` is for changes to a large existing file |
-| `context-limit` | worker | at 85% of the compact window (`worker.handoff_percent`), tells the worker to finish the step, write a handoff note and send the coordinator a message |
+| `context-limit` | worker | at 85% of the compact window (`worker.handoff_percent`), tells the worker to finish the step, write a handoff note and send the coordinator a message. It also keeps the worker's [context line](#projects-qm-up-and-qm-down) on its agterm row |
 | `turn-start`, `turn-stop` | worker | record, silently and in their own files, whether the worker's turn is open and, when it ended, how many background tasks (with their types) and scheduled wakeups were pending, never their text, for [qm watch](#watching-workers-qm-watch); they act only in workers (`QM_ROLE=worker`). A worker's Stop runs `worker-stop`: the worker's `ask-gate` and `wait-gate` first, then `turn-stop` only when neither blocks the stop, so a stop a gate refuses (the worker carries on in the same turn) is never recorded as an end; `worker-stop` is a hook that chains those rules, not a rule of its own: the list of rules leaves it out, the list of hooks has it |
 | `wait-gate` | worker | in an [attended worker](#questions-from-an-attended-worker), refuses the stop once while a question it filed is open (and not a set-aside it was already told of) and no `qm questions wait` of its runs, with one sentence: run `qm questions wait` in the background. It lets the stop through when the next stop follows, in a quiet worker, outside a `qm up` project and when the list cannot be read |
 
@@ -826,6 +828,7 @@ worker, without permission prompts.
 | `worker.handoff_percent` | `85` | the share of its compact window at which a worker is told to finish its step, write a handoff note and report; a whole number from 1 to 99 (another value is shown by `qm status` and the default is used). Lower means shorter, cheaper sessions and more handoffs |
 | `worker.quiet` | `true` | whether a worker `qm spawn worker` starts in agterm is quiet (no status glyph, count or banner on its row; see [Launch profile](#workers)) unless it is spawned `--attended`; `false` makes every worker attended unless it is spawned `--quiet`. A worker recorded before the choice existed follows it when `qm up` restores it |
 | `worker.handoff_warning` | `true` | whether `qm spawn worker` and `qm route worker` warn, in one line, when a worker is likely to hand off to a successor (see [Workers](#workers)) and the decision log records it; `false` says and records nothing |
+| `worker.info_line` | `true` | whether a worker in agterm shows its tier and the share of its compact window in use on its row (see [Projects](#projects-qm-up-and-qm-down)) |
 | `worker_window` | `{"sonnet": 250000, "opus": 400000, "fable": 400000}` | each worker model's auto-compact window, in tokens |
 | `models` | `{}` | the model id a routing name is pinned to, for workers and Claude reviewers: `{"opus": "claude-opus-5-5"}`. A name left out is passed as it is, and Claude Code resolves it to its current version |
 | `typesafe_api_key` | unset | the TypeSafe key; the `TYPESAFE_API_KEY` environment variable wins, and `qm init` never stores a key it read from there |
@@ -836,6 +839,8 @@ worker, without permission prompts.
 | `up.coordinator_tab` | `"new"` | where `qm up` starts a coordinator: `new` (a new tab) or `here` (the tab `qm up` runs in, as `--here`; without a terminal, a new tab with a note); `--here` and `--new-tab` win over it |
 | `up.coordinator_model` | `"fable"` | the model of a coordinator, at every start, resumed or not: `fable`, `opus`, `sonnet` or `haiku`; `""` adds none (another value is shown by `qm up` and the default is used) |
 | `up.coordinator_fallback` | `"opus"` | the model that coordinator falls back to when the first one is busy or your account has no access to it; the same names, `""` for none |
+| `up.ignore_shells` | `true` | whether `qm up` starts and resumes an agterm coordinator with `AGTERM_CLAUDE_IGNORE_SHELLS=1`, so that its running `qm watch` does not keep its row active (see [Projects](#projects-qm-up-and-qm-down)) |
+| `up.projection` | `true` | whether qm keeps a sidebar list of each project's sessions in agterm, which [`qm focus`](#one-project-in-the-sidebar-qm-focus) shows; `false` keeps none and `qm focus` says it is off |
 | `watch.checkin_minutes` | `15` | minutes after which a `qm watch` with no event prints a check-in of the unfinished workers and exits; a whole number of at least 0 (`0` means no check-in; a negative number is an error `qm watch` shows); `qm watch --checkin DURATION` overrides it for one watch |
 | `watch.waiting_minutes` | `60` | minutes a worker may wait on a task of its own (state `waiting`) before `qm watch` reports it once, as `waited N min on its own task` (state `long-wait`), not as silent; a whole number of at least 0 (`0` means no bound; a negative number is an error `qm watch` and the Workers section show) |
 | `watch.done_reminder_minutes` | `30` | minutes a worker must have been stopped, and reported, before `qm watch` adds a line naming the command that closes it (`qm up done NAME`); a whole number of at least 0 (`0` means no reminder; a negative number is an error `qm watch` shows) |
@@ -1129,6 +1134,37 @@ neither stops the launch. A value of the wrong JSON type (`"worker": false`, or
 a `tint` that is not an object) fails the whole config, as for any key; `""` is
 how to turn a tint off. tmux does not tint.
 
+**A worker's context on its row.** Under the name of a worker in agterm, qm
+keeps one line with its tier and the share of its compact window in use:
+`opus/high · 62%`. It is dim, orange from 15 points below the worker's handoff
+percent (`worker.handoff_percent`) and red from that percent on. The window is
+the one qm started the worker with, the same the handoff counts by. The
+worker's `context-limit` hook decides when the line is due (the colour changed,
+the share moved 5 points, or 5 minutes passed, as agterm keeps no line across a
+relaunch) and leaves the calls to agterm to a process of its own, which it does
+not wait for and which gives up after 10 seconds. A line that did not arrive is
+written at the next such change. qm writes the line only on a row with none or
+with the one it wrote there last (remembered in
+`~/.local/state/quartermaster/infolines/`): a line you or another tool set
+stays, also one that reads the same. Should agterm take a line and that process
+end before it is remembered, the line stays as it is until the row's is
+cleared. The line goes with the tab. A worker started by an older qm shows the
+share alone until its next start; a worker under tmux, one taken over with
+`--adopt` and a coordinator get none. `worker.info_line` `false` turns it off,
+and so does the `context-limit` rule set to `off`. agterm's Settings >
+Interface > Session info says where the sidebar shows such lines.
+
+**A coordinator's status.** A coordinator has `qm watch` running in the
+background, and agterm's Claude Code status hook counts a background shell as
+work: its row would stay active after every turn. `qm up` therefore starts and
+resumes a coordinator under agterm (with `--here`, in an agterm terminal) with
+`AGTERM_CLAUDE_IGNORE_SHELLS=1`, so the hook ignores background shells (a running subagent still counts) and the
+row shows when it waits for you. It applies from the coordinator's next start:
+one that is running, started by an older qm or taken over with
+`--adopt-coordinator`, keeps its environment until then. Workers do not get
+it: a worker with a background build is working. `up.ignore_shells` `false`
+turns it off; a coordinator started without it has an inherited value unset.
+
 In tmux, the project is a tmux session named after the workspace saved in its
 state, with one window per Claude session (in agterm that saved name is only a
 label, the workers' name prefix); outside tmux it is created detached and qm prints
@@ -1179,6 +1215,42 @@ Code's own files. While `qm spawn worker` starts a worker, the worker is
 reserved in `~/.local/state/quartermaster/spawning/`, so no adoption takes it
 before its Record is logged; a spawn waits for no `qm up`, and what a spawn
 that stopped in the middle left there, the next `qm up` logs.
+
+### One project in the sidebar: qm focus
+
+With agterm 0.49 or later, `qm focus` shows only one project's sessions in the
+sidebar, whatever workspaces they are in: the coordinator's tab and the tabs of
+the workers not marked done. `qm focus --off` returns to the workspace tree. To
+bind both to keys, add this to `~/.config/agterm/keymap.conf`:
+
+```
+command "qm: this project" ctrl+a>p --error-hud cd "$AGT_SESSION_PWD" && qm focus
+command "qm: all sessions" ctrl+a>shift+p --error-hud qm focus --off
+```
+
+qm keeps the list by itself, as an agterm sidebar projection named
+`qm: <project>`: after `qm up`, `qm spawn worker`, `qm up done` and
+`qm finish`, and at each check of `qm watch`; `qm down` deletes it. It never
+shows it: nothing changes on screen until you run `qm focus`, and no tab is
+moved. A sidebar that shows the list updates in place. A list under that name
+is qm's: qm replaces and deletes it, whoever set it. A renamed project's old
+list stays until its window closes, and a check of `qm watch` that runs while
+`qm down` does may set the list again.
+
+The list is per window, in the window that holds the coordinator's tab: a
+worker's tab in another window is not in it, and `qm focus` in another window
+says so. There is no list while the coordinator's tab is not open. agterm
+forgets a list when its window closes; the next of those commands, or
+`qm focus`, makes it again.
+
+`"up": {"projection": false}` in the [config](#configuration) switches it off:
+qm no longer asks agterm about lists, so a list already set stays until its
+window closes. To delete it before that (add `--window ID` for a window that is
+not the frontmost one):
+
+```
+agtermctl sidebar projection delete "qm: <project>"
+```
 
 ## Watching workers: qm watch
 
@@ -1644,6 +1716,40 @@ read, so the page keeps showing what it sent as sent. Without
 agterm none of this runs, and `qm questions` in a terminal is the whole
 interface.
 
+### Every project in the sidebar: qm panel
+
+With agterm 0.48 or later, `qm panel` docks a page at the bottom of the sidebar
+of every open window, and `qm panel --off` closes it. It shows every project on
+this machine whose coordinator runs, not only this folder's:
+
+- on the first line, how many questions wait for you and how many of them block
+  work, and when the page was written; a click opens the Questions row;
+- for each project, its workers not marked done: a mark for the state (as
+  `qm watch` tells it: working, waiting, long-wait, silent, stopped, gone), the
+  name, the model, the effort, and how much of its compact window is in use,
+  bold from 70%. A click selects that session.
+
+A question's text is not on it: `qm questions --panel` opens the Questions page
+itself, for one project, as a floating page.
+
+qm looks again after `qm up`, `qm up done`, `qm down`, `qm finish`,
+`qm spawn worker` and every change to a question, and at the checks of
+`qm watch`: in the background, so no command waits for it, and at most once in
+15 seconds. A changed page is shown once the last one stood for 30 seconds, and
+an unchanged one is written again after 5 minutes. So while a watch runs, a
+change is on the page in under a minute; when nothing of qm runs, the page stays
+as it was, and the time on its first line says how old it is.
+
+A worker whose tab is gone has a line that is no button. When a project's, a
+worker's or a question's file, or the decision log, cannot be read, the rest is
+still shown, with "N unreadable" at the end; the workers that only the log knows
+are then missing.
+
+A window has room for one docked page. `qm panel` replaces another one; after
+that qm only reloads or closes its own, and a page of yours docked there later
+is left alone. agterm brings the panel back with its window; run `qm panel`
+again for a window opened later.
+
 ## Problems with a task: qm problem
 
 A worker that finds its task or environment broken (a file the brief names is
@@ -1900,8 +2006,10 @@ questions from outside.
 | `qm mcp list`, `qm mcp add NAME (--url URL\|--file FILE\|--from-claude SERVER\|--connector ADDRESS) [--match TEXT]...`, `qm mcp remove NAME` | the catalogue of MCP servers workers can be given; see [MCP servers for a worker](#mcp-servers-for-a-worker) |
 | `qm statusline [-- COMMAND]` | record Claude's usage limits from the status line, then run your own status-line command |
 | `qm up`, `qm up done [--keep-open] NAME`, `qm up note [--notify]`, `qm down`, `qm finish [--dry-run] NAME` | see [Projects](#projects-qm-up-and-qm-down) |
+| `qm focus [--off]` | show only this project's sessions in agterm's sidebar, or the workspace tree again; see [One project in the sidebar](#one-project-in-the-sidebar-qm-focus) |
 | `qm watch [--silent D] [--timeout D] [--interval D] [--wait-start D] [--checkin D] [NAME...]` | wait until a worker of this project stops, goes silent or goes away; see [Watching workers](#watching-workers-qm-watch) |
 | `qm ask FILE` | file a question to the owner; see [Questions to the owner](#questions-to-the-owner-qm-ask) |
+| `qm panel [--off]` | dock the questions and every project's workers in agterm's sidebar, or take that away; see [Every project in the sidebar](#every-project-in-the-sidebar-qm-panel) |
 | `qm questions [--all] [--json] [ID]`, `qm questions withdraw ID --why TEXT` | list, show or withdraw the project's questions to the owner |
 | `qm answer ID [--choice N] [--note TEXT]` | answer a question from a terminal |
 | `qm problem TEXT` | record a problem with the task or its environment; see [Problems with a task](#problems-with-a-task-qm-problem) |

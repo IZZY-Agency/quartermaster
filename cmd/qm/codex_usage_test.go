@@ -14,9 +14,16 @@ import (
 )
 
 // TestMain makes codex missing for every test that does not say otherwise, so
-// none starts the real one, whatever PATH it runs with.
+// none starts the real one, whatever PATH it runs with, and has no command
+// start a refresher of the sidebar panel. With QM_TEST_AS_QM set the test
+// binary is qm itself, with that time for the refresher.
 func TestMain(m *testing.M) {
+	if d, err := time.ParseDuration(os.Getenv("QM_TEST_AS_QM")); err == nil {
+		dockTimeout = d
+		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	}
 	codexLook = func(string) (string, error) { return "", exec.ErrNotFound }
+	startDock = func() {}
 	os.Exit(m.Run())
 }
 

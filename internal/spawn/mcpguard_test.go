@@ -248,11 +248,11 @@ func TestConnectorWorkerConfigDirBound(t *testing.T) {
 	prof, _ := profileFor(t, "sonnet", "low", nil)
 	prof.MCP, prof.MCPAllow, prof.Env["CLAUDE_CONFIG_DIR"] = p.Servers, p.Allow, p.ConfigDir
 	s := LaunchScript(prof, route.Tier{Model: "sonnet", Effort: "low"}, "task-a", "", "/work", "/briefs/a.md", "")
-	if !strings.Contains(s, "exec env CLAUDE_CONFIG_DIR="+w.claudeDir+" QM_ROLE=worker") {
+	if !strings.Contains(s, "-u CLAUDE_AUTOCOMPACT_PCT_OVERRIDE CLAUDE_CONFIG_DIR="+w.claudeDir+" QM_ROLE=worker") {
 		t.Errorf("connector worker not bound to %s:\n%s", w.claudeDir, s)
 	}
 	prof.Env["CLAUDE_CONFIG_DIR"] = ""
-	if s := LaunchScript(prof, route.Tier{Model: "sonnet", Effort: "low"}, "task-a", "", "/work", "/briefs/a.md", ""); !strings.Contains(s, "exec env -u CLAUDE_CONFIG_DIR QM_ROLE=worker") {
+	if s := LaunchScript(prof, route.Tier{Model: "sonnet", Effort: "low"}, "task-a", "", "/work", "/briefs/a.md", ""); !strings.Contains(s, "-u CLAUDE_AUTOCOMPACT_PCT_OVERRIDE -u CLAUDE_CONFIG_DIR QM_ROLE=worker") {
 		t.Errorf("connector worker with no folder set does not unset it:\n%s", s)
 	}
 	prof.MCPAllow = nil

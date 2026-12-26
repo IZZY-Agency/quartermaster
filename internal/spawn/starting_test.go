@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -343,5 +344,42 @@ func TestUnreadableReservation(t *testing.T) {
 	}
 	if _, err := RecoverStarting(declog.Append); err == nil || !strings.Contains(err.Error(), bad) || len(records(t)) != 1 {
 		t.Errorf("err %v, records %d", err, len(records(t)))
+	}
+}
+
+// The strict reader ends at the first reservation it cannot read, at once: a
+// later one, here a FIFO nobody writes to, is not opened.
+func TestListStartingEndsAtTheFirstError(t *testing.T) {
+	hermetic(t)
+	dir, err := startingDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bad := writeFile(t, filepath.Join(dir, "00000000-0000-4000-8000-000000000000.json"), "{")
+	fifo := filepath.Join(dir, "00000000-0000-4000-8000-000000000001.json")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Releases a reader that did open it.
+	t.Cleanup(func() {
+		if f, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = f.Close()
+		}
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := ListStarting()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), bad) {
+			t.Errorf("err %v, want it to name %s", err, bad)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a later reservation was opened")
 	}
 }

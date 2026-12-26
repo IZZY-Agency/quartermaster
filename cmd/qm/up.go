@@ -348,10 +348,18 @@ func upRunMain(args []string, stdout, stderr io.Writer) error {
 	}
 	o.pending, o.cfg = new(upPending), cfg
 	err = upRunLocked(o, cfg, stdout, stderr)
+	// Before a coordinator takes this process's place below.
+	if !o.dryRun {
+		printNotes(stdout, listNoteHere())
+	}
 	pd := *o.pending
 	if pd.script == "" {
+		if err == nil && !o.dryRun {
+			keepDock()
+		}
 		return err
 	}
+	// No look at the sidebar panel here: the coordinator does not run yet.
 	if err := upExec(pd.script); err != nil {
 		msg := fmt.Sprintf("the coordinator was not started in this tab: %v; run: %s", err, launch.Command(pd.script))
 		if ferr := forgetHere(pd); ferr != nil {
@@ -360,6 +368,20 @@ func upRunMain(args []string, stdout, stderr io.Writer) error {
 		return errors.New(msg)
 	}
 	return nil
+}
+
+// listNoteHere is listNote for the project of the folder qm up runs in; a
+// folder with none has no list, and why it was not found is qm up's to say.
+func listNoteHere() []string {
+	wd, err := upWorkDir()
+	if err != nil {
+		return nil
+	}
+	root, err := up.Root(wd)
+	if err != nil {
+		return nil
+	}
+	return listNote(up.ProjectID(root))
 }
 
 // forgetHere takes back the terminal session recorded for a coordinator
@@ -477,7 +499,11 @@ func upRunLocked(o upOptions, cfg config.Config, stdout, stderr io.Writer) error
 	}
 	d := upDeps(l, running, exe, cfg)
 	if o.here {
-		d.Here = upHere(l)
+		here := upHere(l)
+		d.Here = here.Resolve
+		// The coordinator starts in this terminal, whatever launcher opens the
+		// workers' tabs.
+		d.IgnoreShells = here.Kind() == "agterm" && cfg.UpIgnoreShells()
 	}
 	if !found {
 		return spawnsResult(upFirstRun(root, recs, o, d, stdout, stderr), spawnsOK)
@@ -533,6 +559,8 @@ func upDeps(l launch.Launcher, running, exe string, cfg config.Config) up.Deps {
 	if l == nil {
 		return d
 	}
+	_, inAgterm := l.(launch.Agterm)
+	d.IgnoreShells = inAgterm && cfg.UpIgnoreShells()
 	d.Lister, _ = l.(launch.Lister)
 	d.Closer, _ = l.(launch.Closer)
 	// The pin follows the recorded ref's launcher (Apply pins agterm refs
@@ -546,7 +574,7 @@ func upDeps(l launch.Launcher, running, exe string, cfg config.Config) up.Deps {
 // upHere is the tab qm up runs in, as a coordinator started in it records
 // it: the launcher picked (l, nil for none) settles agterm or tmux when both
 // are in the environment.
-func upHere(l launch.Launcher) func(context.Context, *up.Project, []string, bool) (launch.SessionRef, string) {
+func upHere(l launch.Launcher) up.HereTerm {
 	a, t := upAgtermCtl, upTmuxCtl
 	prefer := ""
 	switch l.(type) {
@@ -570,7 +598,7 @@ func upHere(l launch.Launcher) func(context.Context, *up.Project, []string, bool
 		RenameWindow: t.RenameWindow,
 		All:          up.All,
 		Records:      func() ([]route.Record, error) { return readUpRecords(io.Discard) },
-	}.Resolve
+	}
 }
 
 // upHereCwd is qm's working folder ("" when unread).
@@ -1229,6 +1257,10 @@ func upDone(args []string, stdout, stderr io.Writer) error {
 	// Once it is saved, so a watch that still saw it recorded leaves no tint,
 	// and without the project's lock, which nobody waits for.
 	printNotes(stdout, clearTabs(slices.Collect(maps.Values(tabs))...))
+	keepDock()
+	// After the tab is closed, or left open: a worker marked done is off the
+	// project's list either way.
+	defer func() { printNotes(stdout, listNote(id)) }()
 	also := ""
 	if never > 0 {
 		also = fmt.Sprintf(", nor %d other session(s) of the name that never ran", never)

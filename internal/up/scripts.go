@@ -23,7 +23,7 @@ import (
 // session sid with prompt (a summary file, "" for none). What m adds comes
 // before the project's own arguments, so no flag left without a value there
 // takes it as one.
-func coordinatorScript(p *Project, sid, prompt string, resume bool, m ModelChoice, qmDir string) (string, error) {
+func coordinatorScript(p *Project, sid, prompt string, resume bool, m ModelChoice, qmDir string, ignoreShells bool) (string, error) {
 	note, err := HandoffPath(p.ID, p.Coordinator.Name)
 	if err != nil {
 		return "", err
@@ -32,6 +32,7 @@ func coordinatorScript(p *Project, sid, prompt string, resume bool, m ModelChoic
 		Name: p.Coordinator.Name, SessionID: sid, Cwd: p.Root, QMDir: qmDir,
 		ProjectID: p.ID, Workspace: p.Workspace, HandoffPath: note,
 		PromptPath: prompt, Args: append(m.flags(), p.ClaudeArgs...), Resume: resume,
+		IgnoreShells: ignoreShells,
 	})
 }
 

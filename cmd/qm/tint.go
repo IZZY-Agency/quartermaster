@@ -165,13 +165,23 @@ func clearTabs(refs ...launch.SessionRef) []string {
 }
 
 // downTerms is qm down's terminals, and takes qm's tint off agterm tabs: the
-// first failure is its note.
+// first failure is its note. It deletes the sidebar list of project too.
 type downTerms struct {
 	refTerms
-	note string
+	note      string
+	project   string
+	dropped   bool
+	listNotes []string
 }
 
+// Untint is called by up.Down as soon as the down state is saved and before it
+// closes anything, so the project's list goes here, once: a qm down run by the
+// coordinator ends with its own tab.
 func (d *downTerms) Untint(_ context.Context, ids []string) {
+	if !d.dropped {
+		d.dropped = true
+		defer func() { d.listNotes = listNote(d.project) }()
+	}
 	var tabs []tabTint
 	for _, id := range ids {
 		tabs = append(tabs, tabTint{id: id, clear: true})

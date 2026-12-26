@@ -208,6 +208,17 @@ func spawnWorker(args []string, stdout, stderr io.Writer) error {
 	// The spawner is the worker Record's session: qm report's coordinators.
 	req.Spawner = sessionOfCaller()
 	res, err := launchWorker(context.Background(), req, deps)
+	if res.Ref.ID != "" {
+		keepDock()
+	}
+	if req.UpProject != "" && res.Ref.ID != "" && res.Ref.Launcher == "agterm" {
+		// Once everything is said, so the list delays none of it.
+		defer func() {
+			for _, n := range listNote(req.UpProject) {
+				printLine(stderr, "qm spawn: note: %s", n)
+			}
+		}()
+	}
 	printErrors(stderr, "qm spawn", res.Decision)
 	if err != nil {
 		if res.Ref.ID != "" {

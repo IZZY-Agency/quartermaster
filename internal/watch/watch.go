@@ -206,6 +206,13 @@ type Deps struct {
 	// Tints keeps what was tinted (Mark.Tint), apart from Marks: its lock is
 	// held while a watch tints, and a report must not wait for that.
 	Tints MarkStore
+	// Panel starts a look at qm's page in agterm's sidebar after each check
+	// (nil: never), and does not wait for it.
+	Panel func()
+	// List keeps the project's sidebar list in agterm, after the tints of each
+	// check, so a list lost with a closed window comes back; nil keeps none. It
+	// bounds itself.
+	List func(ctx context.Context) error
 	// Seen clears the unseen count of the agterm rows of quiet workers, at
 	// each look but the last (nil: never), until ctx ends; it fails silently.
 	Seen func(ctx context.Context, rows []Row)
@@ -338,8 +345,12 @@ func (w *watcher) run(ctx context.Context) error {
 		cancel()
 		if err == nil {
 			w.tint(ctx, rows, observed) // after the report, so it delays none
-			if !done {
-				w.seen(ctx, rows, start) // the last look ends the watch at once
+			if w.d.Panel != nil {
+				w.d.Panel()
+			}
+			if !done { // the last look ends the watch at once
+				w.list(ctx, start)
+				w.seen(ctx, rows, start)
 			}
 		}
 		if err != nil {
@@ -589,6 +600,10 @@ type watcher struct {
 	awaited  map[string]int64
 	awaiting bool
 	tints    tinter
+	// listNoted: a failure to keep the sidebar list was noted; it is not tried
+	// again before listRetry.
+	listNoted bool
+	listRetry time.Time
 	// qNoted: a failed reading of the questions was noted; lastQs is the last
 	// good reading; forAnswers: the last check waited for answers alone;
 	// waitedAnswers: a check of this watch saw an open question.

@@ -31,6 +31,11 @@ type State struct {
 	SoftAt map[string]int64 `json:"soft_at,omitempty"`
 	// LastNoteCtx is the context size at the last context-limit note.
 	LastNoteCtx int `json:"last_note_ctx"`
+	// RowLook, RowPct and RowAt are of the last line started for the agterm
+	// row (rowLine): its tab, tier and colour, its share and when.
+	RowLook string    `json:"row_look,omitempty"`
+	RowPct  int       `json:"row_pct,omitempty"`
+	RowAt   time.Time `json:"row_at,omitzero"`
 }
 
 // newPhase starts the next phase: reads, denials and softening reset.

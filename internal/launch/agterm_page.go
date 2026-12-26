@@ -37,6 +37,48 @@ type pageNode struct {
 	} `json:"htmlOverlays"`
 }
 
+// windowTree is one window's tree as the pages read it: its sessions, and the
+// file its sidebar panel shows ("" for no panel, and for one that names no
+// file or failed to load, which nobody can tell is qm's).
+type windowTree struct {
+	nodes []pageNode
+	panel string
+}
+
+// windowTree reads window's tree ("" for the front window).
+func (a Agterm) windowTree(ctx context.Context, window string) (windowTree, error) {
+	args := []string{"tree", "--json"}
+	if window != "" {
+		args = append(args, "--window", window)
+	}
+	raw, err := a.call(ctx, "tree", args...)
+	if err != nil {
+		return windowTree{}, err
+	}
+	var res struct {
+		Tree struct {
+			Workspaces []struct {
+				Sessions []pageNode `json:"sessions"`
+			} `json:"workspaces"`
+			SidebarPanel struct {
+				File  string `json:"file"`
+				State string `json:"state"`
+			} `json:"sidebarPanel"`
+		} `json:"tree"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return windowTree{}, err
+	}
+	var t windowTree
+	if p := res.Tree.SidebarPanel; p.State != "failed" {
+		t.panel = p.File
+	}
+	for _, ws := range res.Tree.Workspaces {
+		t.nodes = append(t.nodes, ws.Sessions...)
+	}
+	return t, nil
+}
+
 // pageNodes reads the sessions of every open window (the front one's when
 // the windows cannot be listed).
 func (a Agterm) pageNodes(ctx context.Context) ([]pageNode, error) {
@@ -47,25 +89,10 @@ func (a Agterm) pageNodes(ctx context.Context) ([]pageNode, error) {
 	var out []pageNode
 	var firstErr error
 	for _, w := range windows {
-		args := []string{"tree", "--json"}
-		if w != "" {
-			args = append(args, "--window", w)
-		}
-		raw, err := a.call(ctx, "tree", args...)
+		t, err := a.windowTree(ctx, w)
 		if err == nil {
-			var res struct {
-				Tree struct {
-					Workspaces []struct {
-						Sessions []pageNode `json:"sessions"`
-					} `json:"workspaces"`
-				} `json:"tree"`
-			}
-			if err = json.Unmarshal(raw, &res); err == nil {
-				for _, ws := range res.Tree.Workspaces {
-					out = append(out, ws.Sessions...)
-				}
-				continue
-			}
+			out = append(out, t.nodes...)
+			continue
 		}
 		if firstErr == nil {
 			firstErr = err

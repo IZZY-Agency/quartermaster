@@ -11,7 +11,7 @@ GOLANGCI := $(shell command -v golangci-lint 2>/dev/null || echo go run github.c
 # release` stamps it into the binaries, scripts/publish.sh tags it, and
 # CHANGELOG.md must open with its entry (changelog-check). A dev build (`make
 # build`) prints `git describe` instead.
-RELEASE_VERSION := 0.7.3
+RELEASE_VERSION := 0.7.4
 RELEASE_DIR := bin/release/$(RELEASE_VERSION)
 # Published builds sign (and notarize) the macOS binaries; empty: unsigned.
 SIGN_IDENTITY ?=
@@ -82,6 +82,10 @@ ifneq ($(HAS_GO),)
 lint:
 	$(GOLANGCI) run ./...
 	go vet -tags tmuxlive ./internal/launch ./internal/up
+	@# Both systems qm ships for: a call that only one of them has, in the
+	@# code or in a test, is caught here, on either, and not at the release.
+	GOOS=linux GOARCH=amd64 go vet ./...
+	GOOS=darwin GOARCH=arm64 go vet ./...
 
 test:
 	go test -race ./...

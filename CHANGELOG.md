@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.7.4
+
+Four additions for agterm and one fix. Nothing changes under tmux, and no
+routing changes.
+
+- **Every project in the sidebar: `qm panel`.** With agterm 0.48 or later,
+  `qm panel` docks a page at the bottom of the sidebar of every open window:
+  how many questions wait for you and how many block work, and for each
+  project whose coordinator runs, its unfinished workers with a mark for the
+  state, the model, the effort and the share of the compact window in use. A
+  click selects that session, or the Questions row. Each model and each effort
+  has a colour of its own, taken from the terminal's theme. qm refreshes the
+  page in the background after its own commands and at the checks of
+  `qm watch`, so no command waits for it; the time on the first line says how
+  old the page is. `qm panel --off` closes it. qm reloads and closes only its
+  own page: one of yours docked there is left alone.
+- **One project in the sidebar: `qm focus`.** With agterm 0.49 or later, qm
+  keeps a sidebar list named `qm: <project>` with the coordinator's tab and the
+  tabs of the workers not marked done. `qm focus` shows it in place of the
+  workspace tree and `qm focus --off` returns to the tree; nothing changes on
+  screen until you run it, and no tab is moved. A list under that name is
+  qm's. `up.projection: false` turns it off.
+- **A worker's row shows its tier and its context.** Under its name in
+  agterm's sidebar: `opus/high · 62%`, dim, orange from 15 points below the
+  handoff percent and red from it on. It is written by a process of its own,
+  so the worker's hook never waits for agterm. A line you or another tool set
+  is left alone. `worker.info_line: false` turns it off.
+- **A coordinator's row shows when it waits for you.** A coordinator has
+  `qm watch` running in the background, and agterm counted that as work: its
+  row stayed active after every turn. `qm up` now starts and resumes a
+  coordinator under agterm with `AGTERM_CLAUDE_IGNORE_SHELLS=1`. It applies
+  from the coordinator's next start. `up.ignore_shells: false` turns it off.
+- **A worker's compact window is the one qm set.** Claude Code gives
+  `CLAUDE_CODE_AUTO_COMPACT_WINDOW` precedence over the window a worker is
+  started with, and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` moves the point of
+  compaction inside it: with either set in your environment, a worker could
+  be compacted before its handoff note was due. A worker's launch line now
+  unsets both; set a worker's window with `worker_window` in qm's
+  configuration.
+
 ## 0.7.3
 
 - **Reviewers get the project's memory.** When the repository keeps its

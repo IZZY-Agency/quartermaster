@@ -82,7 +82,8 @@ In agterm, while a question is open, a Questions row under the coordinator's
 row shows them as a page; qm keeps it after every change to the list.
   --panel  opens that page as a floating panel on the agterm session it runs
            for (a keymap command's, else the shell's); the project is the
-           folder's, as qm up done finds it
+           folder's, as qm up done finds it. For every project at once, docked
+           in the sidebar, with counts only, see qm panel
   collect  takes the answers the page left in the coordinator pane's agterm
            mailbox; a message that is not a valid answer is dropped. --hook:
            run by agterm's message hook, for the tab AGT_SESSION_ID only

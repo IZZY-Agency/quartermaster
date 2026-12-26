@@ -68,7 +68,8 @@ func TestClaudeLineBindsARecordedConfigDir(t *testing.T) {
 	tier := route.Tier{Model: "sonnet", Effort: "low"}
 	for dir, want := range map[string][]string{"/cfg/claude": {"env", "CLAUDE_CONFIG_DIR=/cfg/claude"}, "": {"env", "-u", "CLAUDE_CONFIG_DIR"}} {
 		line := claudeLine(route.Profile{Env: map[string]string{claudeConfigEnv: dir}}, tier, "w", briefFile{}, "")
-		if i := slices.Index(line, "env"); i < 0 || !slices.Equal(line[i:i+len(want)], want) {
+		// The words after env's two unsets of the compact variables.
+		if i := slices.Index(line, "env"); i < 0 || !slices.Equal(line[i+5:i+5+len(want)-1], want[1:]) {
 			t.Errorf("recorded %q: line %q, want %q", dir, line, want)
 		}
 	}

@@ -138,6 +138,10 @@ func finishMain(args []string, stdout, stderr io.Writer) error {
 		finishWouldClose(stdout, name, c, up.RecordedTabs(p, recs))
 	} else {
 		closed, marked, failed = finishWorker(stdout, stderr, id, where, name, c)
+		if marked {
+			keepDock()
+			printNotes(stdout, listNote(id))
+		}
 	}
 	fin := up.Finisher{Run: finishRun, Procs: finishProcs, Sleep: finishSleep, DryRun: dry}
 	step := func(do func(context.Context) up.StepResult) {

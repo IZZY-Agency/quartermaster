@@ -155,16 +155,43 @@ func ListStarting() ([]Starting, error) {
 	}
 	var out []Starting
 	for _, n := range names {
-		st, f, err := openStarting(filepath.Join(dir, n), syscall.LOCK_SH)
+		st, ok, err := listStarting(filepath.Join(dir, n))
 		if err != nil {
 			return nil, err
 		}
-		if f != nil {
-			_ = f.Close()
+		if ok {
 			out = append(out, st)
 		}
 	}
 	return out, nil
+}
+
+// ReadableStarting is ListStarting that leaves out the reservations that
+// cannot be read; bad says why, one error each.
+func ReadableStarting() (out []Starting, bad []error, err error) {
+	names, dir, err := startingNames()
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, n := range names {
+		st, ok, err := listStarting(filepath.Join(dir, n))
+		if err != nil {
+			bad = append(bad, err)
+		} else if ok {
+			out = append(out, st)
+		}
+	}
+	return out, bad, nil
+}
+
+// listStarting reads the reservation at path; ok is false when it has ended.
+func listStarting(path string) (st Starting, ok bool, err error) {
+	st, f, err := openStarting(path, syscall.LOCK_SH)
+	if f == nil {
+		return st, false, err
+	}
+	_ = f.Close()
+	return st, true, nil
 }
 
 func startingNames() (names []string, dir string, err error) {

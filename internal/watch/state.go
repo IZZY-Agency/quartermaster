@@ -110,8 +110,11 @@ type Row struct {
 	StopAt   time.Time `json:"stop_at,omitzero"`
 	Context  int       `json:"context,omitempty"`
 	Model    string    `json:"model,omitempty"`
-	Folder   string    `json:"folder,omitempty"`
-	Handoff  string    `json:"handoff,omitempty"`
+	// Window is the compact window the worker was spawned with, in tokens; 0
+	// when its Record names none.
+	Window  int    `json:"-"`
+	Folder  string `json:"folder,omitempty"`
+	Handoff string `json:"handoff,omitempty"`
 	// Tab is the agterm tab recorded for the worker (Tabs; the zero ref when
 	// there is none), Cwd its folder.
 	Tab launch.SessionRef `json:"-"`
@@ -276,6 +279,9 @@ func rowOf(root string, c up.Candidate, m Machine, follow map[string]proc) Row {
 		r.Base = c.Record.BaseName
 		if c.Record.Decision != nil && c.Adopted == nil {
 			r.Spawned, r.Attended = true, c.Record.Decision.Attended
+			if pr := c.Record.Decision.Profile; pr != nil {
+				r.Window = pr.Autocompact
+			}
 		}
 	}
 	id, pid, live := current(c, m, follow)

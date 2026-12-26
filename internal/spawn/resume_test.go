@@ -36,6 +36,23 @@ func TestResumeScriptMatchesLaunch(t *testing.T) {
 	}
 }
 
+// A compact-window variable the worker inherits would win over the window qm
+// set, or move the point of compaction, so every worker launch line unsets both.
+func TestWorkerLaunchUnsetsCompactVariables(t *testing.T) {
+	hermetic(t)
+	p, _ := profileFor(t, "sonnet", "medium", nil)
+	tier := route.Tier{Model: "sonnet", Effort: "medium"}
+	const id = "00000000-0000-4000-8000-000000000003"
+	for kind, s := range map[string]string{
+		"launch": LaunchScript(p, tier, "task-a", id, "/work/try", "/briefs/a.md", ""),
+		"resume": ResumeScript(p, tier, "task-a", id, "/work/try", ""),
+	} {
+		if !strings.Contains(s, "exec env -u CLAUDE_CODE_AUTO_COMPACT_WINDOW -u CLAUDE_AUTOCOMPACT_PCT_OVERRIDE QM_ROLE=worker ") {
+			t.Errorf("%s script does not unset the compact variables:\n%s", kind, s)
+		}
+	}
+}
+
 // coordinatorLaunch is a coordinator launch with every field but Resume and
 // PromptPath set.
 func coordinatorLaunch(t *testing.T) (CoordinatorLaunch, string) {
@@ -55,7 +72,7 @@ func TestCoordinatorScriptFirstRun(t *testing.T) {
 	want := "#!/bin/sh\n" +
 		"PATH=/opt/qm/bin:/usr/bin:\"$PATH\"\nexport PATH\n" +
 		"cd /work/try || exit 1\n" +
-		"exec env QM_PROJECT_ID=try-00000000 QM_WORKSPACE=try QM_SESSION_NAME=try-coord " + handoff +
+		"exec env -u AGTERM_CLAUDE_IGNORE_SHELLS QM_PROJECT_ID=try-00000000 QM_WORKSPACE=try QM_SESSION_NAME=try-coord " + handoff +
 		" claude --permission-mode acceptEdits -n try-coord --session-id 00000000-0000-4000-8000-000000000002\n"
 	if got, err := CoordinatorScript(c); err != nil || got != want {
 		t.Errorf("script = %v\n%s\nwant\n%s", err, got, want)
@@ -69,7 +86,7 @@ func TestCoordinatorScriptResume(t *testing.T) {
 	want := "#!/bin/sh\n" +
 		"PATH=/opt/qm/bin:/usr/bin:\"$PATH\"\nexport PATH\n" +
 		"cd /work/try || exit 1\n" +
-		"exec env QM_PROJECT_ID=try-00000000 QM_WORKSPACE=try QM_SESSION_NAME=try-coord " + handoff +
+		"exec env -u AGTERM_CLAUDE_IGNORE_SHELLS QM_PROJECT_ID=try-00000000 QM_WORKSPACE=try QM_SESSION_NAME=try-coord " + handoff +
 		" claude -n try-coord --resume 00000000-0000-4000-8000-000000000002\n"
 	if got, err := CoordinatorScript(c); err != nil || got != want {
 		t.Errorf("script = %v\n%s\nwant\n%s", err, got, want)
@@ -82,13 +99,53 @@ func TestCoordinatorScriptPrompt(t *testing.T) {
 	want := "#!/bin/sh\n" +
 		"PATH=/opt/qm/bin:/usr/bin:\"$PATH\"\nexport PATH\n" +
 		"cd /work/try || exit 1\n" +
-		"exec env QM_PROJECT_ID=try-00000000 QM_WORKSPACE=try QM_SESSION_NAME=try-coord " + handoff +
+		"exec env -u AGTERM_CLAUDE_IGNORE_SHELLS QM_PROJECT_ID=try-00000000 QM_WORKSPACE=try QM_SESSION_NAME=try-coord " + handoff +
 		" claude --permission-mode acceptEdits" +
 		` --settings '{"permissions":{"allow":["Read(//state/up/try'\''s summary.md)"]}}'` +
 		" -n try-coord --session-id 00000000-0000-4000-8000-000000000002" +
 		" '\nYou continue an earlier session. First read all of the file /state/up/try'\\''s summary.md, with Read: it is qm'\\''s summary of that session.'\n"
 	if got, err := CoordinatorScript(c); err != nil || got != want {
 		t.Errorf("script = %v\n%s\nwant\n%s", err, got, want)
+	}
+}
+
+// Under agterm a coordinator that asks for it starts, and resumes, with
+// agterm told to leave background shells out of its status.
+func TestCoordinatorScriptIgnoreShells(t *testing.T) {
+	for _, resume := range []bool{false, true} {
+		c, _ := coordinatorLaunch(t)
+		c.Resume, c.IgnoreShells = resume, true
+		s, err := CoordinatorScript(c)
+		if err != nil || !strings.Contains(s, "QM_SESSION_NAME=try-coord AGTERM_CLAUDE_IGNORE_SHELLS=1 ") {
+			t.Errorf("resume %v: script = %v\n%s\nwant AGTERM_CLAUDE_IGNORE_SHELLS=1", resume, err, s)
+		}
+		c.IgnoreShells = false
+		if s, err := CoordinatorScript(c); err != nil || !strings.Contains(s, "env -u AGTERM_CLAUDE_IGNORE_SHELLS QM_PROJECT_ID=") || strings.Contains(s, "IGNORE_SHELLS=") {
+			t.Errorf("resume %v: script = %v\n%s\nwant IGNORE_SHELLS unset", resume, err, s)
+		}
+	}
+}
+
+// A worker's script names its tier for the line on its agterm row, started
+// and resumed; a hand-started worker's names none.
+func TestWorkerScriptNamesItsTier(t *testing.T) {
+	hermetic(t)
+	p := route.Profile{Autocompact: 400000}
+	tier := route.Tier{Model: "opus", Effort: "high"}
+	for name, s := range map[string]string{
+		"start":  LaunchScript(p, tier, "w1", "00000000-0000-4000-8000-000000000002", "/work/try", "/state/brief.md", ""),
+		"resume": ResumeScript(p, tier, "w1", "00000000-0000-4000-8000-000000000002", "/work/try", ""),
+	} {
+		if !strings.Contains(s, " QM_TIER=opus/high ") {
+			t.Errorf("%s: script\n%s\nwant QM_TIER=opus/high", name, s)
+		}
+	}
+	// A model that is no routing name starts on sonnet, and says so.
+	if s := LaunchScript(p, route.Tier{Model: "x y", Effort: "low"}, "w1", "", "/work/try", "/state/brief.md", ""); !strings.Contains(s, " QM_TIER=sonnet/low ") {
+		t.Errorf("script\n%s\nwant QM_TIER=sonnet/low", s)
+	}
+	if s := PlainResumeScript(nil, nil, "w1", "00000000-0000-4000-8000-000000000002", "/work/try", ""); strings.Contains(s, "QM_TIER") {
+		t.Errorf("script\n%s\nwant no QM_TIER", s)
 	}
 }
 

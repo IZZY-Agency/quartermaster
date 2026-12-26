@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quartermaster</title>
+<style>
+{{.CSS}}</style>
+</head>
+<body>
+{{with .D}}{{if .QuestionsRow}}<button class="ask" type="button" data-agterm="session.select" data-agterm-target="{{.QuestionsRow}}" title="{{$.Hint}}">{{template "ask" $}}</button>{{else}}<div class="ask"{{with $.Hint}} title="{{.}}"{{end}}>{{template "ask" $}}</div>{{end}}
+{{range .Projects}}<section>{{if .Tab}}<button class="p" type="button" data-agterm="session.select" data-agterm-target="{{.Tab}}" title="{{.Name}}: {{.Counts}}">{{template "project" .}}</button>{{else}}<div class="p" title="{{.Name}}: {{.Counts}}">{{template "project" .}}</div>{{end}}
+{{$p := .}}{{range .Workers}}{{if .Tab}}<button class="w" type="button" data-agterm="session.select" data-agterm-target="{{.Tab}}" title="{{.Says}}">{{template "worker" row $p .}}</button>{{else}}<div class="w" title="{{.Says}}">{{template "worker" row $p .}}</div>{{end}}
+{{end}}</section>
+{{else}}<p class="none">No project is running</p>
+{{end}}{{if .Unreadable}}<p class="none" title="Files of projects, workers or questions that qm could not read, so what they hold is missing here">{{.Unreadable}} unreadable</p>
+{{end}}{{end}}</body>
+</html>
+{{- define "ask"}}{{with .D}}{{if .Open}}<i class="dot{{if .Blocking}} block{{end}}"></i>{{end}}<span class="cut name">{{if .Open}}{{.Open}}<span class="wide"> question{{if gt .Open 1}}s{{end}}</span><span class="narrow"> open</span>{{else}}No questions{{end}}</span>{{if .Blocking}}<span class="says block">{{.Blocking}} {{if eq .Blocking 1}}blocks{{else}}block{{end}}<span class="wide"> work</span></span>{{end}}{{end}}
+<span class="time dim" title="written {{.WrittenAt}}">{{.Time}}</span>
+{{end}}
+{{- define "project"}}<span class="cut name">{{.Name}}</span><span class="dim">{{.Counts}}</span>{{end}}
+{{- define "worker"}}<i class="sq {{.Mark}}"></i><span class="n"><span class="cut">{{.Head}}</span><span>{{.Tail}}</span></span><span class="tier"><span class="m{{.ModelClass}}">{{.W.Model}}</span> <span class="e{{.EffortClass}}">{{.Effort}}</span></span><span class="pc{{if .Near}} near{{end}}">{{.Share}}</span>{{end}}

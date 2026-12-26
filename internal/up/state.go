@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -375,19 +376,12 @@ func All() ([]Project, error) {
 // AllCtx is All that stops between project files when ctx ends, with ctx's
 // error. A single read that stalls (a hung mount) is not cut short.
 func AllCtx(ctx context.Context) ([]Project, error) {
-	dir, err := projectsDir()
+	files, err := projectFiles()
 	if err != nil {
-		return nil, fmt.Errorf("projects: %w", err)
-	}
-	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
-	if err != nil {
-		return nil, fmt.Errorf("projects: %w", err)
+		return nil, err
 	}
 	var out []Project
 	for _, f := range files {
-		if strings.HasPrefix(filepath.Base(f), ".") {
-			continue // a temporary file of Save, or another stray dotfile
-		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -401,6 +395,44 @@ func AllCtx(ctx context.Context) ([]Project, error) {
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// AllReadable is AllCtx that leaves out the projects whose files cannot be
+// read; bad says why, one error each.
+func AllReadable(ctx context.Context) (out []Project, bad []error, err error) {
+	files, err := projectFiles()
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, f := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		p, err := readProject(f)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // removed since the glob
+		}
+		if err != nil {
+			bad = append(bad, fmt.Errorf("projects: %w", err))
+			continue
+		}
+		out = append(out, p)
+	}
+	return out, bad, nil
+}
+
+// projectFiles are the state files of the projects, sorted by name; a dotfile,
+// a temporary file of Save among them, is none.
+func projectFiles() ([]string, error) {
+	dir, err := projectsDir()
+	if err != nil {
+		return nil, fmt.Errorf("projects: %w", err)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil {
+		return nil, fmt.Errorf("projects: %w", err)
+	}
+	return slices.DeleteFunc(files, func(f string) bool { return strings.HasPrefix(filepath.Base(f), ".") }), nil
 }
 
 // Lock takes the project's lock file, <state>/projects/<id>.lock, with

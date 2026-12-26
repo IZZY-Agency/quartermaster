@@ -26,7 +26,7 @@ import (
 // liveWorker makes ps list the test worker's claude process.
 func liveWorker(t *testing.T) {
 	t.Helper()
-	swap(t, &upProcs, func() ([]claudecode.Proc, error) {
+	swapProcs(t, func() ([]claudecode.Proc, error) {
 		return []claudecode.Proc{{PID: 4242, PPID: 1, Cmd: "claude --session-id " + upWorkerID}}, nil
 	})
 }
@@ -162,7 +162,7 @@ func TestStatusListsWaitingWorker(t *testing.T) {
 func TestWatchDetectionFailedTimesOut(t *testing.T) {
 	m := newUpMachine(t)
 	m.worker(t, m.project(t), "w")
-	swap(t, &upProcs, func() ([]claudecode.Proc, error) { return nil, errors.New("ps: exit 1") })
+	swapProcs(t, func() ([]claudecode.Proc, error) { return nil, errors.New("ps: exit 1") })
 	fakeClock(t, nil)
 	var out, errb bytes.Buffer
 	if code := run([]string{"watch", "--timeout", "1m"}, &out, &errb); code != 0 {
@@ -246,7 +246,7 @@ func TestWatchReplacedDuringWatchLeavesWithoutEvent(t *testing.T) {
 	fakeClock(t, func(n int) {
 		if n == 1 {
 			// A fresh session replaces w; the old process ends.
-			swap(t, &upProcs, func() ([]claudecode.Proc, error) {
+			swapProcs(t, func() ([]claudecode.Proc, error) {
 				return []claudecode.Proc{{PID: 4343, PPID: 1, Cmd: "claude --session-id " + fresh}}, nil
 			})
 			r := route.Record{Time: time.Now().UTC(), Kind: "worker", Name: "w", Cwd: m.root, UpProject: p.ID, ClaudeSession: fresh, Replaces: upWorkerID}
@@ -354,7 +354,7 @@ func TestWatchMarksLockGivesUpWhenContextEnds(t *testing.T) {
 func TestStatusNoProcessListWithoutWorkers(t *testing.T) {
 	m := newUpMachine(t)
 	m.project(t)
-	swap(t, &upProcs, func() ([]claudecode.Proc, error) {
+	swapProcs(t, func() ([]claudecode.Proc, error) {
 		t.Error("ps read for a project without workers")
 		return nil, nil
 	})
@@ -417,7 +417,7 @@ func TestStatusAndWatchRefuseBadWaitingAndReminderMinutes(t *testing.T) {
 func blockProcs(t *testing.T, started func()) {
 	t.Helper()
 	block, returned := make(chan struct{}), make(chan struct{})
-	swap(t, &upProcs, func() ([]claudecode.Proc, error) {
+	swapProcs(t, func() ([]claudecode.Proc, error) {
 		defer close(returned)
 		started()
 		<-block

@@ -41,6 +41,9 @@ func runDown(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	err := downMain(args, stdout, stderr)
+	if err == nil || errors.Is(err, errQuiet) {
+		keepDock()
+	}
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
 		return 0
@@ -185,7 +188,7 @@ func downMain(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 	}
-	terms := &downTerms{}
+	terms := &downTerms{project: id}
 	outs := up.Down(context.Background(), &p, steps, terms, keepOpen)
 	failed := false
 	for _, o := range outs {
@@ -199,6 +202,7 @@ func downMain(args []string, stdout, stderr io.Writer) error {
 	if terms.note != "" {
 		printNotes(stdout, []string{terms.note})
 	}
+	printNotes(stdout, terms.listNotes)
 	if failed {
 		return errQuiet
 	}

@@ -5,3 +5,6 @@ package policy
 // that model, so a new version needs no new qm. The config's models pins a
 // name to one model id.
 var ModelNames = []string{"fable", "haiku", "opus", "sonnet"}
+
+// ClaudeEfforts are the efforts qm starts a Claude session with.
+var ClaudeEfforts = []string{"low", "medium", "high", "xhigh", "max"}

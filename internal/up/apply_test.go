@@ -289,6 +289,7 @@ func TestUpResumesWarmWorker(t *testing.T) {
 	}
 	script := readFile(t, o.Script)
 	for _, want := range []string{
+		"exec env -u CLAUDE_CODE_AUTO_COMPACT_WINDOW -u CLAUDE_AUTOCOMPACT_PCT_OVERRIDE ",
 		"QM_PROJECT_ID=" + w.project.ID, "QM_LSP=go",
 		" claude --permission-mode acceptEdits --model sonnet ",
 		" --effort medium --autocompact 150000 --strict-mcp-config ",
@@ -371,6 +372,9 @@ func TestUpFreshWorkerFromNote(t *testing.T) {
 		t.Fatalf("outcome = %+v", o)
 	}
 	script := readFile(t, o.Script)
+	if !strings.Contains(script, "exec env -u CLAUDE_CODE_AUTO_COMPACT_WINDOW -u CLAUDE_AUTOCOMPACT_PCT_OVERRIDE ") {
+		t.Errorf("cold restore does not unset the compact variables:\n%s", script)
+	}
 	if !strings.Contains(script, " -n w-large --session-id "+o.NewSessionID+" ") {
 		t.Errorf("script does not start the new session:\n%s", script)
 	}

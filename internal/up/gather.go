@@ -271,6 +271,35 @@ func handStarted(p *Project, newest map[string]*route.Record, seen map[string]bo
 	return out
 }
 
+// WorkerIndex is the worker Records by what ties them to a project (Tied), so
+// that many projects are gathered without a scan of every Record for each.
+type WorkerIndex struct{ byProject, bySession map[string][]route.Record }
+
+// IndexWorkers indexes the worker Records of recs.
+func IndexWorkers(recs []route.Record) WorkerIndex {
+	x := WorkerIndex{map[string][]route.Record{}, map[string][]route.Record{}}
+	for _, r := range recs {
+		if r.Kind == "worker" {
+			x.byProject[r.UpProject] = append(x.byProject[r.UpProject], r)
+			x.bySession[r.ClaudeSession] = append(x.bySession[r.ClaudeSession], r)
+		}
+	}
+	return x
+}
+
+// Of is the worker Records tied to p.
+func (x WorkerIndex) Of(p Project) []route.Record {
+	out := slices.Clone(x.byProject[p.ID])
+	for sid := range p.Adopted {
+		for _, r := range x.bySession[sid] {
+			if r.UpProject != p.ID && p.Tied(&r) {
+				out = append(out, r)
+			}
+		}
+	}
+	return out
+}
+
 // latestReplacers maps each session id to the newest worker Record tied to
 // project p that replaces it.
 func latestReplacers(p *Project, recs []route.Record) map[string]*route.Record {

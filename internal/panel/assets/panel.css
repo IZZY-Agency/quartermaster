@@ -1,0 +1,73 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  --bg: var(--agterm-background, #282c34); --fg: var(--agterm-foreground, #ffffff);
+  --ink-3: color-mix(in oklab, var(--fg) 72%, var(--bg));
+  --fill-1: color-mix(in oklab, var(--fg) 7%, var(--bg));
+  --fill-3: color-mix(in oklab, var(--fg) 19%, var(--bg));
+  --t-block: color-mix(in oklab, var(--agterm-color-1, #cc6666) 72%, var(--fg));
+  --t-wait: color-mix(in oklab, var(--agterm-color-3, #f0c674) 72%, var(--fg));
+  --t-focus: color-mix(in oklab, var(--agterm-color-4, #81a2be) 72%, var(--fg));
+  background: var(--bg); color: var(--fg); padding: 0 4px 4px;
+  font: 13px/18px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums;
+  scrollbar-color: var(--fill-3) transparent; scrollbar-width: thin;
+}
+button { font: inherit; color: inherit; border: 0; margin: 0; text-align: left; cursor: default; transition: background-color .14s cubic-bezier(.2, .8, .2, 1); }
+button:hover { background: var(--fill-1); }
+button:active { background: var(--fill-3); }
+button:focus-visible { outline: 2px solid var(--t-focus); outline-offset: -2px; }
+.cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name { font-weight: 500; }
+.dim { color: var(--ink-3); white-space: nowrap; }
+
+/* the first line: the questions, and when the page was written */
+.ask { position: sticky; top: 0; z-index: 2; width: 100%; height: 32px; display: flex; align-items: center; gap: 8px; padding: 5px 8px; background: var(--bg); }
+.ask .cut { flex: 1; }
+.says { white-space: nowrap; }
+.says.block { color: var(--t-block); font-weight: 600; }
+/* round marks are questions, square marks are workers */
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--t-wait); flex: none; }
+.dot.block { background: var(--t-block); }
+
+/* a project's line */
+section { padding-bottom: 6px; }
+.p { position: sticky; top: 32px; z-index: 1; width: 100%; display: flex; gap: 8px; padding: 3px 8px; background: var(--bg); }
+.p .cut { flex: 1 1 0; min-width: 40%; }
+.p .dim { overflow: hidden; text-overflow: ellipsis; }
+
+/* a worker's row */
+.w { width: 100%; display: flex; align-items: center; gap: 8px; padding: 2px 8px; border-radius: 5px; background: none; }
+.n { flex: 1; min-width: 0; display: flex; white-space: pre; }
+.tier { white-space: nowrap; color: var(--ink-3); }
+.pc { width: 38px; text-align: right; flex: none; }
+.pc.near { font-weight: 700; }
+.none { margin: 0; padding: 3px 8px; color: var(--ink-3); }
+
+/* a worker's state has no slot: it is ink and shape */
+.sq { position: relative; width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.sq.work { background: var(--ink-3); }
+.sq.wait { border: 1.5px solid var(--ink-3); }
+.sq.wait::before { content: ""; position: absolute; inset: 50% 0 0 0; background: var(--ink-3); }
+.sq.long { border: 1.5px solid var(--ink-3); }
+.sq.long::before { content: ""; position: absolute; inset: 1px; background: var(--ink-3); }
+.sq.quiet { height: 2px; border-radius: 1px; background: var(--ink-3); }
+.sq.stop { border: 1.5px solid var(--ink-3); }
+.sq.gone::before, .sq.gone::after { content: ""; position: absolute; left: -1px; top: 3.25px; width: 10px; height: 1.5px; border-radius: 1px; background: var(--ink-3); transform: rotate(45deg); }
+.sq.gone::after { transform: rotate(-45deg); }
+
+/* one colour for each model */
+.m.opus { color: color-mix(in oklab, var(--agterm-color-5, #b294bb) 72%, var(--fg)); }
+.m.sonnet { color: color-mix(in oklab, var(--agterm-color-4, #81a2be) 72%, var(--fg)); }
+.m.haiku { color: color-mix(in oklab, var(--agterm-color-14, #70c0b1) 72%, var(--fg)); }
+.m.fable { color: color-mix(in oklab, var(--agterm-color-10, #b9ca4a) 72%, var(--fg)); }
+/* one colour for each effort */
+.e.low { color: color-mix(in oklab, var(--agterm-color-12, #7aa6da) 72%, var(--fg)); }
+.e.medium { color: color-mix(in oklab, var(--agterm-color-6, #8abeb7) 72%, var(--fg)); }
+.e.high { color: color-mix(in oklab, var(--agterm-color-2, #b5bd68) 72%, var(--fg)); }
+.e.xhigh { color: color-mix(in oklab, var(--agterm-color-13, #c397d8) 72%, var(--fg)); }
+.e.max { color: color-mix(in oklab, var(--agterm-color-11, #e7c547) 72%, var(--fg)); }
+
+.narrow { display: none; }
+@media (max-width: 250px) { .wide { display: none; } .narrow { display: inline; } }
+@media (prefers-reduced-motion: reduce) { button { transition: none; } }

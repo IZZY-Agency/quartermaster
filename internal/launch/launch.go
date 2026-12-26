@@ -82,6 +82,11 @@ type SessionRef struct {
 	// Tint is the tint a listed agterm tab shows (the zero Tint when it has
 	// none). It is not stored.
 	Tint Tint `json:"-"`
+	// Info is the line under a listed agterm tab's row ("" when it has
+	// none). It is not stored.
+	Info string `json:"-"`
+	// InfoAsQM says Info is in the form qm writes: markdown, with no expiry.
+	InfoAsQM bool `json:"-"`
 	// TintNote, set by Spawn, says why a tint asked for was not set; the
 	// session started without it. It is not stored.
 	TintNote string `json:"-"`

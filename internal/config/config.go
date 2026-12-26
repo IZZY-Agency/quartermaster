@@ -115,6 +115,10 @@ type Config struct {
 		// and the decision log records it; false says and records nothing. nil
 		// (left out) means on. Read it with HandoffWarning.
 		HandoffWarning *bool `json:"handoff_warning,omitempty"`
+		// InfoLine puts one line under a worker's row in agterm: its tier and
+		// the share of its compact window in use. nil (left out) means on.
+		// Read it with WorkerInfoLine.
+		InfoLine *bool `json:"info_line,omitempty"`
 	} `json:"worker"`
 	// Rules maps a rule name to on|note|off; a rule not listed is on.
 	Rules          map[string]string   `json:"rules"`
@@ -148,12 +152,19 @@ type Config struct {
 	// tab, the default) or "here" (the tab qm up runs in); see CoordinatorTab.
 	// CoordinatorModel and CoordinatorFallback are the model, and the model to
 	// fall back to, of a coordinator that starts from scratch; nil (left out)
-	// means the default; see the methods of those names.
+	// means the default; see the methods of those names. IgnoreShells starts
+	// an agterm coordinator with agterm told to leave background shells out
+	// of its status; nil (left out) means on. Read it with UpIgnoreShells.
+	// Projection is whether qm keeps a sidebar list of the project's sessions
+	// in agterm (qm focus); nil (left out) means yes. Read it with
+	// UpProjection.
 	Up struct {
 		ClaudeArgs          []string `json:"claude_args"`
 		CoordinatorTab      string   `json:"coordinator_tab"`
 		CoordinatorModel    *string  `json:"coordinator_model,omitempty"`
 		CoordinatorFallback *string  `json:"coordinator_fallback,omitempty"`
+		IgnoreShells        *bool    `json:"ignore_shells,omitempty"`
+		Projection          *bool    `json:"projection,omitempty"`
 	} `json:"up"`
 	// Watch configures qm watch. SilentMinutes is how long a worker's
 	// transcript goes unwritten before it counts as silent; nil (left out)
@@ -200,6 +211,9 @@ type Config struct {
 // CodexUsageRead is codex.usage_read: on unless it is false.
 func (c Config) CodexUsageRead() bool { return c.Codex.UsageRead == nil || *c.Codex.UsageRead }
 
+// UpProjection is up.projection: on unless it is false.
+func (c Config) UpProjection() bool { return c.Up.Projection == nil || *c.Up.Projection }
+
 // WorkerQuiet is worker.quiet: on unless it is false.
 func (c Config) WorkerQuiet() bool { return c.Worker.Quiet == nil || *c.Worker.Quiet }
 
@@ -207,6 +221,12 @@ func (c Config) WorkerQuiet() bool { return c.Worker.Quiet == nil || *c.Worker.Q
 func (c Config) HandoffWarning() bool {
 	return c.Worker.HandoffWarning == nil || *c.Worker.HandoffWarning
 }
+
+// WorkerInfoLine is worker.info_line: on unless it is false.
+func (c Config) WorkerInfoLine() bool { return c.Worker.InfoLine == nil || *c.Worker.InfoLine }
+
+// UpIgnoreShells is up.ignore_shells: on unless it is false.
+func (c Config) UpIgnoreShells() bool { return c.Up.IgnoreShells == nil || *c.Up.IgnoreShells }
 
 // Defaults is the config used when there is no file; a file overrides only
 // the fields it sets.

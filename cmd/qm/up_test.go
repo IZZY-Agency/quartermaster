@@ -50,6 +50,74 @@ type upAgterm struct {
 	onTint func(id string)
 	// failClose fails every session close.
 	failClose bool
+	// elsewhere are the sessions of a second window, "win2"; none without it.
+	elsewhere []string
+	// lists are the sidebar projections of each window ("win", "win2") by
+	// name, shown the one each window shows; failList fails every set.
+	lists    map[string]map[string][]string
+	shown    map[string]string
+	failList error
+	// unread is a window whose tree is not answered.
+	unread string
+}
+
+// inWindow says whether window holds session id.
+func (f *upAgterm) inWindow(window, id string) bool {
+	if window == "win2" {
+		return slices.Contains(f.elsewhere, id)
+	}
+	_, ok := f.open[id]
+	return ok
+}
+
+// listCalls is every call about the sidebar.
+func (f *upAgterm) listCalls() []string {
+	return slices.DeleteFunc(slices.Clone(f.calls), func(c string) bool { return !strings.HasPrefix(c, "sidebar ") })
+}
+
+// sidebar answers agtermctl sidebar as agterm does: a set with one id that is
+// not a session of the window is refused whole.
+func (f *upAgterm) sidebar(args []string) error {
+	window := args[slices.Index(args, "--window")+1]
+	if args[1] == "mode" {
+		delete(f.shown, window)
+		return nil
+	}
+	rest := args[slices.Index(args, "--")+1:]
+	name := rest[0]
+	if args[2] != "set" {
+		if _, ok := f.lists[window][name]; !ok {
+			return errors.New("agtermctl: unknown projection: " + name)
+		}
+		if args[2] == "delete" {
+			delete(f.lists[window], name)
+			if f.shown[window] == name {
+				delete(f.shown, window)
+			}
+			return nil
+		}
+		if f.shown == nil {
+			f.shown = map[string]string{}
+		}
+		f.shown[window] = name
+		return nil
+	}
+	if f.failList != nil {
+		return f.failList
+	}
+	for _, id := range rest[1:] {
+		if !f.inWindow(window, id) {
+			return errors.New("agtermctl: no such session: " + id)
+		}
+	}
+	if f.lists == nil {
+		f.lists = map[string]map[string][]string{}
+	}
+	if f.lists[window] == nil {
+		f.lists[window] = map[string][]string{}
+	}
+	f.lists[window][name] = slices.Clone(rest[1:])
+	return nil
 }
 
 // tab shows session id as a tab whose foreground is argv, tinted ("" for
@@ -102,7 +170,7 @@ func (f *upAgterm) showIdle(ids ...string) {
 // acted is every call but the read-only listings and the tints.
 func (f *upAgterm) acted() []string {
 	return slices.DeleteFunc(slices.Clone(f.calls), func(c string) bool {
-		return strings.HasPrefix(c, "tree --json") || c == "window list --json" || strings.HasPrefix(c, "session tint ")
+		return strings.HasPrefix(c, "tree --json") || c == "window list --json" || strings.HasPrefix(c, "session tint ") || strings.HasPrefix(c, "sidebar ")
 	})
 }
 
@@ -126,7 +194,15 @@ func (f *upAgterm) run(_ context.Context, _ string, args ...string) ([]byte, err
 	case len(args) >= 2 && args[0] == "workspace" && args[1] == "new":
 		result = map[string]string{"id": "w-new"}
 	case len(args) >= 2 && args[0] == "window" && args[1] == "list":
-		result = map[string]any{"windows": []any{map[string]any{"id": "win", "open": true}}}
+		windows := []any{map[string]any{"id": "win", "open": true}}
+		if f.elsewhere != nil {
+			windows = append(windows, map[string]any{"id": "win2", "open": true})
+		}
+		result = map[string]any{"windows": windows}
+	case len(args) >= 2 && args[0] == "sidebar":
+		if err := f.sidebar(args); err != nil {
+			return nil, err
+		}
 	case len(args) >= 3 && args[0] == "session" && args[1] == "tint":
 		id := args[slices.Index(args, "--target")+1]
 		if f.failTint != "" {
@@ -141,8 +217,22 @@ func (f *upAgterm) run(_ context.Context, _ string, args ...string) ([]byte, err
 			f.setTint(id, args[2]+" "+args[slices.Index(args, "--on")+1])
 		}
 	case args[0] == "tree":
+		window := "win"
+		if i := slices.Index(args, "--window"); i >= 0 {
+			window = args[i+1]
+		}
+		if window == f.unread {
+			return nil, errors.New("agtermctl: tree timed out")
+		}
 		var sessions []any
-		for id, name := range f.open {
+		open := f.open
+		if window == "win2" {
+			open = map[string]string{}
+			for _, id := range f.elsewhere {
+				open[id] = id
+			}
+		}
+		for id, name := range open {
 			sess := map[string]string{"id": id, "name": name}
 			entry := map[string]any{}
 			for k, v := range sess {
@@ -162,7 +252,17 @@ func (f *upAgterm) run(_ context.Context, _ string, args ...string) ([]byte, err
 			}
 			sessions = append(sessions, entry)
 		}
-		result = map[string]any{"tree": map[string]any{"workspaces": []any{map[string]any{"name": "proj", "sessions": sessions}}}}
+		tree := map[string]any{"workspaces": []any{map[string]any{"name": "proj", "sessions": sessions}}}
+		var lists []any
+		for name, ids := range f.lists[window] {
+			// agterm lists the members it still holds.
+			live := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !f.inWindow(window, id) })
+			lists = append(lists, map[string]any{"name": name, "sessions": live})
+		}
+		if lists != nil {
+			tree["projections"] = lists
+		}
+		result = map[string]any{"tree": tree}
 	}
 	return json.Marshal(map[string]any{"ok": true, "result": result})
 }
@@ -180,6 +280,10 @@ func newUpMachine(t *testing.T) *upMachine {
 	t.Helper()
 	routeHermetic(t)
 	t.Setenv("AGTERM_SESSION_ID", "")
+	// Nor the agterm the tests may run in: its socket, or a keymap command's.
+	t.Setenv("AGTERM_SOCKET", "")
+	t.Setenv("AGT_SOCKET", "")
+	t.Setenv("AGT_SESSION_ID", "")
 	t.Setenv("TMUX", "")
 	t.Setenv("TMUX_PANE", "")
 	t.Setenv("QM_PROJECT_ID", "")
@@ -645,7 +749,7 @@ func TestUpRepinsAgtermRefUnderTmux(t *testing.T) {
 	if code := run([]string{"up", "--yes"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errb.String())
 	}
-	if !slices.Equal(m.term.calls, []string{"pin s-old"}) {
+	if !slices.Equal(m.term.acted(), []string{"pin s-old"}) {
 		t.Errorf("calls = %v, want the agterm ref pinned again", m.term.calls)
 	}
 }

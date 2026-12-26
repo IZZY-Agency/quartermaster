@@ -24,6 +24,7 @@ import (
 	"github.com/IZZY-Agency/quartermaster/internal/outcomes"
 	"github.com/IZZY-Agency/quartermaster/internal/paths"
 	"github.com/IZZY-Agency/quartermaster/internal/questions"
+	"github.com/IZZY-Agency/quartermaster/internal/route"
 	"github.com/IZZY-Agency/quartermaster/internal/spawn"
 	"github.com/IZZY-Agency/quartermaster/internal/transcript"
 	"github.com/IZZY-Agency/quartermaster/internal/up"
@@ -337,10 +338,18 @@ func watchRun(ctx context.Context, args []string, stdout, stderr io.Writer) (why
 		},
 		Tint:  watchTints(p.ID, tints, start),
 		Tints: fileMarks{path: tintMarksPath(p.ID)},
-		Seen:  watchSeen,
-		Home:  home,
-		Out:   stdout,
-		Err:   stderr,
+		Panel: keepDock,
+		List: func(ctx context.Context) error {
+			_, err := listProject(ctx, pageCtl(), p.ID)
+			if errors.Is(err, errUnlisted) {
+				return watch.ErrNotNow
+			}
+			return err
+		},
+		Seen: watchSeen,
+		Home: home,
+		Out:  stdout,
+		Err:  stderr,
 	})
 }
 
@@ -450,12 +459,11 @@ func readWorkersOf(p up.Project, silent, waiting time.Duration) (watch.Snapshot,
 	if err != nil {
 		return watch.Snapshot{}, err
 	}
-	starting = slices.DeleteFunc(starting, func(s spawn.Starting) bool { return s.Running })
 	recs, err := declog.Read(time.Time{})
 	if err != nil {
 		return watch.Snapshot{}, err
 	}
-	recs = spawn.AddStarting(recs, starting)
+	recs = addStopped(recs, starting)
 	handoff, err := up.HandoffDir()
 	if err != nil {
 		return watch.Snapshot{}, err
@@ -468,21 +476,50 @@ func readWorkersOf(p up.Project, silent, waiting time.Duration) (watch.Snapshot,
 	if len(cands) == 0 {
 		return watch.Snapshot{Problems: problems}, nil
 	}
-	claudeDir, err := paths.ClaudeDir()
+	m, err := readMachine(context.Background(), silent, waiting)
 	if err != nil {
 		return watch.Snapshot{}, err
+	}
+	s := watch.Snapshot{Rows: workerRows(p, recs, cands, m), Problems: problems}
+	if m.Detect != nil {
+		s.Note = m.Detect.Error()
+	}
+	return s, nil
+}
+
+// addStopped is recs with the reserved Records of starting whose qm stopped.
+func addStopped(recs []route.Record, starting []spawn.Starting) []route.Record {
+	return spawn.AddStarting(recs, slices.DeleteFunc(starting, func(s spawn.Starting) bool { return s.Running }))
+}
+
+// workerRows are the rows of p's workers cands on m, each with its tab.
+func workerRows(p up.Project, recs []route.Record, cands []up.Candidate, m watch.Machine) []watch.Row {
+	m.Reserved = append([]string{p.Coordinator.ID}, p.PastCoordinators...)
+	rows := watch.Rows(p.Root, cands, m)
+	tabs := watch.Tabs(p, recs, cands)
+	for i := range rows {
+		rows[i].Tab = tabs[rows[i].SessionID]
+	}
+	return rows
+}
+
+// readMachine reads the running sessions; a process list that failed is its
+// Detect.
+func readMachine(ctx context.Context, silent, waiting time.Duration) (watch.Machine, error) {
+	claudeDir, err := paths.ClaudeDir()
+	if err != nil {
+		return watch.Machine{}, err
 	}
 	cc, err := outcomes.DefaultClaude()
 	if err != nil {
-		return watch.Snapshot{}, err
+		return watch.Machine{}, err
 	}
 	m := watch.Machine{
-		Now:      watchNow(),
-		Silent:   silent,
-		Waiting:  waiting,
-		Reserved: append([]string{p.Coordinator.ID}, p.PastCoordinators...),
-		Starts:   map[int]time.Time{},
-		Turn:     hookTurn,
+		Now:     watchNow(),
+		Silent:  silent,
+		Waiting: waiting,
+		Starts:  map[int]time.Time{},
+		Turn:    hookTurn,
 		Transcript: func(sid string) string {
 			path, _ := cc.TranscriptPath(sid)
 			return path
@@ -493,9 +530,9 @@ func readWorkersOf(p up.Project, silent, waiting time.Duration) (watch.Snapshot,
 			return last.Context
 		},
 	}
-	procs, err := upProcs()
+	procs, err := upProcsCtx(ctx)
 	if err == nil {
-		m.Live, err = claudecode.Live(claudeDir, procs)
+		m.Live, err = claudecode.LiveCtx(ctx, claudeDir, procs)
 		m.Files = watch.PIDFileSessions(claudeDir, m.Live)
 	}
 	m.Detect = err
@@ -504,15 +541,7 @@ func readWorkersOf(p up.Project, silent, waiting time.Duration) (watch.Snapshot,
 			m.Starts[pr.PID] = t
 		}
 	}
-	s := watch.Snapshot{Rows: watch.Rows(p.Root, cands, m), Problems: problems}
-	tabs := watch.Tabs(p, recs, cands)
-	for i := range s.Rows {
-		s.Rows[i].Tab = tabs[s.Rows[i].SessionID]
-	}
-	if m.Detect != nil {
-		s.Note = m.Detect.Error()
-	}
-	return s, nil
+	return m, nil
 }
 
 // hookTurn is a session's turn as its turn hooks stored it; unknown when

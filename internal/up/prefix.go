@@ -33,6 +33,9 @@ func mainRoot(root string) string {
 // other per-project maps are keyed by a repository's folder. ok says there is
 // an entry; "" in it means no prefix for that project.
 func configuredPrefix(cfg config.Config, root string) (prefix string, ok bool) {
+	if len(cfg.ProjectNamePrefix) == 0 {
+		return "", false // no git call to find nothing
+	}
 	for _, key := range []string{mainRoot(root), root} {
 		if p, found := cfg.ProjectNamePrefix[key]; found {
 			return p, true

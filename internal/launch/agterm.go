@@ -244,6 +244,9 @@ func (a Agterm) workspaces(ctx context.Context, window string) ([]Workspace, err
 					Parent          string   `json:"parent"`
 					Tint            string   `json:"tint"`
 					TintOn          []string `json:"tintOn"`
+					Info            string   `json:"info"`
+					InfoMarkdown    bool     `json:"infoMarkdown"`
+					InfoHideAfter   float64  `json:"infoHideAfter"`
 				} `json:"sessions"`
 			} `json:"workspaces"`
 		} `json:"tree"`
@@ -267,7 +270,7 @@ func (a Agterm) workspaces(ctx context.Context, window string) ([]Workspace, err
 		for _, s := range w.Sessions {
 			// A hidden split reports split false; hasSplit says a second pane
 			// exists, shown or hidden.
-			ws.Sessions = append(ws.Sessions, SessionRef{Launcher: "agterm", ID: s.ID, Name: s.Name, Idle: s.ForegroundShell != "", Foreground: strings.Join(s.Foreground, " "), Cwd: s.Cwd, Split: s.Split || s.HasSplit, Companions: parents[s.ID], Tint: readTint(s.Tint, s.TintOn)})
+			ws.Sessions = append(ws.Sessions, SessionRef{Launcher: "agterm", ID: s.ID, Name: s.Name, Idle: s.ForegroundShell != "", Foreground: strings.Join(s.Foreground, " "), Cwd: s.Cwd, Split: s.Split || s.HasSplit, Companions: parents[s.ID], Tint: readTint(s.Tint, s.TintOn), Info: s.Info, InfoAsQM: s.InfoMarkdown && s.InfoHideAfter == 0})
 		}
 		out = append(out, ws)
 	}

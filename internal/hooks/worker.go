@@ -71,6 +71,9 @@ type call struct {
 	fired string
 	// end is when Handle stops waiting for the rule and lets the action pass.
 	end time.Time
+	// after, when set, is the last thing done before the answer is given:
+	// the state is saved and unlocked and the answer made by then.
+	after func()
 }
 
 // result is a rule's verdict; the zero value lets the action pass.
@@ -328,7 +331,11 @@ func handle(name string, r rule, in Input, cfg config.Config, end time.Time) ([]
 		logRecord(in, "guard", logName, "stop-allowed", res.deny)
 		return nil, nil
 	}
-	return render(in, mode, res)
+	out, err := render(in, mode, res)
+	if c.after != nil {
+		c.after()
+	}
+	return out, err
 }
 
 // ruleMode is a rule's switch as the hooks read it: on, note or off.
@@ -518,7 +525,8 @@ func writeNote(c *call) (result, error) {
 // contextLimit tells the worker to hand off once its context passes the
 // config's handoff share (worker.handoff_percent, 85% by default; the
 // default too when the value is out of range) of its compact window
-// (QM_AUTOCOMPACT), and again every contextNoteStep tokens after that.
+// (QM_AUTOCOMPACT), and again every contextNoteStep tokens after that. It
+// also keeps the line on the worker's agterm row (rowLine).
 func contextLimit(c *call) (result, error) {
 	window, err := strconv.Atoi(os.Getenv("QM_AUTOCOMPACT"))
 	if err != nil || window <= 0 || c.in.AgentID != "" || c.in.TranscriptPath == "" {
@@ -530,6 +538,7 @@ func contextLimit(c *call) (result, error) {
 		return result{}, err
 	}
 	share, _ := c.cfg.HandoffShare()
+	c.rowLine(used, window, share)
 	// Whole tokens, rounded up: 85% of 250,000 is 212,500, not a float a
 	// hair under it.
 	if used < int(math.Ceil(share*float64(window)-1e-6)) {

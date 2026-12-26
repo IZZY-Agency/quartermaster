@@ -44,6 +44,18 @@ type HereTerm struct {
 // noRef ends every note of a tab not recorded.
 const noRef = "the coordinator starts here with no terminal session recorded; qm down leaves this tab open"
 
+// Kind is the terminal qm runs in: "agterm", "tmux" or "" for neither. With
+// both variables set, Prefer settles it.
+func (h HereTerm) Kind() string {
+	switch {
+	case h.TmuxPane != "" && (h.AgtermSession == "" || h.Prefer == "tmux"):
+		return "tmux"
+	case h.AgtermSession != "":
+		return "agterm"
+	}
+	return ""
+}
+
 // Resolve is the terminal session of the tab qm up runs in, for p's
 // coordinator about to start in it: own are the coordinator's session ids
 // (a tab recorded for one of them is its own), first says a first run. It
@@ -65,18 +77,8 @@ const noRef = "the coordinator starts here with no terminal session recorded; qm
 // to the coordinator's name, so its recorded name stays what tmux lists. In
 // any other terminal there is no ref, and that is not an error.
 func (h HereTerm) Resolve(ctx context.Context, p *Project, own []string, first bool) (launch.SessionRef, string) {
-	kind := ""
-	switch {
-	case h.AgtermSession != "" && h.TmuxPane != "":
-		kind = "agterm"
-		if h.Prefer == "tmux" {
-			kind = "tmux"
-		}
-	case h.AgtermSession != "":
-		kind = "agterm"
-	case h.TmuxPane != "":
-		kind = "tmux"
-	default:
+	kind := h.Kind()
+	if kind == "" {
 		return launch.SessionRef{}, "this terminal is neither agterm nor tmux: " + noRef
 	}
 	var all []Project

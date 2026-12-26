@@ -24,7 +24,8 @@ func setup(t *testing.T) config.Config {
 	dir := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
-	for _, k := range []string{"QM_LSP", "QM_AUTOCOMPACT", "QM_SESSION_NAME", "QM_ROLE", "QM_PROJECT_ID"} {
+	// A test run inside a worker must not reach that worker's own row.
+	for _, k := range []string{"QM_LSP", "QM_AUTOCOMPACT", "QM_SESSION_NAME", "QM_ROLE", "QM_PROJECT_ID", "QM_TIER", "AGTERM_SESSION_ID", "AGTERM_SOCKET", "TMUX"} {
 		t.Setenv(k, "")
 	}
 	return config.Defaults()

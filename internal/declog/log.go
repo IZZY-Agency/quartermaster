@@ -115,27 +115,36 @@ func AppendDecision(d route.Decision, rec route.Record) error {
 // that is not a valid record (a write cut short by a crash, say) or is
 // longer than maxLine is skipped, so one bad line does not hide the rest.
 func Read(since time.Time) ([]route.Record, error) {
+	out, _, err := ReadCounted(since)
+	return out, err
+}
+
+// ReadCounted is Read that also counts the lines it skipped because they are
+// no valid record.
+func ReadCounted(since time.Time) (out []route.Record, bad int, err error) {
 	path, err := Path()
 	if err != nil {
-		return nil, fmt.Errorf("decision log: %w", err)
+		return nil, 0, fmt.Errorf("decision log: %w", err)
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("decision log: %w", err)
+		return nil, 0, fmt.Errorf("decision log: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	var out []route.Record
 	err = lines.Each(bufio.NewReaderSize(f, 64*1024), maxLine, func(_ int, line []byte) {
 		var r route.Record
-		if json.Unmarshal(line, &r) == nil && !r.Time.Before(since) {
+		switch {
+		case json.Unmarshal(line, &r) != nil:
+			bad++
+		case !r.Time.Before(since):
 			out = append(out, r)
 		}
 	})
 	if err != nil {
-		return out, fmt.Errorf("decision log: %w", err)
+		return out, bad, fmt.Errorf("decision log: %w", err)
 	}
-	return out, nil
+	return out, bad, nil
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/IZZY-Agency/quartermaster/internal/buildinfo"
+	"github.com/IZZY-Agency/quartermaster/internal/hooks"
 	"github.com/IZZY-Agency/quartermaster/internal/plain"
 )
 
@@ -58,6 +59,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		_, _ = fmt.Fprint(stderr, usage())
 		return 2
+	}
+	// Not in commands, so help does not list it: the context-limit hook starts
+	// it.
+	if len(args) == 2 && args[0] == hooks.RowLineCommand {
+		hooks.UpdateRowLine(args[1])
+		return 0
 	}
 	name := args[0]
 	if a, ok := aliases[name]; ok {

@@ -54,6 +54,10 @@ type Deps struct {
 	// WorkersQuiet is the config's worker.quiet: whether a restored worker
 	// whose Record has no choice (from before it existed) is quiet.
 	WorkersQuiet bool
+	// IgnoreShells starts and resumes the coordinator with agterm told to
+	// leave background shells out of its status: up.ignore_shells, under the
+	// agterm launcher.
+	IgnoreShells bool
 	Log          func(route.Record) error
 	Now          func() time.Time
 	Self         []string
@@ -604,7 +608,7 @@ func start(ctx context.Context, p *Project, steps []Step, s Step, d Deps, sp *St
 	switch {
 	case s.Role == RoleCoordinator && s.Action == Resume:
 		o.Model = ResumeModel(p, sid, p.ClaudeArgs, d)
-		script, err = coordinatorScript(p, sid, "", true, o.Model, inst.Bin)
+		script, err = coordinatorScript(p, sid, "", true, o.Model, inst.Bin, d.IgnoreShells)
 	case s.Role == RoleCoordinator:
 		var summary string
 		if summary, err = writeSummary(p, steps, s, d); err == nil {
@@ -613,7 +617,7 @@ func start(ctx context.Context, p *Project, steps []Step, s Step, d Deps, sp *St
 					break
 				}
 				o.Model = FreshModel(p.ClaudeArgs, d)
-				script, err = coordinatorScript(p, sid, summary, false, o.Model, inst.Bin)
+				script, err = coordinatorScript(p, sid, summary, false, o.Model, inst.Bin, d.IgnoreShells)
 			}
 		}
 	case s.Adopted != nil:

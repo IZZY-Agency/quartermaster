@@ -377,6 +377,7 @@ func refreshPage(stderr io.Writer, p up.Project, filed *questions.Question) {
 	if err := syncRow(context.Background(), p, filed); err != nil {
 		pageWarn(stderr, err)
 	}
+	keepDock() // after the row, which the panel's first line selects
 }
 
 // refreshAllRows brings the row of every project whose coordinator is in

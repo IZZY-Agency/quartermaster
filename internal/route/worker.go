@@ -50,7 +50,7 @@ const (
 
 var (
 	validModels  = []string{"sonnet", "opus", "fable", "haiku"}
-	validEfforts = []string{"low", "medium", "high", "xhigh", "max"}
+	validEfforts = policy.ClaudeEfforts
 )
 
 // DecideWorker picks the tier for a worker. ask nil means Jev is off: the gate

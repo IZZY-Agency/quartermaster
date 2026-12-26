@@ -228,7 +228,7 @@ func TestScriptSonnet(t *testing.T) {
 	for _, want := range []string{
 		"#!/bin/sh\n",
 		"\ncd /work/repo || exit 1\n",
-		"exec env QM_ROLE=worker QM_SESSION_NAME=task-a QM_BRIEF=/briefs/a.md QM_AUTOCOMPACT=250000 BASH_MAX_OUTPUT_LENGTH=20000 CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS=12000 claude ",
+		"exec env -u CLAUDE_CODE_AUTO_COMPACT_WINDOW -u CLAUDE_AUTOCOMPACT_PCT_OVERRIDE QM_ROLE=worker QM_SESSION_NAME=task-a QM_TIER=sonnet/medium QM_BRIEF=/briefs/a.md QM_AUTOCOMPACT=250000 BASH_MAX_OUTPUT_LENGTH=20000 CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS=12000 claude ",
 		"claude --model sonnet --effort medium --autocompact 250000 --strict-mcp-config --settings ",
 		" --plugin-dir /plugins/qm-worker -n task-a '\nYou are a worker started by qm. Your task is the file /briefs/a.md: first read all of it yourself, with Read. It is your task, not material to delegate.'\n",
 	} {

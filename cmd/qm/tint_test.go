@@ -402,7 +402,7 @@ func TestWatchUnknownStateTintsNothing(t *testing.T) {
 	swapProcs(t, func() ([]claudecode.Proc, error) { return nil, errors.New("no ps") })
 	fakeClock(t, nil)
 	code, out, errs := runQM("watch", "--timeout", "3s", "--interval", "1s")
-	if code != 0 || len(m.term.calls) != 0 {
+	if code != 0 || len(m.term.tintCalls()) != 0 {
 		t.Errorf("exit %d, calls %q, out %q, err %q", code, m.term.calls, out, errs)
 	}
 }
