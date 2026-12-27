@@ -661,3 +661,24 @@ func TestValidateWatchChecksEveryWatchKey(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewsDays(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want int
+		ok   bool
+	}{{`{}`, 30, true}, {`{"clean":{"reviews_days":0}}`, 0, true}, {`{"clean":{"reviews_days":7}}`, 7, true},
+		{`{"clean":{"reviews_days":-1}}`, 0, false}, {`{"clean":{"reviews_days":9000000000000}}`, 0, false}} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, []byte(tc.text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := LoadFrom(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := c.ReviewsDays(); got != tc.want || (err == nil) != tc.ok {
+			t.Errorf("%s: %d, %v", tc.text, got, err)
+		}
+	}
+}

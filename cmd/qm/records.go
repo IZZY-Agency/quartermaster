@@ -23,6 +23,11 @@ func readUpRecords(out io.Writer) ([]route.Record, error) {
 	if err != nil {
 		return nil, err
 	}
+	return recordsWith(starting, out)
+}
+
+// recordsWith is readUpRecords with the reservations starting, listed before.
+func recordsWith(starting []spawn.Starting, out io.Writer) ([]route.Record, error) {
 	recs, err := declog.Read(time.Time{})
 	if err != nil {
 		return nil, err

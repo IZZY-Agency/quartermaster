@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/IZZY-Agency/quartermaster/internal/gitcmd"
 	"github.com/IZZY-Agency/quartermaster/internal/route"
 	"github.com/IZZY-Agency/quartermaster/internal/spawn"
 )
@@ -16,7 +17,7 @@ import (
 // use safely cleared, and a note for each Record changed. A field is
 // unusable when it is a name that is not a session name
 // (spawn.ValidName), a branch that is not a plain branch name
-// (validBranch), or a folder (cwd, project) that is not an absolute path.
+// (gitcmd.ValidBranch), or a folder (cwd, project) that is not an absolute path.
 // The names become file names and the branches and folders git and gh
 // arguments. Clearing a name or cwd means the worker is never started; a
 // cleared branch or project folder only skips the checks that read it.
@@ -42,7 +43,7 @@ func UsableRecords(recs []route.Record) ([]route.Record, []string) {
 			why = append(why, fmt.Sprintf("folder %q is not an absolute path", r.Cwd))
 			r.Cwd, start = "", false
 		}
-		if r.Branch != "" && !validBranch(r.Branch) {
+		if r.Branch != "" && !gitcmd.ValidBranch(r.Branch) {
 			why = append(why, fmt.Sprintf("branch %q is not a usable branch name", r.Branch))
 			r.Branch = ""
 		}
@@ -61,28 +62,6 @@ func UsableRecords(recs []route.Record) ([]route.Record, []string) {
 		notes = append(notes, fmt.Sprintf("decision log: worker Record of session %q: %s: %s", r.ClaudeSession, strings.Join(why, "; "), what))
 	}
 	return out, notes
-}
-
-// validBranch says whether b is a branch name qm passes to git and gh: a
-// name git check-ref-format --branch takes (no control characters, and
-// UTF-8 letters allowed), that does not start with - (so no command reads
-// it as a flag).
-func validBranch(b string) bool {
-	if b == "" || b == "@" || strings.HasPrefix(b, "-") || strings.HasPrefix(b, "/") || strings.HasSuffix(b, "/") ||
-		strings.HasSuffix(b, ".") || strings.Contains(b, "..") || strings.Contains(b, "//") || strings.Contains(b, "@{") {
-		return false
-	}
-	for i := 0; i < len(b); i++ {
-		if c := b[i]; c <= ' ' || c == 0x7f || strings.IndexByte("~^:?*[\\", c) >= 0 {
-			return false
-		}
-	}
-	for part := range strings.SplitSeq(b, "/") {
-		if strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
-			return false
-		}
-	}
-	return true
 }
 
 // isDir says whether dir is an absolute path to an existing folder.

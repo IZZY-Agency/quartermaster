@@ -105,11 +105,9 @@ func unreadable(err error) string {
 // snapshotGit runs one git read for the capture, bounded as lb is: its output
 // up to max bytes. It never fetches.
 func snapshotGit(ctx context.Context, top string, stdin io.Reader, max int, args ...string) ([]byte, error) {
-	cmd := gitcmd.Command(context.Background(), top, args...) // bounded ends it
-	// A partial clone would fetch a missing object, writing into the
-	// repository. The first name is git 2.45's; with no protocol allowed, the
-	// fetch of an older git fails too.
-	cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
+	// Read only: a partial clone would fetch a missing object, writing into
+	// the repository.
+	cmd := gitcmd.ReadOnly(context.Background(), top, args...) // bounded ends it
 	cmd.Stdin = stdin
 	out, said, err := bounded(ctx, cmd, max)
 	if err != nil {

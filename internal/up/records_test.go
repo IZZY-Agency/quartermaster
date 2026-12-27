@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/IZZY-Agency/quartermaster/internal/gitcmd"
 	"github.com/IZZY-Agency/quartermaster/internal/route"
 	"github.com/IZZY-Agency/quartermaster/internal/spawn"
 )
@@ -37,7 +38,7 @@ func TestUsableRecordsClearsUnsafeFields(t *testing.T) {
 				t.Errorf("record %+v lost its session, kind or replacement", r)
 			}
 			if r.Name != "" && !spawn.ValidName(r.Name) || r.Cwd != "" && !filepath.IsAbs(r.Cwd) ||
-				r.Branch != "" && !validBranch(r.Branch) || r.Project != "" && !filepath.IsAbs(r.Project) {
+				r.Branch != "" && !gitcmd.ValidBranch(r.Branch) || r.Project != "" && !filepath.IsAbs(r.Project) {
 				t.Errorf("record %+v keeps an unusable field", r)
 			}
 			if started := r.Name != ""; started != c.started {
@@ -52,13 +53,13 @@ func TestUsableRecordsClearsUnsafeFields(t *testing.T) {
 
 func TestValidBranch(t *testing.T) {
 	for _, b := range []string{"main", "feature/x", "fix-1.2", "sec_spawn", "a/b/c", "feature/résumé"} {
-		if !validBranch(b) {
-			t.Errorf("validBranch(%q) = false", b)
+		if !gitcmd.ValidBranch(b) {
+			t.Errorf("gitcmd.ValidBranch(%q) = false", b)
 		}
 	}
 	for _, b := range []string{"", "-x", "--head", "a..b", "a b", "a~1", "a^", "a:b", "a?", "a*", "a[", `a\b`, "a\nb", "/a", "a/", "a//b", "a.lock", ".a", "a/.b", "@", "a@{1}", "HEAD\x7f"} {
-		if validBranch(b) {
-			t.Errorf("validBranch(%q) = true", b)
+		if gitcmd.ValidBranch(b) {
+			t.Errorf("gitcmd.ValidBranch(%q) = true", b)
 		}
 	}
 }

@@ -297,6 +297,56 @@ requests when the parts are independent, or go on and expect a handoff. The
 decision log records the signal (`handoff_warning`), and
 `qm route worker --json` shows it as that field.
 
+### A worktree for a worker
+
+`qm spawn worker --worktree NAME` gives the worker its own git worktree and
+starts it there, so its brief need not ask for one:
+
+```sh
+qm spawn worker --brief brief.md --type fix --size S --hint sonnet/medium --name close-ticket --cwd . --worktree close-ticket
+```
+
+The folder is `.claude/worktrees/NAME` in the main checkout of `--cwd`'s
+repository; `.claude` and `.claude/worktrees` must be real folders there, not
+links. The new branch is NAME, or `--branch B`, and starts from origin's default
+branch, which qm fetches by name first, or from `--base REF`, read in the
+`--cwd` folder. A folder or branch of that name that is there already, on origin
+too, is refused: qm reuses and overwrites nothing. So is a branch name that
+`qm finish` would not take. A spawn that fails after the worktree was made says
+so and how to remove it, and removes nothing itself; when `git worktree add`
+fails, it says which of the folder, the worktree and the branch are there.
+`--worktree` does not go with `--type review`, which reviews a branch that is
+there. `--dry-run` fetches and makes nothing.
+
+The worker takes the project's configuration from the main checkout: its
+`project_mcp` servers and its plugin settings are those of a worker started
+there.
+
+A fresh worktree has no ignored files. To bring some along, list them in a
+`.worktreeinclude` file at the repository's root, Claude Code's convention, in
+`.gitignore` syntax:
+
+```gitignore
+.env
+node_modules/
+```
+
+qm copies the files that a pattern matches and that are also ignored by git,
+and never a tracked one. `.worktreeinclude` must be a regular file of at most
+1 MiB. A folder that git lists as one ignored entry, by these patterns and by
+the repository's own, is copied in one `cp`; the rest file by file. The copy is
+copy-on-write where the file system can (`cp -c` on macOS, APFS;
+`cp --reflink=auto` on Linux): when that works the blocks are shared until one
+changes, and a copy that falls back to a plain one uses the disk at once. Left
+out, each with a line that says so: a link that leads out of the repository
+(links inside a folder copied whole are copied as links) and a nested worktree
+or submodule. A copy that fails does not stop the spawn; its line says when a
+part of it is there. The worktrees under `.claude/worktrees` are never copied.
+
+The spawn record holds the worktree and its branch: `qm up` restores the worker
+there, and `qm finish` removes both once the pull request is merged and the
+worktree is clean.
+
 ### MCP servers for a worker
 
 A worker starts lean: every MCP server adds its tool names and instructions to
@@ -322,7 +372,10 @@ this worker does not need it. Nothing is stored, so the same command gets the
 same answer. `qm route worker` takes the same flags. A server file that cannot
 be read is said when a worker asks for that server. The repository's
 `project_mcp` file, when there is one, goes to every worker of it, and is read
-at each spawn (a relative path is the repository's). A server Claude Code
+at each spawn. It is configured for the main checkout, and a relative path is
+read there, also for a worker in a linked worktree. A `project_mcp` key that
+names a linked worktree's folder is not read (`qm mcp list` marks it): name the
+main checkout. A server Claude Code
 cannot load from a file (a stdio one with no command, a remote one with no
 `url`, another `type`) is refused by its name, never quoted. `qm up` restores a
 worker with the servers it was started with only while each file is still the
@@ -819,7 +872,7 @@ worker, without permission prompts.
 | `privacy.local_model` | `"auto"` | `auto`, `required` or `off`; see [Privacy](#privacy) |
 | `worker.plugins` | `[]` | plugins kept on in every worker, as `name@marketplace` (all others are switched off) |
 | `project_plugins` | `{}` | extra plugins to keep per repository: `{"<repo>": ["name@marketplace"]}`, keyed by the repository's absolute path (its git top level) |
-| `project_mcp` | `{}` | the repository's default MCP servers, a file every worker of it gets: `{"<repo>": "<path to a .mcp.json>"}`, keyed by the repository's absolute path (its git top level); a relative file path is the repository's; without one, a worker gets only the servers named with `--mcp` |
+| `project_mcp` | `{}` | the repository's default MCP servers, a file every worker of it gets: `{"<repo>": "<path to a .mcp.json>"}`, keyed by the absolute path of the repository's main checkout; a relative file path is read there, also for a worker in a linked worktree; without one, a worker gets only the servers named with `--mcp` |
 | `mcp` | `{}` | the catalogue of MCP servers a worker can be given with `--mcp NAME`: `{"NAME": {"config": "<absolute path to a .mcp.json>", "match": ["TEXT", ...]}}`, or `"connector": "<exact address>"` instead of `config` for a claude.ai account connector; NAME is lower-case letters, digits and hyphens; a pattern has 3 to 200 characters. Edit it with `qm mcp`; see [MCP servers for a worker](#mcp-servers-for-a-worker) |
 | `rules` | `{}` | a rule's switch, `on`, `note` or `off`; see [The plugins' rules](#the-plugins-rules) |
 | `read_budget` | `8` | exploration reads a worker may do in one phase |
@@ -829,6 +882,7 @@ worker, without permission prompts.
 | `worker.quiet` | `true` | whether a worker `qm spawn worker` starts in agterm is quiet (no status glyph, count or banner on its row; see [Launch profile](#workers)) unless it is spawned `--attended`; `false` makes every worker attended unless it is spawned `--quiet`. A worker recorded before the choice existed follows it when `qm up` restores it |
 | `worker.handoff_warning` | `true` | whether `qm spawn worker` and `qm route worker` warn, in one line, when a worker is likely to hand off to a successor (see [Workers](#workers)) and the decision log records it; `false` says and records nothing |
 | `worker.info_line` | `true` | whether a worker in agterm shows its tier and the share of its compact window in use on its row (see [Projects](#projects-qm-up-and-qm-down)) |
+| `worker.scratch_cleanup` | `true` | whether a worker's hooks record its scratchpad folder, and `qm up done` and `qm finish` empty it once the worker's tab is closed and it no longer runs (see [Projects](#projects-qm-up-and-qm-down)); `false` records and removes nothing |
 | `worker_window` | `{"sonnet": 250000, "opus": 400000, "fable": 400000}` | each worker model's auto-compact window, in tokens |
 | `models` | `{}` | the model id a routing name is pinned to, for workers and Claude reviewers: `{"opus": "claude-opus-5-5"}`. A name left out is passed as it is, and Claude Code resolves it to its current version |
 | `typesafe_api_key` | unset | the TypeSafe key; the `TYPESAFE_API_KEY` environment variable wins, and `qm init` never stores a key it read from there |
@@ -845,6 +899,7 @@ worker, without permission prompts.
 | `watch.waiting_minutes` | `60` | minutes a worker may wait on a task of its own (state `waiting`) before `qm watch` reports it once, as `waited N min on its own task` (state `long-wait`), not as silent; a whole number of at least 0 (`0` means no bound; a negative number is an error `qm watch` and the Workers section show) |
 | `watch.done_reminder_minutes` | `30` | minutes a worker must have been stopped, and reported, before `qm watch` adds a line naming the command that closes it (`qm up done NAME`); a whole number of at least 0 (`0` means no reminder; a negative number is an error `qm watch` shows) |
 | `watch.silent_minutes` | `10` | minutes without a write to the transcript of a worker whose turn is running, after which `qm watch` and `qm status` call it silent (a `waiting` worker is bound by `watch.waiting_minutes` instead); a whole number of at least 1 (`0` or a negative number is an error `qm watch` and the Workers section show; a value of the wrong type, like any key's, fails the whole config) |
+| `clean.reviews_days` | `30` | days since the last write to the folder of a review that has ended, after which [`qm clean`](#removing-what-is-left-qm-clean) removes it; a whole number from 0 to 36500 (`0` means no review folder is removed; any other number is an error `qm clean` shows, and none is removed) |
 | `review.round_limit` | `3` | the last review round of a branch that runs without the coordinator's go, `qm allow-round` (see [Reviews](#reviews)); a whole number of at least 0 (`0` means no limit; a negative number is an error `qm spawn review` shows, and the default holds) |
 | `review.memory` | `true` | whether a review of a change whose base has a `lorebook.toml` is handed what lorebook had recorded about the changed files (see [Reviews](#reviews)); `false` never runs `lb` |
 | `codex.usage_read` | `true` | whether qm asks Codex for its current usage (`codex app-server`) before a review, before a second try under another account and in `qm status`, and which account a keyring's login is of; `false` reads only the sessions Codex saved |
@@ -905,7 +960,7 @@ qm up --all        # list the finished workers in the plan too
 qm up --adopt      # first run: take over the sessions already running here
 qm up --here       # start the coordinator in this tab, after the workers
 qm up done NAME    # mark a worker finished (never restored) and close its tab; --keep-open leaves it
-qm finish NAME     # a merged worker: done, tab closed, worktree and branches gone
+qm finish NAME     # a merged worker: done, tab closed; a clean worktree and its branches gone
 qm up note         # from any folder: the projects left without qm down
 qm down            # record the state and close the project's sessions
 ```
@@ -931,9 +986,31 @@ again, so closing the tab would end that. A tab that is not closed, for any
 reason, never undoes the mark and is no error. `--keep-open` marks and closes
 nothing.
 
+The scratchpad folders of the sessions the command marks done, the ones
+their hooks recorded, are emptied too, once the command has closed the
+worker's tab or found it gone and none of those sessions runs. The folders
+themselves stay, so a session resumed later finds its own. A tab left open,
+`--keep-open` or a worker with no terminal session recorded keeps what is in
+them, and so does a session of an earlier worker of the name, or one the
+worker handed off from. A scratchpad is also kept whole when it holds a git
+repository or worktree anywhere below it (the work there may be nowhere else),
+when a folder in it cannot be read, or when a session that is not being finished
+has the same folder recorded too, or the records cannot all be read. Each folder
+is said before it is emptied, with its size, and after; one that is left is
+named with the reason, the first repository found by its place in it, and one
+already empty is not spoken of. qm empties a folder only when it is
+`claude-<your user id>/<a>/<b>/scratchpad` in Claude Code's temporary folder,
+with no link on the way and nothing mounted inside.
+The record of a folder is swept seven days after it was written, and the
+session's next hook writes it again: a worker with no hook call since the
+sweep keeps what is in its scratchpad.
+`worker.scratch_cleanup: false` turns all of this off.
+
 **Cleaning up a merged worker.** `qm finish NAME` does what follows a merge in
 one step, and only what it can prove safe. The proof comes first: the branch
-checked out in the worker's folder has a pull request that `gh` reports merged
+checked out in the worker's folder (for a worker spawned with `--worktree`, the
+recorded branch, in the recorded worktree) has a pull request that `gh` reports
+merged
 (asked in the worker's own repository, whatever `GH_REPO` says), its head is
 the branch's tip, and no pull request of the branch is still open. Without it
 nothing changes, and qm says why. With it, qm marks the worker done (as `qm up
@@ -941,14 +1018,24 @@ done`), takes the tint off its tab and closes it when it still runs the worker
 or an idle shell; removes its worktree with `git worktree remove` (never
 `--force`) when it has no uncommitted or untracked files, holds no other
 worktree or repository, and is no running process's current folder (its
-ignored files go with it, and qm names them); deletes the local branch only at
+ignored files go with it, and qm names them). A worktree with a tracked file
+marked assume-unchanged, or one marked skip-worktree that is there, is left:
+`git status` does not show their changes. So is a locked one (`git worktree
+lock`), with the lock's reason. Then it deletes the local branch only at
 the merged head and when no worktree has it checked out, and the remote branch
 with `git push --force-with-lease`, so only while its tip there is that head
-too; then fast-forwards the main checkout when it is on the default branch with
+too; and fast-forwards the main checkout when it is on the default branch with
 no uncommitted changes. Each step prints one line, done or left and why, and a
 step that cannot run does not stop the ones that do not depend on it; a step
-that fails makes the exit status 1.
+that fails makes the exit status 1. It also empties the scratchpads of the
+sessions it marks done, as `qm up done` does; a scratchpad that could not be
+emptied is said, and leaves the exit status as it is.
 `qm finish --dry-run NAME` prints each step and its proof, and changes nothing.
+
+What an earlier version of qm, or a worker nobody finished, left behind is
+listed by [`qm disk`](#what-is-left-on-disk-qm-disk);
+[`qm clean`](#removing-what-is-left-qm-clean) runs `qm finish` for every worker
+marked done that still has its worktree.
 
 **The coordinator's model.** A coordinator starts on `up.coordinator_model`
 and falls back to `up.coordinator_fallback`: `claude --model fable
@@ -1225,6 +1312,102 @@ Code's own files. While `qm spawn worker` starts a worker, the worker is
 reserved in `~/.local/state/quartermaster/spawning/`, so no adoption takes it
 before its Record is logged; a spawn waits for no `qm up`, and what a spawn
 that stopped in the middle left there, the next `qm up` logs.
+
+### What is left on disk: qm disk
+
+```sh
+qm disk            # what this project's sessions left on disk
+qm disk --all      # what those of every recorded project left
+```
+
+It is a report: it removes nothing and writes nothing, and git runs without
+the locks, the filesystem monitor and the fetches it may otherwise start by
+itself. The project is the one `qm finish` would act in (`QM_PROJECT_ID`'s,
+else that of the current folder), and the first line names it. Each line has a
+size, an age (the last write to anything in it) and what is to be said of it:
+
+- **Extra worktrees** of the project's repository and of those its workers'
+  recorded folders lie in. A repository is looked at when its own list of
+  worktrees holds the folder. A worktree is "merged and clean" by the proof `qm
+  finish` asks for (a merged pull request at the branch's tip, no open one,
+  nothing uncommitted, no change `git status` does not show, not locked, no
+  process in it). The line has the command that removes it: `qm finish NAME`
+  when `qm finish` would take this very folder for that name, else `git worktree
+  remove`, which git refuses when the worktree is not clean. A path that cannot be shown safely (a tab or a backslash in it, say)
+  gets no command. Under `--all`, a worktree of another project says to run `qm
+  disk` there, which names the command. Of any other worktree the line says why
+  not: uncommitted files, commits without a merged pull request, an open pull
+  request, a process in it, a lock, no branch.
+- **Worktree entries whose folder is gone**, which `git worktree prune` forgets.
+- **Recorded scratchpads** of the project's workers, with the worker's state.
+  `qm up done` and `qm finish` empty the one of the worker they finish.
+- **Scratchpad folders qm has no record of**, in Claude Code's temporary folder:
+  their number, their size and the five largest, for all projects. Claude
+  Code's own `cleanupPeriodDays` setting is what bounds them.
+- **Review folders** (`~/.local/state/quartermaster/reviews`): how many, how
+  large, and how much of it was last written more than 30 days ago.
+- **Handoff notes**: their size. A link among them counts as the link itself.
+
+With `--all`, a project whose folder is gone is named as such, and its workers'
+worktrees are not looked at. Sizes are those `du` reports: the blocks on disk,
+a file with several names in one folder once. Each folder is counted in one
+line only: a folder with a line of its own is left out of the one it is in. A
+clone on APFS shares its blocks with the original and counts in full, so its
+removal frees less. The sizes come from walking the folders, which can take a
+minute; each part is printed as soon as it is measured.
+
+### Removing what is left: qm clean
+
+```sh
+qm clean                 # what would go, in this project; removes nothing
+qm clean --yes           # remove it
+qm clean --all [--yes]   # the same in every recorded project
+```
+
+`qm clean --yes` runs `qm finish NAME` for each worker it takes, and removes the
+folders of old reviews. Without `--yes` it runs `qm finish --dry-run NAME` for
+the same workers: that removes nothing, but runs git as `qm finish --dry-run`
+does, so it is not the write-free report `qm disk` is. Nothing else is removed.
+The project is the one `qm finish` would act in, and the first line names it.
+
+- **Workers.** It takes a worker that is marked done, does not run, and still
+  has its worktree. What then happens is what `qm finish` does for it, on the
+  same proof and with the same lines: a tab that is still open is closed, the
+  worktree, the local and the remote branch go, its scratchpad is emptied (not
+  when no tab is recorded for it any more, as after a plain `qm up done`), and
+  the main checkout is fast-forwarded. As with `qm finish`, a worktree left for
+  an uncommitted file does not keep the remote branch or the scratchpad of a
+  merged worker. `qm clean` itself marks nobody: when `qm finish` would mark a
+  session that is not marked done, or the newest worker of the name is another
+  session than the one `qm clean` looked at, nothing is changed.
+- **Review folders.** The folder of a review of the project that has ended,
+  done or failed, goes when it was last written more than `clean.reviews_days`
+  days ago (30 by default, `0` keeps all). A review that runs stays, and one
+  whose status or job file cannot be read, whose job file is of another review,
+  or whose job names no project. With `--all`, every old review that has ended
+  goes, whatever project its job names, one whose folder is gone or none
+  included. `qm spawn review --status ID` no longer finds a removed review.
+
+The rest is listed as left, with the reason: the worktree of a worker that is
+not marked done or still runs, with its `qm finish NAME`; a worktree no worker
+of qm owns, with the git command when it is merged and clean; worktree entries
+whose folder is gone (`git worktree prune` is yours to run). Other scratchpads
+are not listed here, but by `qm disk`; what `qm finish` does with a worker's own
+is said under [Projects](#projects-qm-up-and-qm-down). Handoff notes are not
+touched. A project whose folder is gone is skipped; without `--all` its review
+folders stay too.
+
+The total is about what the worktrees and review folders that went took, as
+measured before; scratchpads are not in it. The exit status is 1 when a step of
+`qm finish` failed after its proof, when a worker was not marked done after all
+or is another session now, or when a review folder that was to go stayed. A worker with no proof, an
+unmerged one say, is a line and leaves it at 0, unlike with `qm finish`. One
+worker being started whose reservation cannot be read keeps every worktree,
+since `qm finish` stops at it.
+
+It may free little at first. On the machine it was measured on, most worktrees
+held work that was not merged, and most scratchpads had no record. It earns its
+keep as workers are started with `--worktree` and finished through qm.
 
 ### One project in the sidebar: qm focus
 
@@ -2016,6 +2199,8 @@ questions from outside.
 | `qm mcp list`, `qm mcp add NAME (--url URL\|--file FILE\|--from-claude SERVER\|--connector ADDRESS) [--match TEXT]...`, `qm mcp remove NAME` | the catalogue of MCP servers workers can be given; see [MCP servers for a worker](#mcp-servers-for-a-worker) |
 | `qm statusline [-- COMMAND]` | record Claude's usage limits from the status line, then run your own status-line command |
 | `qm up`, `qm up done [--keep-open] NAME`, `qm up note [--notify]`, `qm down`, `qm finish [--dry-run] NAME` | see [Projects](#projects-qm-up-and-qm-down) |
+| `qm disk [--all]` | what the project's sessions left on disk; see [What is left on disk](#what-is-left-on-disk-qm-disk) |
+| `qm clean [--all] [--yes]` | show what finished workers and old reviews left that can go, or with `--yes` remove it; see [Removing what is left](#removing-what-is-left-qm-clean) |
 | `qm focus [--off]` | show only this project's sessions in agterm's sidebar, or the workspace tree again; see [One project in the sidebar](#one-project-in-the-sidebar-qm-focus) |
 | `qm watch [--silent D] [--timeout D] [--interval D] [--wait-start D] [--checkin D] [NAME...]` | wait until a worker of this project stops, goes silent or goes away; see [Watching workers](#watching-workers-qm-watch) |
 | `qm ask FILE` | file a question to the owner; see [Questions to the owner](#questions-to-the-owner-qm-ask) |

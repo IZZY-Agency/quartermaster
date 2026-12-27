@@ -10,6 +10,7 @@ import (
 // A start an earlier qm up reserved can hold a reason with an error's text;
 // the Record qm up logs for it holds the fixed words.
 func TestRecoverStartsLogsFixedReasons(t *testing.T) {
+	setState(t)
 	w := newWorld(t)
 	w.project.Starting = map[string]route.Record{"sid-x": {
 		Kind: "worker", Name: "w-x", ClaudeSession: "sid-x",

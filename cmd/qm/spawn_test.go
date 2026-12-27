@@ -213,3 +213,49 @@ func TestSpawnWorkerPassesTheSpawner(t *testing.T) {
 		t.Errorf("exit %d, spawner %q, stderr %q", code, got.Spawner, errb.String())
 	}
 }
+
+func TestSpawnWorkerWorktreeFlags(t *testing.T) {
+	routeHermetic(t)
+	t.Setenv("AGTERM_SESSION_ID", "")
+	t.Setenv("TMUX", "")
+	t.Setenv("CLAUDE_PID", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(t.TempDir(), "claude"))
+	var got spawn.WorkerRequest
+	res := spawn.Result{
+		Ref:      launch.SessionRef{Launcher: "agterm", ID: "t1", Name: "w1"},
+		Worktree: &spawn.Worktree{Root: "/r", Path: "/r/.claude/worktrees/a", Branch: "b", Base: "origin/main"},
+		Notes:    []string{"node_modules was not copied: disk full"},
+	}
+	swap(t, &launchWorker, func(_ context.Context, req spawn.WorkerRequest, _ spawn.Deps) (spawn.Result, error) {
+		got = req
+		out := res
+		if req.DryRun {
+			out.Ref = launch.SessionRef{}
+		}
+		return out, nil
+	})
+	repo := routeRepo(t)
+	brief := routeFile(t, t.TempDir(), "brief.md", "Fix the typo in the readme.\n")
+	args := []string{"spawn", "worker", "--brief", brief, "--type", "docs", "--size", "S", "--hint", "sonnet/low", "--name", "w1", "--cwd", repo}
+	var out, errb bytes.Buffer
+	code := run(append(args, "--worktree", "a", "--branch", "b", "--base", "v1"), &out, &errb)
+	if code != 0 || got.Worktree != "a" || got.Branch != "b" || got.Base != "v1" {
+		t.Errorf("exit %d, request %q %q %q, stderr %q", code, got.Worktree, got.Branch, got.Base, errb.String())
+	}
+	if want := "worktree: /r/.claude/worktrees/a (new branch b from origin/main)\n"; !strings.Contains(out.String(), want) {
+		t.Errorf("out lacks %q:\n%s", want, out.String())
+	}
+	if !strings.Contains(errb.String(), "node_modules was not copied: disk full") {
+		t.Errorf("stderr = %q", errb.String())
+	}
+	out.Reset()
+	if code = run(append(args, "--worktree", "a", "--dry-run"), &out, &errb); code != 0 || !strings.Contains(out.String(), "worktree: /r/.claude/worktrees/a (new branch b from origin/main, not made)\n") {
+		t.Errorf("dry run: exit %d:\n%s", code, out.String())
+	}
+	// A variable that was empty must not spawn in the main checkout.
+	got = spawn.WorkerRequest{}
+	errb.Reset()
+	if code = run(append(args, "--worktree", ""), &out, &errb); code != 2 || got.Name != "" || !strings.Contains(errb.String(), "--worktree") {
+		t.Errorf("empty name: exit %d, stderr %q", code, errb.String())
+	}
+}

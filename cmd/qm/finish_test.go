@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ type finishMachine struct {
 	wt, head, origin string
 	gh               map[string]string
 	ghCalls          []string
+	ghMu             sync.Mutex // ghCalls: qm disk asks about several worktrees at a time
 }
 
 func newFinishMachine(t *testing.T) *finishMachine {
@@ -58,12 +60,15 @@ func newFinishMachineNamed(t *testing.T, name, spawned string) *finishMachine {
 	finishGitT(t, m.wt, "push", "-q", "origin", "feature-x")
 	m.origin = origin
 	m.gh["gh pr list --head feature-x --state all --json number,state,headRefOid,isCrossRepository,createdAt,url,headRepository,headRepositoryOwner --limit 20"] = m.prs("MERGED")
+	m.gh["gh pr list --head feature-x --state open --json number,isCrossRepository --limit 100"] = "[]"
 	swap(t, &finishRun, func(ctx context.Context, dir, bin string, args ...string) ([]byte, error) {
 		if bin == "git" {
 			return up.ExecDir(ctx, dir, bin, args...)
 		}
 		key := bin + " " + strings.Join(args, " ")
+		m.ghMu.Lock()
 		m.ghCalls = append(m.ghCalls, key)
+		m.ghMu.Unlock()
 		if out, ok := m.gh[key]; ok {
 			return []byte(out), nil
 		}
@@ -196,7 +201,7 @@ func TestFinishMarksOnlyTheProvenSession(t *testing.T) {
 	m := newFinishMachine(t)
 	p := loadProject(t, m.root)
 	var out strings.Builder
-	if _, _, _, err := markDone(p.ID, m.root, "w1", "another-session", &out, &out); err == nil || !strings.Contains(err.Error(), "nothing marked") {
+	if _, _, _, _, err := markDone(p.ID, m.root, "w1", "another-session", false, &out, &out); err == nil || !strings.Contains(err.Error(), "nothing marked") {
 		t.Errorf("markDone error = %v", err)
 	}
 	if m.done(t) {
@@ -206,8 +211,8 @@ func TestFinishMarksOnlyTheProvenSession(t *testing.T) {
 
 func TestFinishNotMarkedLeavesTheWorktreeAndBranches(t *testing.T) {
 	m := newFinishMachine(t)
-	swap(t, &finishMark, func(_, _, name, _ string, _, _ io.Writer) (string, int, map[string]launch.SessionRef, error) {
-		return "", 0, nil, fmt.Errorf("the newest worker %s is session s2 now, not s1: nothing marked", name)
+	swap(t, &finishMark, func(_, _, name, _ string, _ bool, _, _ io.Writer) (string, int, []string, map[string]launch.SessionRef, error) {
+		return "", 0, nil, nil, fmt.Errorf("the newest worker %s is session s2 now, not s1: nothing marked", name)
 	})
 	code, out, errs := runQM("finish", "w1")
 	if code != 1 || !strings.Contains(out, "its worktree and branches are left") || !strings.Contains(out, "main checkout") {
@@ -236,4 +241,86 @@ func TestFinishUnknownWorker(t *testing.T) {
 func isDirT(dir string) bool {
 	fi, err := os.Stat(dir)
 	return err == nil && fi.IsDir()
+}
+
+// spawnedWorktree logs the worker's Record again as qm spawn worker
+// --worktree writes it, with cwd and branch as given beside the worktree.
+func (m *finishMachine) spawnedWorktree(t *testing.T, cwd, branch string) {
+	t.Helper()
+	p := m.project(t)
+	if err := declog.Append(route.Record{
+		Time: time.Now().UTC().Add(-time.Minute), Kind: "worker", Name: "w1", Cwd: cwd, Branch: branch, Project: m.root,
+		Worktree: m.wt, WorktreeBranch: "feature-x", UpProject: p.ID, ClaudeSession: upWorkerID,
+		Decision: &route.Decision{Kind: "worker", Tier: route.Tier{Model: "sonnet", Effort: "low"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The recorded worktree and branch are finished, whatever the Record's folder
+// says: here the main checkout, which alone is refused as the default branch.
+func TestFinishTakesTheRecordedWorktree(t *testing.T) {
+	m := newFinishMachine(t)
+	m.spawnedWorktree(t, m.root, "main")
+	code, out, errs := runQM("finish", "--dry-run", "w1")
+	if code != 0 || !strings.Contains(out, "worktree "+m.wt+": would remove") || !isDirT(m.wt) {
+		t.Fatalf("dry run: exit %d, out %q, err %q", code, out, errs)
+	}
+	code, out, errs = runQM("finish", "w1")
+	if code != 0 {
+		t.Fatalf("exit %d, out %q, err %q", code, out, errs)
+	}
+	for _, want := range []string{"proof: pull request #7", "worktree " + m.wt + ": removed", "branch feature-x: deleted", "remote branch o/r feature-x: deleted"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("out lacks %q:\n%s", want, out)
+		}
+	}
+	if isDirT(m.wt) || m.branchThere(t) || m.remoteThere(t) || !isDirT(m.root) {
+		t.Errorf("worktree there %v, branch there %v, remote there %v", isDirT(m.wt), m.branchThere(t), m.remoteThere(t))
+	}
+}
+
+func TestFinishLeavesADirtyRecordedWorktree(t *testing.T) {
+	m := newFinishMachine(t)
+	m.spawnedWorktree(t, m.wt, "feature-x")
+	if err := os.WriteFile(filepath.Join(m.wt, "new.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runQM("finish", "w1")
+	if code != 0 || !strings.Contains(out, "1 uncommitted or untracked file(s)") || !strings.Contains(out, "branch feature-x: left: it is checked out in") {
+		t.Errorf("exit %d, out %q, err %q", code, out, errs)
+	}
+	if !isDirT(m.wt) || !m.branchThere(t) {
+		t.Errorf("worktree there %v, branch there %v", isDirT(m.wt), m.branchThere(t))
+	}
+}
+
+func TestFinishUnmergedRecordedWorktreeChangesNothing(t *testing.T) {
+	m := newFinishMachine(t)
+	m.spawnedWorktree(t, m.wt, "feature-x")
+	finishGitT(t, m.wt, "commit", "-q", "--allow-empty", "-m", "after the merge")
+	code, out, errs := runQM("finish", "w1")
+	if code != 1 || !strings.Contains(errs, "nothing changed") || !strings.Contains(errs, "the branch moved") {
+		t.Errorf("exit %d, out %q, err %q", code, out, errs)
+	}
+	if m.done(t) || m.closedTab() || !isDirT(m.wt) || !m.branchThere(t) || !m.remoteThere(t) {
+		t.Errorf("something changed: done %v, closed %v, worktree %v, branch %v", m.done(t), m.closedTab(), isDirT(m.wt), m.branchThere(t))
+	}
+}
+
+// Without a recorded worktree a worker on the default branch stays refused.
+func TestFinishWithoutARecordedWorktreeRefusesTheDefaultBranch(t *testing.T) {
+	m := newFinishMachine(t)
+	p := m.project(t)
+	if err := declog.Append(route.Record{
+		Time: time.Now().UTC().Add(-time.Minute), Kind: "worker", Name: "w1", Cwd: m.root, Branch: "main", Project: m.root,
+		UpProject: p.ID, ClaudeSession: upWorkerID,
+		Decision: &route.Decision{Kind: "worker", Tier: route.Tier{Model: "sonnet", Effort: "low"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := runQM("finish", "w1")
+	if code != 1 || !strings.Contains(errs, "branch main is the default branch") {
+		t.Errorf("exit %d, err %q", code, errs)
+	}
 }

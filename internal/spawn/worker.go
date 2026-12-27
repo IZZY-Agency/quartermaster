@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/IZZY-Agency/quartermaster/internal/claudecode"
 	"github.com/IZZY-Agency/quartermaster/internal/config"
 	"github.com/IZZY-Agency/quartermaster/internal/launch"
 	"github.com/IZZY-Agency/quartermaster/internal/limits"
@@ -30,9 +31,14 @@ type WorkerRequest struct {
 	// BaseName is Name before the project prefix was put in front of it
 	// (logged in the Record, so a bare name finds the worker); "" when the
 	// caller added none.
-	BaseName  string
-	Cwd       string // the folder the worker starts in
-	Workspace string // agterm workspace id; "" opens the tab after the spawner's
+	BaseName string
+	Cwd      string // the folder the worker starts in
+	// Worktree, when set, names a new git worktree of Cwd's repository that
+	// qm makes and starts the worker in (.claude/worktrees/<name>), on the
+	// new branch Branch ("" is the name) from Base ("" is the default branch
+	// of origin, as fetched).
+	Worktree, Branch, Base string
+	Workspace              string // agterm workspace id; "" opens the tab after the spawner's
 	// WorkspaceName is the qm up project's tmux session, which the window
 	// joins; agterm ignores it (a project has no workspace of its own there).
 	// Setting both Workspace and WorkspaceName is bad input.
@@ -111,6 +117,11 @@ type Result struct {
 	// LimitNote, in a dry run of a review session only, says that the round
 	// limit would refuse the spawn (reviewin.LimitError.Preview).
 	LimitNote string
+	// Worktree is the worktree of a request that names one: made, or planned
+	// in a dry run; nil otherwise. Notes are the lines of what was not copied
+	// into it.
+	Worktree *Worktree
+	Notes    []string
 }
 
 // ErrInput marks bad input: the request, or a routing input route rejects.
@@ -137,8 +148,7 @@ func ValidName(name string) bool { return validName.MatchString(name) }
 // reserved before the launch; its Records are logged when it started, the
 // worker's alone when it may have started, and by the next qm up when qm ends
 // in between; a refused launch withdraws the reservation.
-func Worker(ctx context.Context, req WorkerRequest, deps Deps) (Result, error) {
-	var res Result
+func Worker(ctx context.Context, req WorkerRequest, deps Deps) (res Result, err error) {
 	if err := checkRequest(&req); err != nil {
 		return res, fmt.Errorf("%w: %w", ErrInput, err)
 	}
@@ -164,6 +174,15 @@ func Worker(ctx context.Context, req WorkerRequest, deps Deps) (Result, error) {
 	if err != nil {
 		return res, fmt.Errorf("%w: %w", ErrInput, err)
 	}
+	// A new worktree takes the plugins of the main checkout, as a worker
+	// started there does, wherever the caller stands; PlanMCP reads
+	// project_mcp there itself.
+	pluginsAt, pluginsRepo := req.Cwd, repo
+	if req.Worktree != "" {
+		if main, ok := claudecode.MainWorktree(req.Cwd); ok && main != "" {
+			pluginsAt, pluginsRepo = main, main
+		}
+	}
 	// Before routing: a refused spawn asks Jev nothing.
 	mcp, err := PlanMCP(deps.Config, repo, req.Cwd, brief, req.MCP)
 	if err != nil {
@@ -175,6 +194,16 @@ func Worker(ctx context.Context, req WorkerRequest, deps Deps) (Result, error) {
 		if res.LimitNote, err = checkRoundLimit(req, deps); err != nil {
 			return res, err
 		}
+	}
+	// cwd is where the worker starts. A new worktree is planned before
+	// routing, so a refused one asks Jev nothing, and made just before the
+	// launch; Claude Code trusts it as it trusts its main checkout.
+	cwd, trustDir := req.Cwd, req.Cwd
+	if req.Worktree != "" {
+		if res.Worktree, err = planWorktree(ctx, req); err != nil {
+			return res, err
+		}
+		cwd, trustDir = res.Worktree.Path, res.Worktree.Root
 	}
 	d, round, err := Route(ctx, req, repo, deps)
 	if err != nil {
@@ -197,11 +226,11 @@ func Worker(ctx context.Context, req WorkerRequest, deps Deps) (Result, error) {
 		return res, err
 	}
 	qmDir := inst.Bin
-	enabled, err := EnabledPlugins(req.Cwd, repo)
+	enabled, err := EnabledPlugins(pluginsAt, pluginsRepo)
 	if err != nil {
 		return res, err
 	}
-	p, notes := BuildProfile(d, repo, deps.Config, enabled, perm, workerDir, mcp)
+	p, notes := BuildProfile(d, pluginsRepo, deps.Config, enabled, perm, workerDir, mcp)
 	// BuildProfile's note says only that the list was not read.
 	if _, err := syncedPlugins(); err != nil {
 		d.Errors = append(d.Errors, "claude.ai plugins not read: "+err.Error())
@@ -230,12 +259,23 @@ func Worker(ctx context.Context, req WorkerRequest, deps Deps) (Result, error) {
 	if res.BriefPath, err = BriefPath(res.SessionID); err != nil {
 		return res, err
 	}
-	res.Script = launchScript(p, d.Tier, req.Name, res.SessionID, req.Cwd, briefFile{res.BriefPath, req.Brief}, qmDir)
-	if res.TrustNote, err = checkTrust(req.Cwd, deps.Trusted, req.DryRun); err != nil {
+	res.Script = launchScript(p, d.Tier, req.Name, res.SessionID, cwd, briefFile{res.BriefPath, req.Brief}, qmDir)
+	if res.TrustNote, err = checkTrust(trustDir, deps.Trusted, req.DryRun); err != nil {
 		return res, err
 	}
 	if req.DryRun {
 		return res, nil
+	}
+	if wt := res.Worktree; wt != nil {
+		if err := wt.add(ctx); err != nil {
+			return res, err
+		}
+		defer func() {
+			if err != nil {
+				err = wt.left(err, res.Ref.ID != "")
+			}
+		}()
+		res.Notes = copyIncluded(ctx, wt.Root, wt.Path)
 	}
 
 	if _, err := WriteBrief(res.SessionID, brief); err != nil {
@@ -250,6 +290,10 @@ func Worker(ctx context.Context, req WorkerRequest, deps Deps) (Result, error) {
 	recs := workerRecords(d, req, repo, branch, round, res.SessionID, time.Now().UTC())
 	w := &recs[len(recs)-1]
 	w.Detail = DetailNotConfirmed + res.ScriptPath
+	if wt := res.Worktree; wt != nil {
+		w.Cwd, w.Project, w.Branch = wt.Path, wt.Path, wt.Branch
+		w.Worktree, w.WorktreeBranch = wt.Path, wt.Branch
+	}
 	// Only the worker's Record: a review that may never have run is no round.
 	held, err := reserveWorker(res.SessionID, recs[len(recs)-1:])
 	if err != nil {
@@ -258,7 +302,7 @@ func Worker(ctx context.Context, req WorkerRequest, deps Deps) (Result, error) {
 		res.ScriptPath = ""
 		return res, fmt.Errorf("worker not started: %w", err)
 	}
-	res.Ref, err = l.Spawn(ctx, launch.LaunchSpec{Name: req.Name, Cwd: req.Cwd, Script: res.ScriptPath, Workspace: req.Workspace, WorkspaceName: req.WorkspaceName, Tint: res.Tint})
+	res.Ref, err = l.Spawn(ctx, launch.LaunchSpec{Name: req.Name, Cwd: cwd, Script: res.ScriptPath, Workspace: req.Workspace, WorkspaceName: req.WorkspaceName, Tint: res.Tint})
 	if errors.Is(err, launch.ErrMaybeStarted) {
 		// It may run all the same: its Record is logged, its brief and script
 		// stay.
@@ -404,6 +448,13 @@ func checkRequest(req *WorkerRequest) error {
 		return errors.New("spawn: --why goes with --force")
 	case req.Workspace != "" && req.WorkspaceName != "":
 		return errors.New("spawn: a workspace id and a workspace name are both set")
+	case req.Worktree == "" && (req.Branch != "" || req.Base != ""):
+		return errors.New("spawn: --branch and --base go with --worktree")
+	case req.Worktree != "" && !validName.MatchString(req.Worktree):
+		return fmt.Errorf("spawn: worktree name %q must be 1 to 64 letters, digits, - or _, starting with a letter or digit", req.Worktree)
+	case req.Worktree != "" && req.Type == "review":
+		// Rounds are counted by branch: a new one would have none.
+		return errors.New("spawn: --worktree does not go with --type review, which reviews a branch that is there")
 	}
 	var err error
 	if req.Brief, err = filepath.Abs(req.Brief); err != nil {

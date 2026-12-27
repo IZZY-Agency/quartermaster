@@ -40,8 +40,6 @@ func runHook(args []string, stdout, _ io.Writer) int {
 		// does not parse) with its error; the hook runs on it.
 		_ = declog.Append(route.Record{Time: time.Now().UTC(), Kind: "error", Rule: name, Detail: err.Error()})
 	}
-	if out := hooks.Handle(name, hookStdin, cfg); len(out) > 0 {
-		_, _ = fmt.Fprintln(stdout, string(out))
-	}
+	hooks.Serve(name, hookStdin, stdout, cfg)
 	return 0
 }

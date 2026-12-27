@@ -1264,7 +1264,7 @@ func upDone(args []string, stdout, stderr io.Writer) error {
 		}
 		id = found.ID
 	}
-	sid, never, tabs, err := markDone(id, where, args[0], "", stdout, stderr)
+	sid, never, marked, tabs, err := markDone(id, where, args[0], "", false, stdout, stderr)
 	if err != nil {
 		return err
 	}
@@ -1282,10 +1282,17 @@ func upDone(args []string, stdout, stderr io.Writer) error {
 	if _, err = fmt.Fprintf(stdout, "marked %s done (%s): qm up will not restore it%s\n", plain.Line(args[0]), sid, also); err != nil {
 		return err
 	}
-	if keepOpen || len(tabs) == 0 {
-		if !keepOpen {
-			printLine(stdout, "worker %s: no terminal session recorded", args[0])
-		}
+	// The scratchpads of the sessions just marked go once the tab is closed
+	// or found gone; a tab left open, for any reason, keeps them.
+	closed, keep := false, tabLeft
+	defer func() { emptyScratch(stdout, args[0], marked, keep, closed, false) }()
+	if keepOpen {
+		keep = "--keep-open keeps it"
+		return nil
+	}
+	if len(tabs) == 0 {
+		printLine(stdout, "worker %s: no terminal session recorded", args[0])
+		keep = noTab
 		return nil
 	}
 	// The mark is what qm up done promises: a tab that is not closed, for any
@@ -1323,55 +1330,99 @@ func upDone(args []string, stdout, stderr io.Writer) error {
 	// No folder: a tab whose claude names no session is not taken for the
 	// worker's by its folder, as qm finish does with a merged pull request.
 	c := up.Candidate{}
-	closeWorkerTabs(stdout, stderr, id, args[0], c, tabs, idleOnly)
+	var gone bool
+	if closed, gone, _ = closeWorkerTabs(stdout, stderr, id, args[0], c, tabs, idleOnly); gone {
+		keep = ""
+	}
 	return nil
 }
 
 // markDone marks worker name of project id done under the project's lock. It
 // returns its session, how many sessions of the name that never ran it marked
-// besides (doneOf, when the running sessions are known), and the terminal
-// sessions recorded for those marked, by session id. With want set, it marks
-// nothing unless the session it would mark is want.
-func markDone(id, where, name, want string, stdout, stderr io.Writer) (sid string, never int, tabs map[string]launch.SessionRef, err error) {
+// besides (doneOf, when the running sessions are known), every session it
+// marked, and the terminal sessions recorded for those, by session id. With
+// want set, it marks nothing unless the session it would mark is want
+// (otherSession); with mustBeDone, nothing unless each it would mark is marked
+// already (errNotDone).
+func markDone(id, where, name, want string, mustBeDone bool, stdout, stderr io.Writer) (sid string, never int, marked []string, tabs map[string]launch.SessionRef, err error) {
 	unlock, err := up.Lock(id)
 	if err != nil {
-		return "", 0, nil, err
+		return "", 0, nil, nil, err
 	}
 	defer unlock()
 	p, found, err := up.LoadID(id)
 	if err != nil {
-		return "", 0, nil, err
+		return "", 0, nil, nil, err
 	}
 	if !found {
-		return "", 0, nil, fmt.Errorf("%w: no qm up project here (%s)", up.ErrInput, where)
+		return "", 0, nil, nil, fmt.Errorf("%w: no qm up project here (%s)", up.ErrInput, where)
 	}
 	starting, err := spawn.ListStarting()
 	if err != nil {
-		return "", 0, nil, err
+		return "", 0, nil, nil, err
 	}
 	recs, err := readUpRecords(stdout)
 	if err != nil {
-		return "", 0, nil, err
+		return "", 0, nil, nil, err
 	}
 	cands, allLive, err := doneCandidates(p, recs)
 	if err != nil {
-		return "", 0, nil, err
+		return "", 0, nil, nil, err
 	}
 	if name, err = resolveWorkerName(stderr, "qm up", p, cands, name); err != nil {
-		return "", 0, nil, err
+		return "", 0, nil, nil, err
 	}
 	cands, failed, err := doneOf(name, cands, starting)
 	if err != nil {
-		return "", 0, nil, err
+		return "", 0, nil, nil, err
 	}
-	now := time.Now().UTC()
-	if sid, err = up.MarkDone(&p, cands, name, now); err != nil {
-		return "", 0, nil, err
+	was := maps.Clone(p.Done)
+	sid, never, marked, err = markIn(&p, cands, failed, allLive, name)
+	if err != nil {
+		return "", 0, nil, nil, err
+	}
+	if err := markedBefore(was, marked); mustBeDone && err != nil {
+		return "", 0, nil, nil, err
 	}
 	if want != "" && sid != want {
-		return "", 0, nil, fmt.Errorf("the newest worker %s is session %s now, not %s: nothing marked", name, sid, want)
+		return "", 0, nil, nil, otherSession(fmt.Sprintf("the newest worker %s is session %s now, not %s: nothing marked", name, sid, want))
 	}
-	for _, c := range failed {
+	if err := up.Save(p); err != nil {
+		return "", 0, nil, nil, err
+	}
+	tabs = map[string]launch.SessionRef{}
+	for s, ref := range up.RecordedTabs(p, recs) {
+		if slices.Contains(marked, s) {
+			tabs[s] = ref
+		}
+	}
+	return sid, never, marked, tabs, nil
+}
+
+// errNotDone is why qm clean leaves a worker that qm finish would mark.
+var errNotDone = errors.New("not marked done")
+
+// markedBefore is errNotDone when one of sessions is not in was, what a
+// project had marked done before.
+func markedBefore(was map[string]time.Time, sessions []string) error {
+	for _, sid := range sessions {
+		if _, ok := was[sid]; !ok {
+			return fmt.Errorf("session %s is %w", sid, errNotDone)
+		}
+	}
+	return nil
+}
+
+// markIn marks worker name done in p (up.MarkDone) and, when every running
+// session was read (allLive), the attempts of the name that never ran
+// (attempts, doneOf's). sid is the worker's session, never how many more it
+// marked for the attempts, marked every session it marked. The caller saves p.
+func markIn(p *up.Project, cands, attempts []up.Candidate, allLive bool, name string) (sid string, never int, marked []string, err error) {
+	now := time.Now().UTC()
+	if sid, err = up.MarkDone(p, cands, name, now); err != nil {
+		return "", 0, nil, err
+	}
+	for _, c := range attempts {
 		if !allLive {
 			break // one may run
 		}
@@ -1382,16 +1433,13 @@ func markDone(id, where, name, want string, stdout, stderr io.Writer) (sid strin
 			}
 		}
 	}
-	if err := up.Save(p); err != nil {
-		return "", 0, nil, err
-	}
-	tabs = map[string]launch.SessionRef{}
-	for s, ref := range up.RecordedTabs(p, recs) {
-		if at, ok := p.Done[s]; ok && at.Equal(now) {
-			tabs[s] = ref
+	for s, at := range p.Done {
+		if at.Equal(now) {
+			marked = append(marked, s)
 		}
 	}
-	return sid, never, tabs, nil
+	slices.Sort(marked)
+	return sid, never, marked, nil
 }
 
 // upCandidates detects the live sessions a first run in root may adopt

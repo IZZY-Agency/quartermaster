@@ -137,7 +137,7 @@ func Root(dir string) (string, error) {
 		return "", fmt.Errorf("project root: %w", err)
 	}
 	root := abs
-	out, err := gitcmd.Command(context.Background(), abs, "rev-parse", "--show-toplevel").Output()
+	out, err := gitcmd.ReadOnly(context.Background(), abs, "rev-parse", "--show-toplevel").Output()
 	if err == nil {
 		if top := strings.TrimSpace(string(out)); top != "" {
 			root = top

@@ -78,11 +78,18 @@ func repoWith(t *testing.T, files ...string) string {
 	return dir
 }
 
-// fakeLauncher records the sessions it is asked to start.
-type fakeLauncher struct{ specs []launch.LaunchSpec }
+// fakeLauncher records the sessions it is asked to start; err, when set, is
+// what each launch returns.
+type fakeLauncher struct {
+	specs []launch.LaunchSpec
+	err   error
+}
 
 func (f *fakeLauncher) Spawn(_ context.Context, s launch.LaunchSpec) (launch.SessionRef, error) {
 	f.specs = append(f.specs, s)
+	if f.err != nil {
+		return launch.SessionRef{}, f.err
+	}
 	return launch.SessionRef{Launcher: "fake", ID: "s-1", Name: s.Name}, nil
 }
 

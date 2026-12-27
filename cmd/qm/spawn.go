@@ -22,7 +22,7 @@ import (
 )
 
 const spawnUsage = `usage:
-  qm spawn worker --brief FILE --type T --size S|M|L --hint m/e --name NAME --cwd DIR [--mcp NAME[,NAME]] [--without-mcp NAME[,NAME]] [--workspace ID] [--launcher agterm|tmux] [--force m/e --why TEXT] [--attended|--quiet] [--dry-run]
+  qm spawn worker --brief FILE --type T --size S|M|L --hint m/e --name NAME --cwd DIR [--worktree NAME [--branch B] [--base REF]] [--mcp NAME[,NAME]] [--without-mcp NAME[,NAME]] [--workspace ID] [--launcher agterm|tmux] [--force m/e --why TEXT] [--attended|--quiet] [--dry-run]
   qm spawn review --prompt FILE [--round N] [--base REF] [--diff A..B] [--repo DIR] [--wait] [--force m/e --why TEXT]
   qm spawn review --status ID [--wait]
 
@@ -83,6 +83,9 @@ func spawnWorker(args []string, stdout, stderr io.Writer) error {
 	hint := fs.String("hint", "", "the coordinator's pick, model/effort (required)")
 	fs.StringVar(&req.Name, "name", "", "the session's name")
 	fs.StringVar(&req.Cwd, "cwd", "", "the folder the worker starts in")
+	fs.StringVar(&req.Worktree, "worktree", "", "make a git worktree .claude/worktrees/`NAME` in --cwd's repository and start the worker in it")
+	fs.StringVar(&req.Branch, "branch", "", "the new branch of --worktree (default: its name)")
+	fs.StringVar(&req.Base, "base", "", "what the branch of --worktree starts from (default: origin's default branch, fetched)")
 	fs.StringVar(&req.Workspace, "workspace", "", "agterm workspace id to open the worker in (default: right after the tab of the session that runs qm spawn)")
 	fs.StringVar(&req.Launcher, "launcher", "", "agterm or tmux (default: the config's launcher)")
 	force := fs.String("force", "", "override the table, model/effort (needs --why)")
@@ -92,6 +95,17 @@ func spawnWorker(args []string, stdout, stderr io.Writer) error {
 	mcpReq := mcpFlags(fs)
 	if err := parseFlags(fs, args); err != nil {
 		return err
+	}
+	// An empty value is a mistake (an unset variable), which would start the
+	// worker in the main checkout.
+	var empty string
+	fs.Visit(func(f *flag.Flag) {
+		if (f.Name == "worktree" || f.Name == "branch" || f.Name == "base") && f.Value.String() == "" {
+			empty = f.Name
+		}
+	})
+	if empty != "" {
+		return fmt.Errorf("%w: --%s is empty", errUsage, empty)
 	}
 	var err error
 	if req.Attended, err = attendedFlag(); err != nil {
@@ -221,9 +235,14 @@ func spawnWorker(args []string, stdout, stderr io.Writer) error {
 		}()
 	}
 	printErrors(stderr, "qm spawn", res.Decision)
+	// What .worktreeinclude names and was not copied.
+	for _, n := range res.Notes {
+		printLine(stderr, "qm spawn: note: %s", n)
+	}
 	if err != nil {
 		if res.Ref.ID != "" {
 			printLine(stdout, "started %s %s (%s)", res.Ref.Launcher, res.Ref.ID, res.Ref.Name)
+			_, _ = io.WriteString(stdout, worktreeLine(res.Worktree, ""))
 			printHandoffWarning(stderr, "qm spawn", res.Decision)
 		}
 		return err
@@ -241,7 +260,7 @@ func spawnWorker(args []string, stdout, stderr io.Writer) error {
 		if res.LimitNote != "" {
 			printLine(stderr, "qm spawn: warning: %s", res.LimitNote)
 		}
-		_, err = fmt.Fprintf(stdout, "%s\n%sname: %s\nlauncher: %s\n%stint: %s\nbrief: %s, to be copied to %s\nscript (dry run, not written):\n%s", decisionLine(res.Decision), kindLine(res.Decision), plain.Line(req.Name), plain.Line(res.LauncherNote), trust, plain.Line(tintLine(res.Tint)), plain.Line(req.Brief), plain.Line(res.BriefPath), res.Script)
+		_, err = fmt.Fprintf(stdout, "%s\n%sname: %s\n%slauncher: %s\n%stint: %s\nbrief: %s, to be copied to %s\nscript (dry run, not written):\n%s", decisionLine(res.Decision), kindLine(res.Decision), plain.Line(req.Name), worktreeLine(res.Worktree, ", not made"), plain.Line(res.LauncherNote), trust, plain.Line(tintLine(res.Tint)), plain.Line(req.Brief), plain.Line(res.BriefPath), res.Script)
 		printHandoffWarning(stderr, "qm spawn", res.Decision)
 		return err
 	}
@@ -293,8 +312,17 @@ func reportStarted(res spawn.Result, stdout, stderr io.Writer) error {
 	if res.Ref.Warning != "" {
 		printLine(stderr, "qm spawn: warning: %s", res.Ref.Warning)
 	}
-	_, err := fmt.Fprintf(stdout, "started %s %s (%s)\n%s\n%swatch it: qm watch\n", res.Ref.Launcher, plain.Line(res.Ref.ID), plain.Line(res.Ref.Name), decisionLine(res.Decision), kindLine(res.Decision))
+	_, err := fmt.Fprintf(stdout, "started %s %s (%s)\n%s%s\n%swatch it: qm watch\n", res.Ref.Launcher, plain.Line(res.Ref.ID), plain.Line(res.Ref.Name), worktreeLine(res.Worktree, ""), decisionLine(res.Decision), kindLine(res.Decision))
 	return err
+}
+
+// worktreeLine says which worktree and branch the worker got, note added in
+// the brackets; "" without one.
+func worktreeLine(w *spawn.Worktree, note string) string {
+	if w == nil {
+		return ""
+	}
+	return plain.Line(fmt.Sprintf("worktree: %s (new branch %s from %s%s)", w.Path, w.Branch, w.Base, note)) + "\n"
 }
 
 // spawnsInTmux says whether qm spawn worker opens the worker in tmux: the

@@ -18,14 +18,14 @@ import (
 // a qm down or qm up run meanwhile would.
 func changeAfterMark(t *testing.T, m *finishMachine, change func(p *up.Project)) {
 	t.Helper()
-	swap(t, &finishMark, func(id, where, name, want string, stdout, stderr io.Writer) (string, int, map[string]launch.SessionRef, error) {
-		sid, never, tabs, err := markDone(id, where, name, want, stdout, stderr)
+	swap(t, &finishMark, func(id, where, name, want string, mustBeDone bool, stdout, stderr io.Writer) (string, int, []string, map[string]launch.SessionRef, error) {
+		sid, never, marked, tabs, err := markDone(id, where, name, want, mustBeDone, stdout, stderr)
 		p := loadProject(t, m.root)
 		change(&p)
 		if serr := up.Save(p); serr != nil {
 			t.Fatal(serr)
 		}
-		return sid, never, tabs, err
+		return sid, never, marked, tabs, err
 	})
 }
 

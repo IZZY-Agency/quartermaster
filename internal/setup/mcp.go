@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/IZZY-Agency/quartermaster/internal/claudecode"
 	"github.com/IZZY-Agency/quartermaster/internal/config"
 	"github.com/IZZY-Agency/quartermaster/internal/paths"
 	"github.com/IZZY-Agency/quartermaster/internal/plain"
@@ -565,6 +566,9 @@ func MCPList(out io.Writer) error {
 		for _, repo := range slices.Sorted(maps.Keys(cfg.ProjectMCP)) {
 			say(out, "  %s: ", plain.Line(repo))
 			writeFileLine(out, "    ", "", cfg.ProjectMCPFile(repo), false)
+			if main, ok := claudecode.MainWorktree(repo); ok && main != "" && main != filepath.Clean(repo) {
+				say(out, "    not used: qm reads the project_mcp of the main checkout, %s\n", plain.Line(main))
+			}
 		}
 	}
 	if ferr == nil {

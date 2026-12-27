@@ -153,6 +153,7 @@ func (f *fakeAgterm) verbs() []string {
 func upDeps(t *testing.T, f *fakeAgterm, logged *[]route.Record) Deps {
 	t.Helper()
 	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "config"))
 	t.Setenv("QM_WORKER_PLUGIN", t.TempDir())
 	exe := filepath.Join(t.TempDir(), "qm")
 	if err := os.WriteFile(exe, nil, 0o700); err != nil {
@@ -363,6 +364,7 @@ func TestUpFreshWorkerFromNote(t *testing.T) {
 	start := now.Add(-4 * time.Hour)
 	old := profiled(w, largeID, "w-large", "large", start)
 	old.Session, old.Override, old.Project, old.Type = "00000000-0000-4000-8000-0000000000c0", "forced", w.root, "feature"
+	old.Worktree, old.WorktreeBranch = old.Cwd, "large"
 	recs := []route.Record{old}
 	w.note(t, "w-large", start.Add(time.Hour))
 	steps := w.plan(t, recs, []claudecode.Proc{{PID: 301, Cmd: "claude -n repo-coord"}})
@@ -395,6 +397,9 @@ func TestUpFreshWorkerFromNote(t *testing.T) {
 	}
 	if nr.Session != "" || nr.Override != "" || nr.Project != w.root || nr.Type != "feature" || nr.Cwd != old.Cwd || !nr.Time.Equal(now) {
 		t.Errorf("new worker Record carries the wrong fields: %+v", nr)
+	}
+	if nr.Worktree != old.Cwd || nr.WorktreeBranch != "large" {
+		t.Errorf("new Record's worktree %q on %q, want the old one's", nr.Worktree, nr.WorktreeBranch)
 	}
 	if nr.TermLauncher != "agterm" || nr.TermID != o.Ref.ID {
 		t.Errorf("new Record's terminal %q %q, want agterm %s", nr.TermLauncher, nr.TermID, o.Ref.ID)

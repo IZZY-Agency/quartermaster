@@ -9,16 +9,22 @@ import (
 
 const app = "quartermaster"
 
+// The folders config and state are in when no XDG variable names another.
+var (
+	configFallback = ".config"
+	stateFallback  = filepath.Join(".local", "state")
+)
+
 // ConfigDir is $XDG_CONFIG_HOME/quartermaster, else ~/.config/quartermaster.
 // It fails only when XDG_CONFIG_HOME is unset and there is no home folder.
 func ConfigDir() (string, error) {
-	return dir("XDG_CONFIG_HOME", ".config")
+	return dir("XDG_CONFIG_HOME", configFallback)
 }
 
 // StateDir is $XDG_STATE_HOME/quartermaster, else ~/.local/state/quartermaster.
 // It fails only when XDG_STATE_HOME is unset and there is no home folder.
 func StateDir() (string, error) {
-	return dir("XDG_STATE_HOME", filepath.Join(".local", "state"))
+	return dir("XDG_STATE_HOME", stateFallback)
 }
 
 // ClaudeDir is Claude Code's folder: $CLAUDE_CONFIG_DIR, else ~/.claude.
@@ -57,6 +63,14 @@ func InstalledPluginsFile() (string, error) {
 }
 
 func dir(env, fallback string) (string, error) {
+	d, err := resolve(env, fallback)
+	if err == nil {
+		guard(env, d)
+	}
+	return d, err
+}
+
+func resolve(env, fallback string) (string, error) {
 	if base := os.Getenv(env); base != "" {
 		return filepath.Join(base, app), nil
 	}

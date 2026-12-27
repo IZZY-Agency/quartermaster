@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/IZZY-Agency/quartermaster/internal/claudecode"
 	"github.com/IZZY-Agency/quartermaster/internal/config"
 	"github.com/IZZY-Agency/quartermaster/internal/reviewin"
 	"github.com/IZZY-Agency/quartermaster/internal/route"
@@ -69,7 +70,8 @@ func PlanMCP(cfg config.Config, repo, cwd string, brief []byte, req MCPRequest) 
 			return MCPPlan{}, fmt.Errorf("%w: %s is both given (--mcp) and waived (--without-mcp)", ErrInput, n)
 		}
 	}
-	project := cfg.ProjectMCPFile(repo)
+	at := configRepo(repo)
+	project := cfg.ProjectMCPFile(at)
 	if err := checkBrief(cfg, brief, given, without, project); err != nil {
 		return MCPPlan{}, err
 	}
@@ -78,7 +80,7 @@ func PlanMCP(cfg config.Config, repo, cwd string, brief []byte, req MCPRequest) 
 	if project != "" {
 		rev, err := fileRev(project)
 		if err != nil {
-			return MCPPlan{}, fmt.Errorf("MCP servers: the project_mcp file of %s: %w", repo, err)
+			return MCPPlan{}, fmt.Errorf("MCP servers: the project_mcp file of %s: %w", at, err)
 		}
 		p.Servers = append(p.Servers, route.MCPServer{Config: project, Rev: rev})
 	}
@@ -388,6 +390,17 @@ func mcpFiles(servers []route.MCPServer) []string {
 	return out
 }
 
+// configRepo is the folder a repository's project_mcp is configured and read
+// under for a worker in dir: the main checkout git names, also from a linked
+// worktree, so planning, the launch guard and a restore read the same file.
+// dir itself where git names no main checkout.
+func configRepo(dir string) string {
+	if main, ok := claudecode.MainWorktree(dir); ok && main != "" {
+		return main
+	}
+	return dir
+}
+
 // RestoreMCP is the profile prof of a worker that qm up restores in its
 // folder cwd, with the recorded MCP servers it keeps: an entry with exactly
 // one of a file and a connector; a file while it is the project_mcp file of
@@ -405,7 +418,7 @@ func RestoreMCP(cfg config.Config, prof route.Profile, cwd string) (route.Profil
 	}
 	var files []string
 	connectors := map[string]string{} // addressKey: the catalogue's spelling
-	if f := cfg.ProjectMCPFile(repo); f != "" {
+	if f := cfg.ProjectMCPFile(configRepo(repo)); f != "" {
 		files = append(files, f)
 	}
 	for _, e := range cfg.MCP {

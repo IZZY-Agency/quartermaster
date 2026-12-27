@@ -28,10 +28,20 @@ type DirRunner func(ctx context.Context, dir, bin string, args ...string) ([]byt
 // without GH_REPO too: it would answer for that repository instead of the
 // folder's. GH_HOST stays: it only picks among the folder's own remotes.
 func ExecDir(ctx context.Context, dir, bin string, args ...string) ([]byte, error) {
+	return execDir(ctx, dir, bin, args, gitcmd.Env)
+}
+
+// ExecRead is ExecDir for what must change nothing: the git it runs, and the
+// one gh asks, writes nothing beside its answer (gitcmd.ReadOnlyEnv).
+func ExecRead(ctx context.Context, dir, bin string, args ...string) ([]byte, error) {
+	return execDir(ctx, dir, bin, args, gitcmd.ReadOnlyEnv)
+}
+
+func execDir(ctx context.Context, dir, bin string, args []string, env func([]string) []string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
 	if bin == "git" || bin == "gh" {
-		cmd.Env = slices.DeleteFunc(gitcmd.Env(cmd.Environ()), func(kv string) bool { return strings.HasPrefix(kv, "GH_REPO=") })
+		cmd.Env = slices.DeleteFunc(env(cmd.Environ()), func(kv string) bool { return strings.HasPrefix(kv, "GH_REPO=") })
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -83,7 +93,7 @@ func finished(p Project, run DirRunner) func(Candidate) (why string, sure bool) 
 				return "worktree gone", true
 			}
 		}
-		if run == nil || !filepath.IsAbs(c.Cwd) || c.Branch == "HEAD" || !validBranch(c.Branch) {
+		if run == nil || !filepath.IsAbs(c.Cwd) || c.Branch == "HEAD" || !gitcmd.ValidBranch(c.Branch) {
 			return "", true
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
@@ -127,7 +137,7 @@ func finished(p Project, run DirRunner) func(Candidate) (why string, sure bool) 
 				return "", true
 			}
 		}
-		if !validBranch(def) {
+		if !gitcmd.ValidBranch(def) {
 			return "", false
 		}
 		if _, err := run(ctx, c.Cwd, "git", "merge-base", "--is-ancestor", c.Branch, def); err != nil {

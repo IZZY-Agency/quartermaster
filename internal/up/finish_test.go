@@ -1,6 +1,7 @@
 package up
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,11 +60,14 @@ func newFinishFixture(t *testing.T) *finishFixture {
 	finishGit(t, f.wt, "commit", "-q", "-m", "feature")
 	f.head = finishGit(t, f.wt, "rev-parse", "HEAD")
 	finishGit(t, f.wt, "push", "-q", "origin", "feature-x")
-	f.gh = &ghRunner{out: map[string]string{ghFinishList: f.prJSON("MERGED", f.head)}}
+	f.gh = &ghRunner{out: map[string]string{ghFinishList: f.prJSON("MERGED", f.head), ghOpenList: "[]"}}
 	return f
 }
 
-const ghFinishList = "gh pr list --head feature-x --state all --json " + ghFinishFields + " --limit 20"
+const (
+	ghFinishList = "gh pr list --head feature-x --state all --json " + ghFinishFields + " --limit 20"
+	ghOpenList   = "gh pr list --head feature-x --state open --json number,isCrossRepository --limit 100"
+)
 
 // prJSON is gh's answer: one pull request of feature-x in state at head.
 func (f *finishFixture) prJSON(state, head string) string {
@@ -99,6 +104,7 @@ func (f *finishFixture) finisher(procs ...ProcCwd) Finisher {
 // rest. It records each gh call as "dir: gh args".
 type ghRunner struct {
 	out   map[string]string
+	mu    sync.Mutex // calls: qm disk asks about several worktrees at a time
 	calls []string
 }
 
@@ -107,7 +113,9 @@ func (g *ghRunner) run(ctx context.Context, dir, bin string, args ...string) ([]
 		return ExecDir(ctx, dir, bin, args...)
 	}
 	key := bin + " " + strings.Join(args, " ")
+	g.mu.Lock()
 	g.calls = append(g.calls, dir+": "+key)
+	g.mu.Unlock()
 	out, ok := g.out[key]
 	if !ok {
 		return nil, errors.New(bin + ": failed")
@@ -125,8 +133,8 @@ func TestProveMergedFindsTheMergedHead(t *testing.T) {
 		t.Errorf("proof = %+v", pr)
 	}
 	// gh runs in the main checkout, not in the worktree that goes.
-	if len(f.gh.calls) != 1 || !strings.HasPrefix(f.gh.calls[0], f.main+": ") {
-		t.Errorf("gh calls = %q, want one in %s", f.gh.calls, f.main)
+	if len(f.gh.calls) != 2 || slices.ContainsFunc(f.gh.calls, func(c string) bool { return !strings.HasPrefix(c, f.main+": ") }) {
+		t.Errorf("gh calls = %q, want two in %s", f.gh.calls, f.main)
 	}
 }
 
@@ -296,15 +304,27 @@ func TestRemoveWorktreeRefusals(t *testing.T) {
 			return f.wt, nil
 		}, "not the merged head"},
 		{"not absolute", func(*testing.T, *finishFixture) (string, []ProcCwd) { return "wt", nil }, "not an absolute path"},
+		{"locked", func(t *testing.T, f *finishFixture) (string, []ProcCwd) {
+			finishGit(t, f.main, "worktree", "lock", f.wt)
+			return f.wt, nil
+		}, ": left: it is locked (git worktree lock)"},
+		{"locked with a reason", func(t *testing.T, f *finishFixture) (string, []ProcCwd) {
+			finishGit(t, f.main, "worktree", "lock", "--reason", "on a removable disk", f.wt)
+			return f.wt, nil
+		}, ": left: it is locked (git worktree lock): on a removable disk"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFinishFixture(t)
 			pr := f.proof(t)
 			cwd, procs := c.setup(t, f)
-			res, removed := f.finisher(procs...).RemoveWorktree(context.Background(), pr, cwd, false)
-			if removed != "" || !strings.Contains(res.Line, c.want) {
-				t.Errorf("RemoveWorktree = %q, %q; want left: %q", res.Line, removed, c.want)
+			for _, dry := range []bool{true, false} {
+				fin := f.finisher(procs...)
+				fin.DryRun = dry
+				res, removed := fin.RemoveWorktree(context.Background(), pr, cwd, false)
+				if removed != "" || res.Failed || !strings.Contains(res.Line, c.want) {
+					t.Errorf("dry %v: RemoveWorktree = %q, %q, failed %v; want left: %q", dry, res.Line, removed, res.Failed, c.want)
+				}
 			}
 			if !isDir(f.wt) {
 				t.Error("worktree removed")
@@ -732,5 +752,222 @@ func mustWrite(t *testing.T, path, text string) {
 	}
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A Record with one of the two worktree fields is not one qm spawn wrote whole:
+// no branch is guessed for it.
+func TestProveMergedRefusesHalfAWorktreeRecord(t *testing.T) {
+	f := newFinishFixture(t)
+	for _, r := range []route.Record{{Project: f.main, Worktree: f.wt}, {Project: f.main, WorktreeBranch: "feature-x"}} {
+		c := f.worker()
+		c.Record = &r
+		f.gh.calls = nil
+		if _, err := ProveMerged(context.Background(), f.gh.run, c); err == nil || !strings.Contains(err.Error(), "only one of") {
+			t.Errorf("record %+v: err = %v", r, err)
+		}
+		if len(f.gh.calls) != 0 {
+			t.Errorf("record %+v: gh calls %q", r, f.gh.calls)
+		}
+	}
+}
+
+func TestProveMergedRefusesARecordedFolderThatIsALink(t *testing.T) {
+	f := newFinishFixture(t)
+	if err := os.Rename(f.wt, f.wt+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.wt+"-moved", f.wt); err != nil {
+		t.Fatal(err)
+	}
+	c := f.worker()
+	c.Record = &route.Record{Project: f.main, Worktree: f.wt, WorktreeBranch: "feature-x"}
+	if _, err := ProveMerged(context.Background(), f.gh.run, c); err == nil || !strings.Contains(err.Error(), "is a link") {
+		t.Errorf("err = %v, want the link refused", err)
+	}
+}
+
+// An open pull request of the branch may be older than all the latest ones.
+func TestProveMergedAsksForOpenPullRequests(t *testing.T) {
+	cases := []struct{ name, answer, want string }{
+		{"one is open", `[{"number":3,"isCrossRepository":false}]`, "#3 of branch feature-x is still open"},
+		{"the query fails", "ERR rate limited", "rate limited"},
+		{"the answer is not read", "nonsense", "not read"},
+		{"a fork's is open", `[{"number":3,"isCrossRepository":true}]`, ""},
+		{"too many forks' to rule one out", "[" + strings.Repeat(`{"number":3,"isCrossRepository":true},`, 99) + `{"number":3,"isCrossRepository":true}]`, "too many"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFinishFixture(t)
+			f.gh.out[ghOpenList] = c.answer
+			_, err := ProveMerged(context.Background(), f.gh.run, f.worker())
+			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+				t.Errorf("err = %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+// What the worktree holds is checked again after its processes ended.
+func TestRemoveWorktreeChecksAgainAfterTheWait(t *testing.T) {
+	cases := []struct {
+		name string
+		git  []string
+		want string
+	}{
+		{"another branch", []string{"checkout", "-q", "-b", "other"}, "it is not on branch feature-x now"},
+		{"a new commit", []string{"commit", "-q", "--allow-empty", "-m", "later"}, "not the merged head"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFinishFixture(t)
+			pr := f.proof(t)
+			fin := f.finisher()
+			asked := 0
+			fin.Procs = func(context.Context) ([]ProcCwd, error) {
+				if asked++; asked == 1 {
+					return []ProcCwd{{PID: 1, Cmd: "claude", Cwd: f.wt}}, nil
+				}
+				return nil, nil
+			}
+			fin.Sleep = func(time.Duration) { finishGit(t, f.wt, c.git...) }
+			res, removed := fin.RemoveWorktree(context.Background(), pr, f.wt, true)
+			if removed != "" || !strings.Contains(res.Line, c.want) || !isDir(f.wt) {
+				t.Errorf("line %q, removed %q", res.Line, removed)
+			}
+		})
+	}
+}
+
+func TestDeleteBranchRefusesASymbolicRef(t *testing.T) {
+	f := newFinishFixture(t)
+	pr := f.proof(t)
+	finishGit(t, f.main, "worktree", "remove", f.wt)
+	finishGit(t, f.main, "branch", "other", f.head)
+	finishGit(t, f.main, "symbolic-ref", "refs/heads/feature-x", "refs/heads/other")
+	for _, dry := range []bool{true, false} {
+		fin := f.finisher()
+		fin.DryRun = dry
+		res := fin.DeleteBranch(context.Background(), pr, "")
+		if !strings.Contains(res.Line, "symbolic") {
+			t.Errorf("dry run %v: line %q", dry, res.Line)
+		}
+	}
+	if got := finishGit(t, f.main, "rev-parse", "refs/heads/other"); got != f.head {
+		t.Errorf("other = %s", got)
+	}
+}
+
+// The removed folder is no excuse on a real run: a checkout the listing shows
+// there now counts.
+func TestDeleteBranchCountsEveryCheckoutOnARealRun(t *testing.T) {
+	f := newFinishFixture(t)
+	pr := f.proof(t)
+	res := f.finisher().DeleteBranch(context.Background(), pr, f.wt)
+	if !strings.Contains(res.Line, "it is checked out in") || finishGit(t, f.main, "branch", "--list", "feature-x") == "" {
+		t.Errorf("line %q", res.Line)
+	}
+}
+
+// git status refreshes an index whose files' times changed, unless it is told
+// to take no lock.
+func TestFinishStatusWritesNoIndex(t *testing.T) {
+	f := newFinishFixture(t)
+	if err := os.WriteFile(filepath.Join(f.main, "b.txt"), []byte("b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	finishGit(t, f.main, "add", "b.txt")
+	finishGit(t, f.main, "commit", "-q", "-m", "tracked")
+	pr := f.proof(t)
+	stale := func(dir, file string) (index string, before []byte) {
+		old := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(filepath.Join(dir, file), old, old); err != nil {
+			t.Fatal(err)
+		}
+		index = finishGit(t, dir, "rev-parse", "--path-format=absolute", "--git-path", "index")
+		before, err := os.ReadFile(index)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return index, before
+	}
+	wtIndex, wtWas := stale(f.wt, "a.txt")
+	mainIndex, mainWas := stale(f.main, "b.txt")
+	fin := f.finisher()
+	fin.DryRun = true
+	if res, removed := fin.RemoveWorktree(context.Background(), pr, f.wt, false); removed == "" {
+		t.Fatalf("line %q", res.Line)
+	}
+	if res := fin.FastForwardMain(context.Background(), pr); !strings.Contains(res.Line, "would fast-forward") {
+		t.Fatalf("line %q", res.Line)
+	}
+	for index, was := range map[string][]byte{wtIndex: wtWas, mainIndex: mainWas} {
+		if now, err := os.ReadFile(index); err != nil || !bytes.Equal(now, was) {
+			t.Errorf("%s was written (%v)", index, err)
+		}
+	}
+}
+
+// What appears under the folder while the processes end stops the removal, as
+// it would at the first look.
+func TestRemoveWorktreeSeesAWorktreeMadeDuringTheWait(t *testing.T) {
+	f := newFinishFixture(t)
+	pr := f.proof(t)
+	// Ignored, so that git worktree remove itself would take it along.
+	mustWrite(t, filepath.Join(f.main, ".git", "info", "exclude"), "child/\n")
+	fin := f.finisher()
+	asked := 0
+	fin.Procs = func(context.Context) ([]ProcCwd, error) {
+		if asked++; asked == 1 {
+			return []ProcCwd{{PID: 1, Cmd: "claude", Cwd: f.wt}}, nil
+		}
+		return nil, nil
+	}
+	child := filepath.Join(f.wt, "child")
+	fin.Sleep = func(time.Duration) { finishGit(t, f.main, "worktree", "add", "-q", "-b", "child", child) }
+	res, removed := fin.RemoveWorktree(context.Background(), pr, f.wt, true)
+	if removed != "" || !strings.Contains(res.Line, "is inside it") || !isDir(f.wt) || !isDir(child) {
+		t.Errorf("line %q, removed %q, worktree %v, child %v", res.Line, removed, isDir(f.wt), isDir(child))
+	}
+}
+
+// A folder that is back before git's entry goes is left: git would remove it.
+func TestRemoveGoneLeavesAFolderThatIsBack(t *testing.T) {
+	f := newFinishFixture(t)
+	pr := f.proof(t)
+	f.moveWorktreeAway(t)
+	wts, err := worktrees(context.Background(), f.gh.run, f.main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(f.wt+"-moved", f.wt); err != nil {
+		t.Fatal(err)
+	}
+	res, removed := f.finisher().removeGone(context.Background(), pr, f.wt, wts)
+	if removed != "" || !strings.Contains(res.Line, "there again") || !isDir(f.wt) {
+		t.Errorf("line %q, removed %q, folder there %v", res.Line, removed, isDir(f.wt))
+	}
+}
+
+func TestProveMergedLooksOnlyAtACleanRecordedPath(t *testing.T) {
+	f := newFinishFixture(t)
+	if err := os.Rename(f.wt, f.wt+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.wt+"-moved", f.wt); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(f.main, "file")
+	mustWrite(t, file, "x\n")
+	for dir, want := range map[string]string{
+		f.wt + "/":                 "not a clean path",
+		f.wt + "/.":                "not a clean path",
+		filepath.Join(file, "sub"): "was not looked at",
+	} {
+		c := f.worker()
+		c.Record = &route.Record{Project: f.main, Worktree: dir, WorktreeBranch: "feature-x"}
+		if _, err := ProveMerged(context.Background(), f.gh.run, c); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err = %v, want %q", dir, err, want)
+		}
 	}
 }

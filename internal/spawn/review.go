@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -129,6 +130,12 @@ func ReviewsDir() (string, error) {
 	return filepath.Join(d, "reviews"), nil
 }
 
+// reviewID is the shape of the ids NewReviewJob gives.
+var reviewID = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$`)
+
+// IsReviewID says whether name is one NewReviewJob gives a job's folder.
+func IsReviewID(name string) bool { return reviewID.MatchString(name) }
+
 // ReviewJobDir is the folder of the job with this id; an id that is not a
 // plain folder name is an error.
 func ReviewJobDir(id string) (string, error) {
@@ -219,8 +226,24 @@ func ReviewOutcome(dir string) (status, warning string, err error) {
 	if err != nil {
 		return "", "", err
 	}
+	status, warning = readStatus(b)
+	return status, warning, nil
+}
+
+func readStatus(b []byte) (status, warning string) {
 	status, warning, _ = strings.Cut(strings.TrimSpace(string(b)), "\n")
-	return strings.TrimSpace(status), problem.Clean(warning), nil
+	return strings.TrimSpace(status), problem.Clean(warning)
+}
+
+// StatusFile is the name of a job's status file, for a reader that holds the
+// job's folder open; ReviewEnded reads what it holds.
+const StatusFile = statusFile
+
+// ReviewEnded says whether a job whose status file holds b has ended, done or
+// failed, and which status that is.
+func ReviewEnded(b []byte) (status string, ended bool) {
+	status, _ = readStatus(b)
+	return status, status == StatusDone || status == StatusFailed
 }
 
 // MarkReviewFailed sets a job's status to failed, for a job whose runner

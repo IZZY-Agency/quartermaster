@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/IZZY-Agency/quartermaster/internal/gitcmd"
 	"github.com/IZZY-Agency/quartermaster/internal/launch"
 )
 
@@ -36,6 +38,9 @@ type Proof struct {
 	RepoDir string
 	// Default is the repository's default branch.
 	Default string
+	// Folder is the worker's worktree that RemoveWorktree takes: the recorded
+	// one of a worker qm made it for, else the worker's folder.
+	Folder string
 }
 
 // String is the proof as qm finish prints it.
@@ -59,34 +64,59 @@ const ghFinishFields = "number,state,headRefOid,isCrossRepository,createdAt,url,
 
 // ProveMerged proves that worker c is finished: its branch has a merged pull
 // request, from the branch's own repository, whose head is the branch's tip,
-// and no pull request of the branch is still open. The branch is the one
-// checked out in c's folder now, and the repository that folder's. Only when
-// the folder is gone are the Record's branch and the repository of one of
-// fallbacks (the Record's project folder, then the project's root) taken,
-// and that one only when it held the folder: the folder was in its main
-// checkout, or it still lists the folder as a worktree. gh runs in that
-// repository's main checkout (ExecDir keeps GH_REPO out). The error says
+// and no pull request of the branch is still open. For a worker whose Record
+// names the worktree qm made, the branch and the folder are the recorded ones;
+// a Record with only one of the two, or a recorded folder that is a link now,
+// is refused. For another,the branch is the one checked out in c's folder now, or the
+// Record's when the folder is gone. The repository is that of the folder; when
+// it is gone, that of one of fallbacks (the Record's project folder, then the
+// project's root), and that one only when it held the folder: the folder was
+// in its main checkout, or it still lists the folder as a worktree. gh runs in
+// that repository's main checkout (ExecDir keeps GH_REPO out). The error says
 // why there is no proof.
 func ProveMerged(ctx context.Context, run DirRunner, c Candidate, fallbacks ...string) (Proof, error) {
 	var pr Proof
-	b := c.Branch
-	if !filepath.IsAbs(c.Cwd) {
-		return pr, fmt.Errorf("the worker's folder %q is not an absolute path", c.Cwd)
+	dir, b, recorded := c.Cwd, c.Branch, false
+	if r := c.Record; r != nil && (r.Worktree != "" || r.WorktreeBranch != "") {
+		// Half of the pair is no leave to take the folder's branch instead.
+		if r.Worktree == "" || r.WorktreeBranch == "" {
+			return pr, errors.New("the worker's Record has only one of its worktree and that worktree's branch")
+		}
+		dir, b, recorded = r.Worktree, r.WorktreeBranch, true
 	}
-	if isDir(c.Cwd) {
-		wts, err := worktrees(ctx, run, c.Cwd)
+	if !filepath.IsAbs(dir) {
+		return pr, fmt.Errorf("the worker's folder %q is not an absolute path", dir)
+	}
+	pr.Folder = dir
+	if recorded {
+		// A trailing / or . would have Lstat follow a link at the end.
+		if dir != filepath.Clean(dir) {
+			return pr, fmt.Errorf("the recorded worktree %q is not a clean path", dir)
+		}
+		// qm made a folder there; a link now leads to what it did not make.
+		switch fi, err := os.Lstat(dir); {
+		case err == nil && fi.Mode()&fs.ModeSymlink != 0:
+			return pr, fmt.Errorf("the worker's worktree %s is a link now", dir)
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			return pr, fmt.Errorf("the worker's worktree %s was not looked at: %w", dir, err)
+		}
+	}
+	if isDir(dir) {
+		wts, err := worktrees(ctx, run, dir)
 		if err != nil {
-			return pr, fmt.Errorf("the worktrees of %s were not listed: %w", c.Cwd, err)
+			return pr, fmt.Errorf("the worktrees of %s were not listed: %w", dir, err)
 		}
 		if len(wts) == 0 || wts[0].Bare {
-			return pr, fmt.Errorf("the repository of %s has no main checkout", c.Cwd)
+			return pr, fmt.Errorf("the repository of %s has no main checkout", dir)
 		}
 		pr.RepoDir = wts[0].Path
-		out, err := run(ctx, c.Cwd, "git", "symbolic-ref", "--quiet", "--short", "HEAD")
-		if err != nil {
-			return pr, fmt.Errorf("the worker's folder %s is on no branch", c.Cwd)
+		if !recorded {
+			out, err := run(ctx, dir, "git", "symbolic-ref", "--quiet", "--short", "HEAD")
+			if err != nil {
+				return pr, fmt.Errorf("the worker's folder %s is on no branch", dir)
+			}
+			b = gitLine(out)
 		}
-		b = gitLine(out)
 	} else {
 		if c.Record != nil {
 			fallbacks = append([]string{c.Record.Project}, fallbacks...)
@@ -99,23 +129,23 @@ func ProveMerged(ctx context.Context, run DirRunner, c Candidate, fallbacks ...s
 			if err != nil || len(wts) == 0 || wts[0].Bare {
 				continue
 			}
-			if heldFolder(wts, c.Cwd) {
+			if heldFolder(wts, dir) {
 				pr.RepoDir = wts[0].Path
 				break
 			}
 		}
 		if pr.RepoDir == "" {
-			return pr, fmt.Errorf("the worker's folder %s is gone, and no repository of the project held it", c.Cwd)
+			return pr, fmt.Errorf("the worker's folder %s is gone, and no repository of the project held it", dir)
 		}
 	}
-	if b == "" || b == "HEAD" || !validBranch(b) {
+	if !gitcmd.FinishBranch(b) {
 		return pr, fmt.Errorf("the worker is on no branch qm can name (%q)", b)
 	}
 	pr.Default = defaultBranch(ctx, run, pr.RepoDir)
 	if b == pr.Default || pr.Default == "" && (b == "main" || b == "master") {
 		return pr, fmt.Errorf("branch %s is the default branch", b)
 	}
-	if !validBranch(pr.Default) {
+	if !gitcmd.ValidBranch(pr.Default) {
 		return pr, errors.New("the repository's default branch was not found")
 	}
 	tip, err := run(ctx, pr.RepoDir, "git", "rev-parse", "--verify", "--quiet", "refs/heads/"+b+"^{commit}")
@@ -148,6 +178,9 @@ func ProveMerged(ctx context.Context, run DirRunner, c Candidate, fallbacks ...s
 		}
 		return pr, fmt.Errorf("branch %s is at %s, but merged pull request #%d's head is %s: the branch moved", b, short(pr.Head), newest.Number, short(newest.HeadRefOid))
 	}
+	if err := noneOpen(ctx, run, pr.RepoDir, b); err != nil {
+		return pr, err
+	}
 	p := prs[merged]
 	if p.HeadRepositoryOwner.Login == "" || p.HeadRepository.Name == "" {
 		return pr, fmt.Errorf("gh did not name the repository of pull request #%d", p.Number)
@@ -160,10 +193,38 @@ func ProveMerged(ctx context.Context, run DirRunner, c Candidate, fallbacks ...s
 	return pr, nil
 }
 
+// ghOpenLimit is how many open pull requests of one branch name noneOpen
+// reads; forks' count among them.
+const ghOpenLimit = 100
+
+// noneOpen asks for the open pull requests of branch b alone: an old one is
+// not among the latest ones of every state.
+func noneOpen(ctx context.Context, run DirRunner, dir, b string) error {
+	out, err := run(ctx, dir, "gh", "pr", "list", "--head", b, "--state", "open", "--json", "number,isCrossRepository", "--limit", strconv.Itoa(ghOpenLimit))
+	var open []ghPR
+	if err == nil {
+		err = json.Unmarshal(out, &open)
+	}
+	if err != nil {
+		return fmt.Errorf("the open pull requests of branch %s were not read: %w", b, err)
+	}
+	for _, p := range open {
+		if !p.IsCrossRepository {
+			return fmt.Errorf("pull request #%d of branch %s is still open", p.Number, b)
+		}
+	}
+	if len(open) >= ghOpenLimit {
+		return fmt.Errorf("too many forks have an open pull request from a branch named %s to rule out one of its own", b)
+	}
+	return nil
+}
+
 // worktree is one entry of git worktree list.
 type worktree struct {
-	Path, Head, Branch string
-	Bare, Prunable     bool
+	Path, Head, Branch     string
+	Bare, Prunable, Locked bool
+	// LockReason is what git worktree lock was given, "" for none.
+	LockReason string
 }
 
 // heldFolder says whether the repository of worktrees wts held folder dir,
@@ -209,6 +270,10 @@ func worktrees(ctx context.Context, run DirRunner, dir string) ([]worktree, erro
 			if cur != nil {
 				cur.Prunable = true
 			}
+		case "locked":
+			if cur != nil {
+				cur.Locked, cur.LockReason = true, v
+			}
 		}
 	}
 	return wts, nil
@@ -248,6 +313,9 @@ const (
 type StepResult struct {
 	Line   string
 	Failed bool
+	// beforeLock says removable stopped before it looked whether the worktree
+	// is locked.
+	beforeLock bool
 }
 
 func leftf(format string, args ...any) StepResult {
@@ -260,9 +328,10 @@ func failedf(format string, args ...any) StepResult {
 
 // RemoveWorktree removes the linked worktree that worker folder cwd is in,
 // with git worktree remove (never --force), when its checked out branch and
-// commit are the proof's, it has no uncommitted or untracked files, no other
-// worktree or repository is inside it (registered, or in an ignored folder),
-// and no running process has its current folder in it. Its ignored files go
+// commit are the proof's, it is not locked, it has no uncommitted or untracked
+// files and none marked so that git does not show its changes (hiddenChanges),
+// no other worktree or repository is inside it (registered, or in an ignored
+// folder), and no running process has its current folder in it. Its ignored files go
 // with it, and the line names them. waitUsers: the worker's terminal session
 // was just closed, so its processes may take a moment to end; their end is
 // waited for. A folder that is gone while git still lists it as a worktree
@@ -272,62 +341,16 @@ func (f Finisher) RemoveWorktree(ctx context.Context, pr Proof, cwd string, wait
 	if !filepath.IsAbs(cwd) {
 		return leftf("worktree: left: the worker's folder %q is not an absolute path", cwd), ""
 	}
-	wts, err := worktrees(ctx, f.Run, pr.RepoDir)
-	if err != nil {
-		return failedf("worktree %s: left: the worktrees were not listed: %v", cwd, err), ""
-	}
 	if !isDir(cwd) {
+		wts, err := worktrees(ctx, f.Run, pr.RepoDir)
+		if err != nil {
+			return failedf("worktree %s: left: the worktrees were not listed: %v", cwd, err), ""
+		}
 		return f.removeGone(ctx, pr, cwd, wts)
 	}
-	top, err := f.Run(ctx, cwd, "git", "rev-parse", "--show-toplevel")
-	if err != nil {
-		return failedf("worktree %s: left: its top folder was not read: %v", cwd, err), ""
-	}
-	path := gitLine(top)
-	i := slices.IndexFunc(wts, func(w worktree) bool { return realPath(w.Path) == realPath(path) })
-	switch {
-	case i < 0:
-		return leftf("worktree %s: left: it is not a worktree of %s", path, pr.RepoDir), ""
-	case i == 0:
-		return leftf("worktree %s: left: it is the main checkout, never removed", path), ""
-	case wts[i].Branch != "refs/heads/"+pr.Branch:
-		return leftf("worktree %s: left: it is not on branch %s now", path, pr.Branch), ""
-	case wts[i].Head != pr.Head:
-		return leftf("worktree %s: left: it is at %s, not the merged head %s", path, short(wts[i].Head), short(pr.Head)), ""
-	}
-	for j, w := range wts {
-		if j != i && inside(realPath(w.Path), realPath(path)) {
-			return leftf("worktree %s: left: worktree %s is inside it", path, w.Path), ""
-		}
-	}
-	status, err := f.Run(ctx, path, "git", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
-	if err != nil {
-		return failedf("worktree %s: left: its status was not read: %v", path, err), ""
-	}
-	changed, ignored := 0, []string(nil)
-	for e := range strings.SplitSeq(string(status), "\x00") {
-		switch {
-		case e == "":
-		case strings.HasPrefix(e, "!! "):
-			ignored = append(ignored, e[3:])
-		default:
-			changed++
-		}
-	}
-	if changed > 0 {
-		return leftf("worktree %s: left: %d uncommitted or untracked file(s)", path, changed), ""
-	}
-	for _, ig := range ignored {
-		if !strings.HasSuffix(ig, "/") {
-			continue
-		}
-		repo, err := nestedRepo(ctx, filepath.Join(path, ig))
-		if err != nil {
-			return failedf("worktree %s: left: its ignored folder %s was not read: %v", path, ig, err), ""
-		}
-		if repo != "" {
-			return leftf("worktree %s: left: its ignored folder %s holds another repository or worktree (%s)", path, ig, repo), ""
-		}
+	path, ignored, refusal := f.removable(ctx, pr, cwd)
+	if refusal != nil {
+		return *refusal, ""
 	}
 	users, err := f.users(ctx, path)
 	for wait := usersWait; err == nil && len(users) > 0 && waitUsers && !f.DryRun && wait > 0; wait -= usersCheck {
@@ -344,6 +367,18 @@ func (f Finisher) RemoveWorktree(ctx context.Context, pr Proof, cwd string, wait
 		}
 		return leftf("worktree %s: left: it is the current folder of %s", path, strings.Join(who, ", ")), ""
 	}
+	if !f.DryRun {
+		// The wait left time for anything, and git is given only the path:
+		// the whole proof once more.
+		again, now, refusal := f.removable(ctx, pr, path)
+		switch {
+		case refusal != nil:
+			return *refusal, ""
+		case again != path:
+			return leftf("worktree %s: left: it is in the worktree %s now", path, again), ""
+		}
+		ignored = now
+	}
 	also := ""
 	if len(ignored) > 0 {
 		also = fmt.Sprintf("; its %d ignored file(s) or folder(s) go with it: %s", len(ignored), sample(ignored))
@@ -355,6 +390,132 @@ func (f Finisher) RemoveWorktree(ctx context.Context, pr Proof, cwd string, wait
 		return failedf("worktree %s: left: git worktree remove failed: %v", path, err), ""
 	}
 	return leftf("worktree %s: removed%s", path, also), path
+}
+
+// removable is the proof that RemoveWorktree may remove the worktree that
+// folder dir is in: its top folder and the ignored files and folders that go
+// with it, or else the line that says why it is left.
+func (f Finisher) removable(ctx context.Context, pr Proof, dir string) (path string, ignored []string, refusal *StepResult) {
+	lockRead := false
+	refuse := func(res StepResult) (string, []string, *StepResult) {
+		res.beforeLock = !lockRead
+		return "", nil, &res
+	}
+	wts, err := worktrees(ctx, f.Run, pr.RepoDir)
+	if err != nil {
+		return refuse(failedf("worktree %s: left: the worktrees were not listed: %v", dir, err))
+	}
+	top, err := f.Run(ctx, dir, "git", "rev-parse", "--show-toplevel")
+	if err != nil {
+		return refuse(failedf("worktree %s: left: its top folder was not read: %v", dir, err))
+	}
+	path = gitLine(top)
+	if why := unproven(pr, path, wts); why != "" {
+		return refuse(leftf("worktree %s: left: %s", path, why))
+	}
+	lockRead = true
+	if why := wts[indexOf(wts, path)].lockedWhy(); why != "" {
+		return refuse(leftf("worktree %s: left: %s", path, why))
+	}
+	for _, w := range wts {
+		if inside(realPath(w.Path), realPath(path)) {
+			return refuse(leftf("worktree %s: left: worktree %s is inside it", path, w.Path))
+		}
+	}
+	// No optional locks: status would write the index, on a dry run too.
+	status, err := f.Run(ctx, path, "git", "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
+	if err != nil {
+		return refuse(failedf("worktree %s: left: its status was not read: %v", path, err))
+	}
+	changed := 0
+	for e := range strings.SplitSeq(string(status), "\x00") {
+		switch {
+		case e == "":
+		case strings.HasPrefix(e, "!! "):
+			ignored = append(ignored, e[3:])
+		default:
+			changed++
+		}
+	}
+	if changed > 0 {
+		return refuse(leftf("worktree %s: left: %d uncommitted or untracked file(s)", path, changed))
+	}
+	for _, ig := range ignored {
+		if !strings.HasSuffix(ig, "/") {
+			continue
+		}
+		repo, err := nestedRepo(ctx, filepath.Join(path, ig))
+		if err != nil {
+			return refuse(failedf("worktree %s: left: its ignored folder %s was not read: %v", path, ig, err))
+		}
+		if repo != "" {
+			return refuse(leftf("worktree %s: left: its ignored folder %s holds another repository or worktree (%s)", path, ig, repo))
+		}
+	}
+	switch n, err := f.hiddenChanges(ctx, path); {
+	case err != nil:
+		return refuse(failedf("worktree %s: left: whether files are marked assume-unchanged or skip-worktree was not read: %v", path, err))
+	case n > 0:
+		return refuse(leftf("worktree %s: left: %d tracked file(s) marked assume-unchanged or skip-worktree, whose changes git status does not show", path, n))
+	}
+	return path, ignored, nil
+}
+
+// hiddenChanges counts the files of the worktree at path whose changes git
+// status does not show: those marked assume-unchanged or skip-worktree. A
+// skip-worktree file that is not there, as a sparse checkout leaves it, is not
+// in the way.
+func (f Finisher) hiddenChanges(ctx context.Context, path string) (n int, err error) {
+	out, err := f.Run(ctx, path, "git", "ls-files", "-v", "-z")
+	if err != nil {
+		return 0, err
+	}
+	for e := range strings.SplitSeq(string(out), "\x00") {
+		tag, file, _ := strings.Cut(e, " ")
+		switch {
+		case tag == "":
+		case 'a' <= tag[0] && tag[0] <= 'z':
+			n++
+		case tag == "S":
+			if _, err := os.Lstat(filepath.Join(path, file)); !errors.Is(err, fs.ErrNotExist) {
+				n++
+			}
+		}
+	}
+	return n, nil
+}
+
+// indexOf is where wts lists the worktree at path, -1 for nowhere.
+func indexOf(wts []worktree, path string) int {
+	return slices.IndexFunc(wts, func(w worktree) bool { return realPath(w.Path) == realPath(path) })
+}
+
+// lockedWhy says that w is locked, and the lock's reason; "" when it is not.
+func (w worktree) lockedWhy() string {
+	switch {
+	case !w.Locked:
+		return ""
+	case w.LockReason == "":
+		return "it is locked (git worktree lock)"
+	}
+	return "it is locked (git worktree lock): " + w.LockReason
+}
+
+// unproven says why the proof does not let the worktree at path, as wts lists
+// it, be removed; "" when it does.
+func unproven(pr Proof, path string, wts []worktree) string {
+	i := indexOf(wts, path)
+	switch {
+	case i < 0:
+		return "it is not a worktree of " + pr.RepoDir
+	case i == 0:
+		return "it is the main checkout, never removed"
+	case wts[i].Branch != "refs/heads/"+pr.Branch:
+		return "it is not on branch " + pr.Branch + " now"
+	case wts[i].Head != pr.Head:
+		return fmt.Sprintf("it is at %s, not the merged head %s", short(wts[i].Head), short(pr.Head))
+	}
+	return ""
 }
 
 // removeGone is RemoveWorktree for a worker folder cwd that is gone: git's
@@ -369,6 +530,10 @@ func (f Finisher) removeGone(ctx context.Context, pr Proof, cwd string, wts []wo
 	path := wts[i].Path
 	if wts[i].Branch != "refs/heads/"+pr.Branch {
 		return leftf("worktree %s: gone, but git lists it on another branch: its entry is left", path), ""
+	}
+	// git would remove a folder that is back: it must be absent still.
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		return leftf("worktree %s: left: the folder is there again, or cannot be looked at", path), ""
 	}
 	if f.DryRun {
 		return leftf("worktree %s: gone; would remove git's entry for it (git worktree remove)", path), path
@@ -450,9 +615,10 @@ func (f Finisher) users(ctx context.Context, path string) ([]ProcCwd, error) {
 }
 
 // DeleteBranch deletes the local branch, only at the proof's head (git
-// update-ref -d with the old value, so a branch that moves meanwhile is left)
-// and only when no worktree has it checked out. removed is the worktree
-// RemoveWorktree removed, or would on a dry run, which then does not count.
+// update-ref --no-deref -d with the old value, so a branch that moves meanwhile
+// is left), only when it is no symbolic ref and no worktree has it checked out.
+// removed is the worktree RemoveWorktree removed, or would on a dry run; only
+// on a dry run does its checkout not count.
 func (f Finisher) DeleteBranch(ctx context.Context, pr Proof, removed string) StepResult {
 	ref := "refs/heads/" + pr.Branch
 	tip, err := f.Run(ctx, pr.RepoDir, "git", "rev-parse", "--verify", "--quiet", ref+"^{commit}")
@@ -462,19 +628,23 @@ func (f Finisher) DeleteBranch(ctx context.Context, pr Proof, removed string) St
 	if t := gitLine(tip); t != pr.Head {
 		return leftf("branch %s: left: its tip is %s now, not the merged head %s", pr.Branch, short(t), short(pr.Head))
 	}
+	if _, err := f.Run(ctx, pr.RepoDir, "git", "symbolic-ref", "--quiet", ref); err == nil {
+		return leftf("branch %s: left: it is a symbolic ref, a name for another branch", pr.Branch)
+	}
 	wts, err := worktrees(ctx, f.Run, pr.RepoDir)
 	if err != nil {
 		return failedf("branch %s: left: the worktrees were not listed: %v", pr.Branch, err)
 	}
 	for _, w := range wts {
-		if w.Branch == ref && (removed == "" || realPath(w.Path) != realPath(removed)) {
+		wouldGo := f.DryRun && removed != "" && realPath(w.Path) == realPath(removed)
+		if w.Branch == ref && !wouldGo {
 			return leftf("branch %s: left: it is checked out in %s", pr.Branch, w.Path)
 		}
 	}
 	if f.DryRun {
 		return leftf("branch %s: would delete at %s (git update-ref -d)", pr.Branch, short(pr.Head))
 	}
-	if _, err := f.Run(ctx, pr.RepoDir, "git", "update-ref", "-d", ref, pr.Head); err != nil {
+	if _, err := f.Run(ctx, pr.RepoDir, "git", "update-ref", "--no-deref", "-d", ref, pr.Head); err != nil {
 		return failedf("branch %s: left: %v", pr.Branch, err)
 	}
 	// Its settings (upstream, merge) go with it, as with git branch -d; a
@@ -601,7 +771,7 @@ func (f Finisher) FastForwardMain(ctx context.Context, pr Proof) StepResult {
 	if b := gitLine(on); b != pr.Default {
 		return leftf("main checkout %s: left: it is on %s, not %s", dir, b, pr.Default)
 	}
-	status, err := f.Run(ctx, dir, "git", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no")
+	status, err := f.Run(ctx, dir, "git", "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no")
 	if err != nil {
 		return failedf("main checkout %s: left: its status was not read: %v", dir, err)
 	}

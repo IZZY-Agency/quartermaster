@@ -179,6 +179,13 @@ func Hooks() []string {
 // unknown hook, a rule error, a panic or a call past hookTimeout passes the
 // action and is logged as a kind "error" Record.
 func Handle(name string, stdin io.Reader, cfg config.Config) []byte {
+	out, _ := answer(name, stdin, cfg)
+	return out
+}
+
+// answer is Handle that also returns the input it read, the zero Input when
+// it read none.
+func answer(name string, stdin io.Reader, cfg config.Config) ([]byte, Input) {
 	end := time.Now().Add(hookTimeout)
 	deadline := time.After(hookTimeout)
 	var in Input
@@ -194,16 +201,16 @@ func Handle(name string, stdin io.Reader, cfg config.Config) []byte {
 	case err := <-read:
 		if err != nil {
 			logRecord(Input{}, "error", name, "", err.Error())
-			return nil
+			return nil, Input{}
 		}
 	case <-deadline:
 		logRecord(Input{}, "error", name, "", fmt.Sprintf("timed out after %v reading the input", hookTimeout))
-		return nil
+		return nil, Input{}
 	}
 	r, ok := rules[name]
 	if !ok {
 		logRecord(in, "error", name, "", fmt.Sprintf("unknown hook %q", name))
-		return nil
+		return nil, in
 	}
 	done := make(chan []byte, 1)
 	go func() {
@@ -217,7 +224,7 @@ func Handle(name string, stdin io.Reader, cfg config.Config) []byte {
 	}()
 	select {
 	case out := <-done:
-		return out
+		return out, in
 	case <-deadline:
 		logRecord(in, "error", name, "", fmt.Sprintf("timed out after %v", hookTimeout))
 		if len(r.chain) > 0 {
@@ -226,7 +233,7 @@ func Handle(name string, stdin io.Reader, cfg config.Config) []byte {
 			last := r.chain[len(r.chain)-1]
 			_ = runRule(last, rules[last], in, cfg, time.Now().Add(hookTimeout))
 		}
-		return nil
+		return nil, in
 	}
 }
 

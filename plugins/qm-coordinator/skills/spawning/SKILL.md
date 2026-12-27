@@ -11,7 +11,11 @@ description: How the coordinator starts workers and reviews through qm. Use befo
    reason behind it); what done looks like and how it is checked; what is
    out of scope. Give steps only where their order or completeness matters:
    the worker's own plan is usually better than a script. Then run:
-   `qm spawn worker --brief FILE --type TYPE --size S|M|L --hint MODEL/EFFORT --name NAME --cwd DIR [--mcp SERVER[,SERVER]]`
+   `qm spawn worker --brief FILE --type TYPE --size S|M|L --hint MODEL/EFFORT --name NAME --cwd DIR [--worktree NAME] [--mcp SERVER[,SERVER]]`
+   - A worker that commits gets its own worktree from `--worktree NAME` (a
+     new branch NAME in `.claude/worktrees/NAME`, from origin's default
+     branch; once the pull request is merged and the worktree is clean,
+     `qm finish` removes both), so its brief does not ask for one.
    - NAME is the task part only (`db-sync`): qm adds the project prefix
      itself (`ut-db-sync`), keeps a name that already has it, and
      `qm watch`, `qm finish` and `qm up done` take either form.

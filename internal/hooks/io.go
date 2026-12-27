@@ -30,6 +30,19 @@ type Input struct {
 	// stay undecoded here, so a malformed one never fails a hook.
 	BackgroundTasks json.RawMessage `json:"background_tasks"`
 	SessionCrons    json.RawMessage `json:"session_crons"`
+	// ScratchpadDir is the session's scratchpad folder, undecoded for the
+	// same reason (scratchpad).
+	ScratchpadDir json.RawMessage `json:"scratchpad_dir"`
+}
+
+// scratchpad is the input's scratchpad_dir, "" when it has none or its value
+// is no string.
+func (in Input) scratchpad() string {
+	var dir string
+	if json.Unmarshal(in.ScratchpadDir, &dir) != nil {
+		return ""
+	}
+	return dir
 }
 
 // Read decodes one hook input.

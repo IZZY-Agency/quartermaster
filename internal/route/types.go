@@ -246,6 +246,10 @@ type Record struct {
 	Detail        string    `json:"detail,omitempty"`
 	// Cwd is the folder a worker or coordinator session started in.
 	Cwd string `json:"cwd,omitempty"`
+	// Worktree and WorktreeBranch are the git worktree qm made for a worker
+	// (qm spawn worker --worktree) and its branch: qm finish removes these.
+	Worktree       string `json:"worktree,omitempty"`
+	WorktreeBranch string `json:"worktree_branch,omitempty"`
 	// UpProject ties a session to the qm up project it belongs to.
 	UpProject string `json:"up_project,omitempty"`
 	// BaseName is the name a worker was given with --name, before qm added the

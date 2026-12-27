@@ -119,6 +119,10 @@ type Config struct {
 		// the share of its compact window in use. nil (left out) means on.
 		// Read it with WorkerInfoLine.
 		InfoLine *bool `json:"info_line,omitempty"`
+		// ScratchCleanup empties a finished worker's scratchpad folders
+		// with it (qm up done, qm finish). nil (left out) means on. Read it with
+		// ScratchCleanup.
+		ScratchCleanup *bool `json:"scratch_cleanup,omitempty"`
 	} `json:"worker"`
 	// Rules maps a rule name to on|note|off; a rule not listed is on.
 	Rules          map[string]string   `json:"rules"`
@@ -181,6 +185,12 @@ type Config struct {
 		WaitingMinutes      *int64 `json:"waiting_minutes,omitempty"`
 		DoneReminderMinutes *int64 `json:"done_reminder_minutes,omitempty"`
 	} `json:"watch"`
+	// Clean configures qm clean. ReviewsDays is the age in days from which a
+	// finished review's folder goes (0: never); nil (left out) means the
+	// default, 30. Read it with ReviewsDays.
+	Clean struct {
+		ReviewsDays *int `json:"reviews_days,omitempty"`
+	} `json:"clean"`
 	// Review configures qm spawn review. RoundLimit is the last review round
 	// of a branch that runs without the coordinator's go (0: no limit); nil
 	// (left out) means the default, 3. Read it with RoundLimit. Memory is
@@ -224,6 +234,11 @@ func (c Config) HandoffWarning() bool {
 
 // WorkerInfoLine is worker.info_line: on unless it is false.
 func (c Config) WorkerInfoLine() bool { return c.Worker.InfoLine == nil || *c.Worker.InfoLine }
+
+// ScratchCleanup is worker.scratch_cleanup: on unless it is false.
+func (c Config) ScratchCleanup() bool {
+	return c.Worker.ScratchCleanup == nil || *c.Worker.ScratchCleanup
+}
 
 // UpIgnoreShells is up.ignore_shells: on unless it is false.
 func (c Config) UpIgnoreShells() bool { return c.Up.IgnoreShells == nil || *c.Up.IgnoreShells }
@@ -417,6 +432,27 @@ const DefaultHandoffPercent = 85
 
 // ReviewMemory is review.memory: on unless it is false.
 func (c Config) ReviewMemory() bool { return c.Review.Memory == nil || *c.Review.Memory }
+
+// DefaultReviewsDays is clean.reviews_days when it is unset, and
+// maxReviewsDays the most it may be: a date further back would not hold.
+const (
+	DefaultReviewsDays = 30
+	maxReviewsDays     = 36500
+)
+
+// ReviewsDays is clean.reviews_days: the age in days from which qm clean
+// removes a finished review's folder, 30 when unset, 0 for never. A value
+// that is no such number is an error, returned with 0, so nothing goes.
+func (c Config) ReviewsDays() (int, error) {
+	n := c.Clean.ReviewsDays
+	switch {
+	case n == nil:
+		return DefaultReviewsDays, nil
+	case *n < 0 || *n > maxReviewsDays:
+		return 0, fmt.Errorf("clean.reviews_days is %d; it must be a whole number from 0 (no review folder is removed) to %d", *n, maxReviewsDays)
+	}
+	return *n, nil
+}
 
 // DefaultRoundLimit is review.round_limit when it is unset.
 const DefaultRoundLimit = 3

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -380,5 +381,37 @@ func TestMCPRemove(t *testing.T) {
 	}
 	if err := MCPRemove("nope", &out); err == nil || !strings.Contains(err.Error(), `"nope" is not in the mcp catalogue`) {
 		t.Errorf("unknown: %v", err)
+	}
+}
+
+// qm reads project_mcp under the main checkout: a key of a linked worktree's
+// folder is marked as not used.
+func TestMCPListMarksAKeyOfALinkedWorktree(t *testing.T) {
+	cfg := mcpIsolate(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	main, side := filepath.Join(base, "main"), filepath.Join(base, "side")
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", main},
+		{"-C", main, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "i"},
+		{"-C", main, "worktree", "add", "-q", "-b", "side", side},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	file := mcpFixture(t, "with-header.json")
+	writeCfg(t, cfg, `{"project_mcp":{"`+main+`":"`+file+`","`+side+`":"`+file+`"}}`)
+	var out bytes.Buffer
+	if err := MCPList(&out); err != nil {
+		t.Fatal(err)
+	}
+	s := out.String()
+	mark := "not used: qm reads the project_mcp of the main checkout, " + main
+	// side sorts after main: what follows its line is its own.
+	if _, under, found := strings.Cut(s, "  "+side+": "); !found || strings.Count(s, "not used") != 1 || !strings.Contains(under, mark) {
+		t.Errorf("list:\n%s", s)
 	}
 }

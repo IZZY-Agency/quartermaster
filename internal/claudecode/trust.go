@@ -32,7 +32,7 @@ var runGit = func(dir string, args ...string) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
-	out, err := gitcmd.Command(ctx, dir, args...).Output()
+	out, err := gitcmd.ReadOnly(ctx, dir, args...).Output()
 	if err != nil && ctx.Err() != nil {
 		return nil, fmt.Errorf("git: %w", ctx.Err())
 	}

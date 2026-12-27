@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.8.0
+
+Disk management: qm removes what its own workers leave behind and shows what
+else is left. No routing change.
+
+- **A worktree per worker: `qm spawn worker --worktree NAME`.** qm makes the
+  worker's git worktree in `.claude/worktrees/NAME` of the main checkout, on a
+  new branch from origin's default branch, which it fetches first (`--branch`
+  and `--base` choose others), starts the worker there and records both.
+  `qm up` restores the worker there, and `qm finish` removes the worktree and
+  its branch once the pull request is merged and the worktree is clean. A
+  fresh worktree has no ignored files: those a `.worktreeinclude` file at the
+  repository's root names are copied in, copy-on-write where the disk can. A
+  folder or a branch of that name that is there already is refused; qm reuses
+  and overwrites nothing. It does not go with `--type review`.
+- **A finished worker's scratchpad is emptied.** `qm up done` and `qm finish`
+  empty the scratchpad folders of the sessions they mark done, once the
+  worker's tab is closed or gone and the worker no longer runs. The folders
+  themselves stay, and no link is followed. A scratchpad is kept whole when
+  it holds a git repository or worktree, when another session has the same
+  folder recorded, or when a folder in it cannot be read; the line says
+  which. Only a folder a worker's hooks recorded is emptied, so this starts
+  with the workers spawned after the upgrade. `worker.scratch_cleanup: false`
+  turns it off.
+- **What is left on disk: `qm disk`.** A report of what a project's sessions
+  left, `qm disk --all` for every recorded project: the extra worktrees, each
+  with the reason it can or cannot be removed and the command that removes
+  it; the scratchpads, recorded or not; the review folders; the handoff
+  notes. Sizes are those `du` reports. It removes and writes nothing. Two
+  limits: a clean filter of the repository (git LFS, say) can run during its
+  `git status`, and a bare repository in an ignored folder is not seen.
+- **Removing it: `qm clean`.** `qm clean` shows what would go and removes
+  nothing; `qm clean --yes` removes it; `--all` does either in every recorded
+  project. For each worker that is marked done, does not run and still has
+  its worktree, it runs `qm finish`, on the same proof and with the same
+  lines. It also removes the folders of reviews that ended more than
+  `clean.reviews_days` days ago (30; `0` keeps all). Nothing without a record
+  of qm is removed, nobody is marked done, and worktree entries whose folder
+  is gone are named with `git worktree prune`, which stays yours to run. It
+  may free little at first: it earns its keep as workers are started with
+  `--worktree` and finished through qm.
+- **`qm finish` leaves two more worktrees alone.** One that git has locked
+  (`git worktree lock`), and one with a tracked file marked assume-unchanged
+  or skip-worktree: `git status` does not show their changes.
+- **A `project_mcp` key is read for the main checkout only.** A key that
+  names a linked worktree's folder is no longer read, since the main
+  checkout's key serves all its worktrees; `qm mcp list` marks such a key.
+
 ## 0.7.5
 
 Fixes for a terminal that hangs, agterm or tmux. No routing change.
