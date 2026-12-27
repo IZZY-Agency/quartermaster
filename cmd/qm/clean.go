@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/IZZY-Agency/quartermaster/internal/config"
@@ -20,20 +21,24 @@ import (
 const cleanUsage = `usage:
   qm clean [--all] [--yes]   show what of this project's finished workers and
                              old reviews would be removed, or with --yes remove
-                             it; with --all of every project qm has records of
+                             it, and prune the worktree entries whose folder is
+                             gone; with --all of every project qm has records of
 `
 
 // goneNamed is how many projects whose folder is gone are named.
 const goneNamed = 5
+
+// pruneRun runs git worktree prune and returns what git said.
+var pruneRun = up.ExecSaid
 
 func init() {
 	commands["clean"] = command{"remove what finished workers and old reviews left: qm clean [--all] [--yes]", runClean}
 }
 
 // runClean runs qm clean. Exit 1 when a step of qm finish failed after its
-// proof, a worker was not marked done after all or is another session now, or a
-// review folder that was to go stayed, and when qm clean itself could not
-// start; 2 on bad input, or outside a recorded project; else 0.
+// proof, a worker was not marked done after all or is another session now, a
+// review folder or worktree entry that was to go stayed, or a prune failed, and
+// when qm clean itself could not start; 2 on bad input, or outside a recorded project; else 0.
 func runClean(args []string, stdout, stderr io.Writer) int {
 	defer stopOnSilentTmux("qm clean", stderr)()
 	err := cleanMain(args, stdout, stderr)
@@ -52,8 +57,9 @@ func runClean(args []string, stdout, stderr io.Writer) int {
 }
 
 // cleaner is one run of qm clean: for each worker it takes, qm finish, or
-// without yes its dry run (finishOne), and the folders of old reviews. Nothing
-// else is removed.
+// without yes its dry run (finishOne), the folders of old reviews, and git's
+// own prune of the worktree entries whose folder is gone. Nothing else is
+// removed.
 type cleaner struct {
 	yes            bool
 	stdout, stderr io.Writer
@@ -153,7 +159,7 @@ func cleanProjects(all bool, stderr io.Writer) ([]up.Project, error) {
 // an extra worktree there still, and lists the other worktrees.
 func (c *cleaner) workers(p up.Project) {
 	d := up.Disk{Projects: []up.Project{p}, FinishRoot: p.Root, Records: c.recs, Run: diskRun, Procs: finishProcs, Now: time.Now()}
-	there, gone := d.ExtraWorktrees(context.Background())
+	there, repos := d.ExtraWorktrees(context.Background())
 	picks := finishPicks(p, c.recs, c.starting, c.stderr)
 	owned := map[string]bool{}
 	for _, r := range c.recs {
@@ -192,10 +198,97 @@ func (c *cleaner) workers(p up.Project) {
 	for _, n := range there.Notes {
 		c.say("note: %s", n)
 	}
-	for _, it := range gone.Items {
-		c.say("left worktree entries whose folder is gone, of %s: %s", it.Name, it.Why)
+	for _, r := range repos {
+		c.prune(r)
 	}
 }
+
+// prune says what of a repository's worktree entries whose folder is gone would
+// be pruned, or with yes prunes them, where up allows it.
+func (c *cleaner) prune(r up.GonePrune) {
+	if c.yes {
+		// Looked at again: finishing the workers took a while.
+		now, err := lookPrune(r.Main)
+		gone := ""
+		switch {
+		case err != nil:
+			gone = "the worktrees were not listed: " + oneLine(err.Error())
+		case now.Main != r.Main:
+			gone = "what git finds there is another repository now, " + now.Main
+		}
+		if gone != "" {
+			if len(r.Entries) > 0 {
+				c.leftEntries(r.Main, r.Entries.String(), gone)
+				c.failed = c.failed || r.Why == ""
+			}
+			return
+		}
+		r = now
+	}
+	switch {
+	case len(r.Entries) == 0:
+	case r.Why != "":
+		c.leftEntries(r.Main, r.Entries.String(), r.Why)
+	case !c.yes:
+		c.say("would prune %d worktree entry(ies) whose folder is gone, of %s: %s (git worktree prune)", len(r.Entries), r.Main, r.Entries)
+	default:
+		c.runPrune(r)
+	}
+}
+
+// runPrune runs git worktree prune for r: what went is what is listed no more.
+// git exits 0 when it could not delete all of a folder, so anything it said
+// fails the run.
+func (c *cleaner) runPrune(r up.GonePrune) {
+	ctx, cancel := context.WithTimeout(context.Background(), finishStepTimeout)
+	defer cancel()
+	said, err := pruneRun(ctx, r.Main, "git", "worktree", "prune")
+	after, listErr := lookPrune(r.Main)
+	var went, stayed up.GoneEntries
+	for _, e := range r.Entries {
+		if listErr != nil || after.Lists(e.Path) {
+			stayed = append(stayed, e)
+		} else {
+			went = append(went, e)
+		}
+	}
+	if len(went) > 0 {
+		c.say("pruned %d worktree entry(ies) of %s: %s", len(went), r.Main, went)
+	}
+	if err == nil && said == "" && len(stayed) == 0 {
+		return
+	}
+	c.failed = true
+	var why []string
+	if len(stayed) > 0 {
+		why = append(why, stayed.String())
+	}
+	switch {
+	case listErr != nil:
+		why = append(why, "the worktrees were not listed after `git worktree prune`: "+oneLine(listErr.Error()))
+	case len(stayed) > 0:
+		why = append(why, "still listed after `git worktree prune`")
+	}
+	if err != nil {
+		why = append(why, oneLine(err.Error()))
+	} else if said != "" {
+		why = append(why, "`git worktree prune` said: "+oneLine(said))
+	}
+	c.say("left worktree entries whose folder is gone, of %s: %s", r.Main, strings.Join(why, ": "))
+}
+
+func (c *cleaner) leftEntries(main, names, why string) {
+	c.say("left worktree entries whose folder is gone, of %s: %s: %s", main, names, why)
+}
+
+// lookPrune is what a prune in the repository at main would do now.
+func lookPrune(main string) (up.GonePrune, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), finishStepTimeout)
+	defer cancel()
+	return up.PruneOf(ctx, diskRun, main)
+}
+
+func oneLine(s string) string { return strings.ReplaceAll(strings.TrimSpace(s), "\n", "; ") }
 
 // keep says why worker w of project id is not one to finish; "" when it is.
 // It is a filter: the proof is qm finish's own.

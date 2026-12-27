@@ -109,6 +109,11 @@ var (
 		return isTTY(os.Stdin.Fd())
 	}
 	upStdin io.Reader = os.Stdin
+	// upForeground says whether qm is the foreground job of stdin's terminal:
+	// a background one passes upTerminal and cannot read an answer.
+	upForeground = func() bool {
+		return isForeground(os.Stdin.Fd())
+	}
 	// upGhNote says why gh cannot tell merged workers ("" when it can):
 	// missing, or not signed in.
 	upGhNote  = ghNote
@@ -997,11 +1002,15 @@ func upRestore(p *up.Project, recs []route.Record, o upOptions, d up.Deps, pickE
 			_, _ = fmt.Fprintln(stderr, "qm up: no terminal to ask in: run qm up --yes to start these sessions")
 			return errQuiet
 		}
-		_, _ = fmt.Fprint(stdout, "Proceed? [y/N] ")
-		line, _ := bufio.NewReader(upStdin).ReadString('\n')
-		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
-			_, err := fmt.Fprintln(stdout, "nothing started")
-			return err
+		if !o.cfg.UpConfirm() && upForeground() {
+			_, _ = fmt.Fprintln(stdout, notAsked)
+		} else {
+			_, _ = fmt.Fprint(stdout, "Proceed? [y/N] ")
+			line, _ := bufio.NewReader(upStdin).ReadString('\n')
+			if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
+				_, err := fmt.Fprintln(stdout, "nothing started")
+				return err
+			}
 		}
 	}
 	if p.ClearDown() || o.argsGiven {

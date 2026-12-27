@@ -164,7 +164,7 @@ func (d Disk) Report(ctx context.Context, ready func(DiskGroup)) {
 	}{
 		{"the projects", l.goneProjects},
 		{"the worktrees", func() DiskGroup { return l.worktrees(ctx) }},
-		{"the worktree entries whose folder is gone", l.goneEntries},
+		{"the worktree entries whose folder is gone", func() DiskGroup { return l.goneEntries(ctx) }},
 		{"the recorded scratchpads", l.scratchpads},
 		{"the other scratchpad folders", l.others},
 		{"the review folders", l.reviews},
@@ -530,36 +530,32 @@ func (l *diskLook) unmerged(ctx context.Context, path, def string, files bool) s
 	return out
 }
 
+// prune is what a prune in repository r would do.
+func (l *diskLook) prune(ctx context.Context, r diskRepo) GonePrune {
+	ctx, cancel := context.WithTimeout(ctx, diskStepTimeout)
+	defer cancel()
+	return pruneOf(ctx, l.Run, r.wts)
+}
+
 // goneEntries is the group of the worktree entries whose folder is gone, one
 // line per repository: git worktree prune takes all of a repository's.
-func (l *diskLook) goneEntries() DiskGroup {
+func (l *diskLook) goneEntries(ctx context.Context) DiskGroup {
 	var items []DiskItem
 	n := 0
 	for _, r := range l.repos {
-		var names []string
-		there := ""
-		for _, w := range r.wts {
-			switch {
-			case !w.Prunable:
-			case !entryGone(w):
-				there = w.Path
-			default:
-				name := w.Path
-				if w.Branch == "" {
-					name += " (was at " + short(w.Head) + ", on no branch)"
-				}
-				names = append(names, name)
-			}
-		}
-		if len(names) == 0 {
+		p := l.prune(ctx, r)
+		if len(p.Entries) == 0 {
 			continue
 		}
-		n += len(names)
-		it := DiskItem{Name: r.main + ": " + strings.Join(names, ", ")}
-		if there != "" {
-			it.Why = "`git worktree prune` would forget " + there + " too, whose folder is there"
-		} else {
-			it.Why = "`git -C " + launch.Quote(r.main) + " worktree prune` forgets every one of them; not for a folder on a disk that is only disconnected"
+		n += len(p.Entries)
+		it := DiskItem{Name: p.Main + ": " + p.Entries.String(), Why: p.Why}
+		if it.Why == "" {
+			command := "qm clean --yes"
+			// qm clean without --all looks at FinishRoot's repositories only.
+			if l.All && !slices.Contains(r.projects, l.FinishRoot) {
+				command = "qm clean --all --yes"
+			}
+			it.Why = "`" + command + "` prunes them"
 		}
 		items = append(items, it)
 	}

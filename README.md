@@ -894,6 +894,7 @@ worker, without permission prompts.
 | `up.coordinator_model` | `"fable"` | the model of a coordinator, at every start, resumed or not: `fable`, `opus`, `sonnet` or `haiku`; `""` adds none (another value is shown by `qm up` and the default is used) |
 | `up.coordinator_fallback` | `"opus"` | the model that coordinator falls back to when the first one is busy or your account has no access to it; the same names, `""` for none |
 | `up.ignore_shells` | `true` | whether `qm up` starts and resumes an agterm coordinator with `AGTERM_CLAUDE_IGNORE_SHELLS=1`, so that its running `qm watch` does not keep its row active (see [Projects](#projects-qm-up-and-qm-down)) |
+| `up.confirm` | `true` | whether `qm up` asks before it starts sessions and `qm down` before it closes them; `false` skips both questions at a terminal whose foreground job qm is, and says so; a background job is still asked (see [Projects](#projects-qm-up-and-qm-down)) |
 | `up.projection` | `true` | whether qm keeps a sidebar list of each project's sessions in agterm, which [`qm focus`](#one-project-in-the-sidebar-qm-focus) shows; `false` keeps none and `qm focus` says it is off |
 | `watch.checkin_minutes` | `15` | minutes after which a `qm watch` with no event prints a check-in of the unfinished workers and exits; a whole number of at least 0 (`0` means no check-in; a negative number is an error `qm watch` shows); `qm watch --checkin DURATION` overrides it for one watch |
 | `watch.waiting_minutes` | `60` | minutes a worker may wait on a task of its own (state `waiting`) before `qm watch` reports it once, as `waited N min on its own task` (state `long-wait`), not as silent; a whole number of at least 0 (`0` means no bound; a negative number is an error `qm watch` and the Workers section show) |
@@ -1106,6 +1107,17 @@ A fresh coordinator starts from a summary qm writes: the workers, the
 previous coordinator's handoff note, your last messages and the git state.
 Resuming a cold session writes its whole context to the cache again, which is
 why the plan shows the cost before you answer.
+
+**Without the questions.** With `"up": {"confirm": false}` in the
+[config](#configuration), `qm up` starts and `qm down` closes without asking at
+a terminal, when qm runs in that terminal's foreground: the plan is printed as
+before, and one line says the question was not asked. A background job is asked
+as before. `qm up --adopt` and the first run that finds live sessions keep their
+questions. Where there is no terminal to ask in, the two questions refuse as
+before and name `--yes`: a `qm up` of a project that would start sessions, and a
+`qm down` that would ask to close them, so a coordinator session's plain
+`qm down` is still refused. The first `qm up` of a project starts its
+coordinator without a question, as before.
 
 **A recorded tab qm cannot check.** Under agterm `qm up` opens a new tab for a
 session in place of its recorded one only when it can see that one is gone or in
@@ -1338,7 +1350,9 @@ size, an age (the last write to anything in it) and what is to be said of it:
   disk` there, which names the command. Of any other worktree the line says why
   not: uncommitted files, commits without a merged pull request, an open pull
   request, a process in it, a lock, no branch.
-- **Worktree entries whose folder is gone**, which `git worktree prune` forgets.
+- **Worktree entries whose folder is gone**, one line for each repository: that
+  `qm clean --yes` prunes them (`qm clean --all --yes` for a repository of
+  another project), or why the prune stays yours to run. `qm disk` runs no prune.
 - **Recorded scratchpads** of the project's workers, with the worker's state.
   `qm up done` and `qm finish` empty the one of the worker they finish.
 - **Scratchpad folders qm has no record of**, in Claude Code's temporary folder:
@@ -1360,12 +1374,13 @@ minute; each part is printed as soon as it is measured.
 
 ```sh
 qm clean                 # what would go, in this project; removes nothing
-qm clean --yes           # remove it
+qm clean --yes           # remove it, and prune the entries of gone worktrees
 qm clean --all [--yes]   # the same in every recorded project
 ```
 
-`qm clean --yes` runs `qm finish NAME` for each worker it takes, and removes the
-folders of old reviews. Without `--yes` it runs `qm finish --dry-run NAME` for
+`qm clean --yes` runs `qm finish NAME` for each worker it takes, removes the
+folders of old reviews, and runs `git worktree prune` for the worktree entries
+whose folder is gone. Without `--yes` it runs `qm finish --dry-run NAME` for
 the same workers: that removes nothing, but runs git as `qm finish --dry-run`
 does, so it is not the write-free report `qm disk` is. Nothing else is removed.
 The project is the one `qm finish` would act in, and the first line names it.
@@ -1387,20 +1402,47 @@ The project is the one `qm finish` would act in, and the first line names it.
   or whose job names no project. With `--all`, every old review that has ended
   goes, whatever project its job names, one whose folder is gone or none
   included. `qm spawn review --status ID` no longer finds a removed review.
+- **Worktree entries whose folder is gone.** In each repository it looked at,
+  after the workers, `qm clean --yes` runs `git worktree prune` and says which
+  entries went; without `--yes` it names them and runs no prune. `qm finish`
+  does not prune. The prune takes all of a repository's entries at once, so all
+  of them are left, with the reason, when it could lose something:
+  - git calls an entry prunable whose folder is there;
+  - an entry's folder was under `/Volumes/`, `/media/`, `/mnt/` or
+    `/run/media/`, where the disk may only be disconnected;
+  - an entry is on no branch, and no branch, remote branch or tag contains its
+    commit;
+  - the folder git keeps for an entry holds submodule repositories (`modules/`),
+    which the prune would delete with any commit only they have, or that folder
+    cannot be found or read;
+  - an entry's index has staged changes, or cannot be compared with its commit;
+  - an entry is in the middle of a rebase, a merge or a cherry-pick, holds the
+    changes a merge stashed, or has refs of its own (`refs/worktree/`, a
+    bisect's);
+  - git keeps a folder it does not list, or two for one worktree.
+
+  Known limits: the HEAD log of a gone worktree goes with its entry, and with it
+  the record of commits an amend or a rebase left behind; so do its own config
+  and sparse-checkout patterns, and the record of resolved conflicts in its
+  index. What changes between `qm clean`'s last look and git's prune is not seen:
+  a disk disconnected then, say, is pruned with the rest. When git says anything
+  while it prunes, the run exits with 1.
+
+  An entry git has locked is not one git prunes, and stays.
 
 The rest is listed as left, with the reason: the worktree of a worker that is
 not marked done or still runs, with its `qm finish NAME`; a worktree no worker
-of qm owns, with the git command when it is merged and clean; worktree entries
-whose folder is gone (`git worktree prune` is yours to run). Other scratchpads
+of qm owns, with the git command when it is merged and clean. Other scratchpads
 are not listed here, but by `qm disk`; what `qm finish` does with a worker's own
 is said under [Projects](#projects-qm-up-and-qm-down). Handoff notes are not
 touched. A project whose folder is gone is skipped; without `--all` its review
 folders stay too.
 
 The total is about what the worktrees and review folders that went took, as
-measured before; scratchpads are not in it. The exit status is 1 when a step of
+measured before; scratchpads and pruned entries are not in it. The exit status is 1 when a step of
 `qm finish` failed after its proof, when a worker was not marked done after all
-or is another session now, or when a review folder that was to go stayed. A worker with no proof, an
+or is another session now, when a review folder that was to go stayed, or when
+a prune failed or left an entry it was to take. A worker with no proof, an
 unmerged one say, is a line and leaves it at 0, unlike with `qm finish`. One
 worker being started whose reservation cannot be read keeps every worktree,
 since `qm finish` stops at it.

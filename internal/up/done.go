@@ -28,16 +28,25 @@ type DirRunner func(ctx context.Context, dir, bin string, args ...string) ([]byt
 // without GH_REPO too: it would answer for that repository instead of the
 // folder's. GH_HOST stays: it only picks among the folder's own remotes.
 func ExecDir(ctx context.Context, dir, bin string, args ...string) ([]byte, error) {
-	return execDir(ctx, dir, bin, args, gitcmd.Env)
+	out, _, err := execDir(ctx, dir, bin, args, gitcmd.Env)
+	return out, err
+}
+
+// ExecSaid is ExecDir that returns what the command said on standard error
+// instead: git worktree prune exits 0 when it could not delete an entry.
+func ExecSaid(ctx context.Context, dir, bin string, args ...string) (string, error) {
+	_, said, err := execDir(ctx, dir, bin, args, gitcmd.Env)
+	return strings.TrimSpace(string(said)), err
 }
 
 // ExecRead is ExecDir for what must change nothing: the git it runs, and the
 // one gh asks, writes nothing beside its answer (gitcmd.ReadOnlyEnv).
 func ExecRead(ctx context.Context, dir, bin string, args ...string) ([]byte, error) {
-	return execDir(ctx, dir, bin, args, gitcmd.ReadOnlyEnv)
+	out, _, err := execDir(ctx, dir, bin, args, gitcmd.ReadOnlyEnv)
+	return out, err
 }
 
-func execDir(ctx context.Context, dir, bin string, args []string, env func([]string) []string) ([]byte, error) {
+func execDir(ctx context.Context, dir, bin string, args []string, env func([]string) []string) (out, said []byte, err error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
 	if bin == "git" || bin == "gh" {
@@ -47,11 +56,11 @@ func execDir(ctx context.Context, dir, bin string, args []string, env func([]str
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return nil, fmt.Errorf("%s: %s: %w", bin, msg, err)
+			return nil, nil, fmt.Errorf("%s: %s: %w", bin, msg, err)
 		}
-		return nil, fmt.Errorf("%s: %w", bin, err)
+		return nil, nil, fmt.Errorf("%s: %w", bin, err)
 	}
-	return stdout.Bytes(), nil
+	return stdout.Bytes(), stderr.Bytes(), nil
 }
 
 // checkTimeout bounds each git or gh call of Finished and readBranch.

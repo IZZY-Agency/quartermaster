@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/IZZY-Agency/quartermaster/internal/config"
 	"github.com/IZZY-Agency/quartermaster/internal/launch"
 	"github.com/IZZY-Agency/quartermaster/internal/plain"
 	"github.com/IZZY-Agency/quartermaster/internal/up"
@@ -118,6 +119,10 @@ func (refTerms) Close(ctx context.Context, ref launch.SessionRef) error {
 	return c.Close(ctx, ref)
 }
 
+// notAsked is what qm up and qm down print where up.confirm keeps them from
+// asking.
+const notAsked = "not asked: up.confirm is false in the config"
+
 func downMain(args []string, stdout, stderr io.Writer) error {
 	var yes, keepOpen bool
 	fs := flag.NewFlagSet("qm down", flag.ContinueOnError)
@@ -182,11 +187,16 @@ func downMain(args []string, stdout, stderr io.Writer) error {
 			_, _ = fmt.Fprintln(stderr, "qm down: no terminal to ask in: run qm down --yes to close these sessions")
 			return errQuiet
 		}
-		_, _ = fmt.Fprint(stdout, "Close them? [y/N] ")
-		line, _ := bufio.NewReader(upStdin).ReadString('\n')
-		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
-			_, err := fmt.Fprintln(stdout, "nothing closed")
-			return err
+		// A config that cannot be read leaves the question on.
+		if cfg, err := config.Load(); err == nil && !cfg.UpConfirm() && upForeground() {
+			_, _ = fmt.Fprintln(stdout, notAsked)
+		} else {
+			_, _ = fmt.Fprint(stdout, "Close them? [y/N] ")
+			line, _ := bufio.NewReader(upStdin).ReadString('\n')
+			if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
+				_, err := fmt.Fprintln(stdout, "nothing closed")
+				return err
+			}
 		}
 	}
 	terms := &downTerms{project: id}

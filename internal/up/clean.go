@@ -1,9 +1,11 @@
 package up
 
-// What qm clean needs beside the code of qm finish: what it lists, and the
-// removal of the folders of old reviews, which no other command does.
+// What qm clean needs beside the code of qm finish: what it lists, whether it
+// may prune a repository's worktree entries, and the removal of the folders of
+// old reviews, which no other command does.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,8 +13,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -20,12 +25,204 @@ import (
 )
 
 // ExtraWorktrees are the worktrees of the projects as qm disk reports them, and
-// the entries whose folder is gone.
-func (d Disk) ExtraWorktrees(ctx context.Context) (there, gone DiskGroup) {
+// for each repository looked at what a prune there would do.
+func (d Disk) ExtraWorktrees(ctx context.Context) (there DiskGroup, repos []GonePrune) {
 	l := d.look()
 	l.findRepos(ctx)
 	l.findWorktrees()
-	return l.worktrees(ctx), l.goneEntries()
+	there = l.worktrees(ctx)
+	for _, r := range l.repos {
+		repos = append(repos, l.prune(ctx, r))
+	}
+	return there, repos
+}
+
+// GonePrune is what git worktree prune would do in the repository whose main
+// checkout is Main: Entries are those whose folder is gone. Why says why the
+// prune stays the user's to run, "" when qm clean --yes runs it: git takes all
+// of a repository's entries at once, so one reason is enough.
+type GonePrune struct {
+	Main    string
+	Entries GoneEntries
+	Why     string
+	listed  []string
+}
+
+// GoneEntry is an entry by its folder, as git lists it, and as qm names it.
+type GoneEntry struct{ Path, Name string }
+
+// GoneEntries are the entries of one repository.
+type GoneEntries []GoneEntry
+
+// String names them in one line.
+func (g GoneEntries) String() string {
+	names := make([]string, len(g))
+	for i, e := range g {
+		names[i] = e.Name
+	}
+	return strings.Join(names, ", ")
+}
+
+// Lists says whether the repository had an entry of the folder path.
+func (p GonePrune) Lists(path string) bool { return slices.Contains(p.listed, path) }
+
+// PruneOf lists the worktrees of the repository at main and says what a prune
+// there would do. run must change nothing (ExecRead).
+func PruneOf(ctx context.Context, run DirRunner, main string) (GonePrune, error) {
+	wts, err := worktrees(ctx, run, main)
+	if err == nil && len(wts) == 0 {
+		err = errors.New("git lists no worktree")
+	}
+	if err != nil {
+		return GonePrune{}, err
+	}
+	return pruneOf(ctx, run, wts), nil
+}
+
+// pruneOf is PruneOf of the listed worktrees wts, the main checkout first.
+func pruneOf(ctx context.Context, run DirRunner, wts []worktree) GonePrune {
+	p := GonePrune{Main: wts[0].Path}
+	admins := sync.OnceValue(func() adminDirs { return adminFolders(ctx, run, p.Main) })
+	for _, w := range wts {
+		p.listed = append(p.listed, w.Path)
+		if !w.Prunable {
+			continue
+		}
+		var why string
+		if entryGone(w) {
+			name := w.Path
+			if w.Branch == "" {
+				name += " (was at " + short(w.Head) + ", on no branch)"
+			}
+			p.Entries = append(p.Entries, GoneEntry{w.Path, name})
+			why = couldLose(ctx, run, p.Main, w, admins)
+		} else {
+			why = "`git worktree prune` would forget " + w.Path + " too, whose folder is there"
+		}
+		if p.Why == "" {
+			p.Why = why
+		}
+	}
+	// The prune also deletes folders that no listed entry stands for.
+	if len(p.Entries) > 0 && p.Why == "" {
+		p.Why = admins().unlisted
+	}
+	return p
+}
+
+// couldLose says what forgetting the entry w, whose folder is gone, could lose;
+// "" for nothing. The prune deletes the folder git keeps for it, so that may
+// hold nothing that is not elsewhere, and what was not looked at counts as
+// held only there.
+func couldLose(ctx context.Context, run DirRunner, main string, w worktree, admins func() adminDirs) string {
+	if onRemovable(w.Path) {
+		return w.Path + " is where removable disks are mounted, and its disk may only be disconnected"
+	}
+	if w.Branch == "" {
+		out, err := run(ctx, main, "git", "for-each-ref", "--contains", w.Head, "--count=1", "refs/heads", "refs/remotes", "refs/tags")
+		if err != nil || len(bytes.TrimSpace(out)) == 0 {
+			return w.Path + " was at " + short(w.Head) + " on no branch, and no branch, remote branch or tag contains that commit: a prune would lose it"
+		}
+	}
+	return adminHolds(ctx, run, main, w.Path, admins().of[filepath.Clean(w.Path)])
+}
+
+// adminDirs are the folders git keeps of the linked worktrees of a repository:
+// of holds them by the worktree's folder as each one's gitdir file names it, and
+// unlisted says why one of them has no entry of its own in git's list, "" when
+// each has.
+type adminDirs struct {
+	of       map[string][]string
+	unlisted string
+}
+
+// adminFolders reads them for the repository at main; none when they were not
+// read.
+func adminFolders(ctx context.Context, run DirRunner, main string) (dirs adminDirs) {
+	out, err := run(ctx, main, "git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+	common := gitLine(out)
+	if err != nil || !filepath.IsAbs(common) {
+		return dirs
+	}
+	all := filepath.Join(common, "worktrees")
+	entries, err := os.ReadDir(all)
+	if err != nil {
+		return dirs
+	}
+	dirs.of = map[string][]string{}
+	for _, e := range entries {
+		admin := filepath.Join(all, e.Name())
+		b, err := os.ReadFile(filepath.Join(admin, "gitdir"))
+		file := strings.TrimRight(string(b), "\r\n")
+		if err != nil || file == "" {
+			dirs.unlisted = "git keeps " + admin + " and does not list it: a prune would delete it, with what it holds"
+			continue
+		}
+		if !filepath.IsAbs(file) {
+			file = filepath.Join(admin, file)
+		}
+		dir := filepath.Dir(file)
+		if dirs.of[dir] = append(dirs.of[dir], admin); len(dirs.of[dir]) > 1 {
+			dirs.unlisted = "git keeps two folders for " + dir + ": a prune would delete one, with what it holds"
+		}
+	}
+	return dirs
+}
+
+// adminWork are the files of a linked worktree's folder in git that hold work,
+// and what each holds.
+var adminWork = []struct{ name, holds string }{
+	{"modules", "submodule repositories"},
+	{"rebase-merge", "a rebase in progress"},
+	{"rebase-apply", "a rebase in progress"},
+	{"MERGE_AUTOSTASH", "the changes a merge stashed"},
+	// The commits they name may have no other name.
+	{"MERGE_HEAD", "a merge in progress"},
+	{"CHERRY_PICK_HEAD", "a cherry-pick in progress"},
+}
+
+// adminHolds says what the folders git keeps for the entry of the folder path
+// hold that the prune would delete: those of adminWork, refs of the worktree's
+// own, and its index.
+func adminHolds(ctx context.Context, run DirRunner, main, path string, admins []string) string {
+	unread := "the folder git keeps for " + path + " was not read: it may hold work that is nowhere else"
+	if len(admins) == 0 {
+		return unread
+	}
+	for _, admin := range admins {
+		for _, w := range adminWork {
+			file := filepath.Join(admin, w.name)
+			switch _, err := os.Lstat(file); {
+			case err == nil:
+				return "the folder git keeps for " + path + " holds " + w.holds + " (" + file + "): a prune would delete it"
+			case !errors.Is(err, fs.ErrNotExist):
+				return unread
+			}
+		}
+		refs, err := run(ctx, main, "git", "--git-dir="+admin, "for-each-ref", "--count=1", "--format=%(refname)", "refs/worktree", "refs/bisect", "refs/rewritten")
+		if err != nil {
+			return unread
+		}
+		if ref := gitLine(refs); ref != "" {
+			return path + " has refs of its own (" + ref + "): a prune would delete them"
+		}
+		// Exit 1 says the index differs from HEAD.
+		_, err = run(ctx, main, "git", "--git-dir="+admin, "diff-index", "--cached", "--quiet", "--ignore-submodules=none", "HEAD", "--")
+		var exit *exec.ExitError
+		switch {
+		case errors.As(err, &exit) && exit.ExitCode() == 1:
+			return path + " has staged changes: a prune would delete the index that holds them"
+		case err != nil:
+			return "the index git keeps for " + path + " was not compared with its commit: it may hold staged changes"
+		}
+	}
+	return ""
+}
+
+// onRemovable says whether path lies where removable disks are mounted.
+func onRemovable(path string) bool {
+	return slices.ContainsFunc([]string{"/Volumes/", "/media/", "/mnt/", "/run/media/"},
+		func(dir string) bool { return strings.HasPrefix(path, dir) })
 }
 
 // jobFile is the name of a review's job file.

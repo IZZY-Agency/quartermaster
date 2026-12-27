@@ -467,7 +467,7 @@ func TestCleanLeavesAWorkerWithAnUnmarkedAttempt(t *testing.T) {
 }
 
 // A worktree qm has no worker for is never touched, merged and clean as it may
-// be, and stale entries are not pruned.
+// be; --yes prunes the entry whose folder is gone.
 func TestCleanNeverTouchesAWorktreeWithNoWorker(t *testing.T) {
 	m := newCleanMachine(t)
 	markDoneT(t, m)
@@ -480,9 +480,9 @@ func TestCleanNeverTouchesAWorktreeWithNoWorker(t *testing.T) {
 	if code != 0 || errs != "" || !isDirT(other) || isDirT(m.wt) {
 		t.Errorf("exit %d, err %q, out\n%s", code, errs, out)
 	}
-	hasLine(t, out, "left worktree "+other+", ", "no worker of qm owns it", "worktree remove "+other+"`", stale, "worktree prune`")
-	if !strings.Contains(finishGitT(t, m.root, "worktree", "list"), stale) {
-		t.Error("the stale entry was pruned")
+	hasLine(t, out, "left worktree "+other+", ", "no worker of qm owns it", "worktree remove "+other+"`", "pruned 1 worktree entry(ies) of "+m.root+": "+stale)
+	if listed(t, m.root, stale) {
+		t.Error("the stale entry was not pruned")
 	}
 }
 
@@ -689,4 +689,192 @@ func TestCleanUsage(t *testing.T) {
 	if code, _, errs := runQM("clean"); code != 2 || !strings.Contains(errs, "--all takes every project") {
 		t.Errorf("outside a project: exit %d, err %q", code, errs)
 	}
+}
+
+func listed(t *testing.T, root, dir string) bool {
+	t.Helper()
+	return slices.Contains(strings.Split(finishGitT(t, root, "worktree", "list", "--porcelain"), "\n"), "worktree "+dir)
+}
+
+// staleEntry is a worktree beside m's whose folder is removed after do; args are
+// git worktree add's.
+func (m *finishMachine) staleEntry(t *testing.T, name string, do func(dir string), args ...string) string {
+	t.Helper()
+	dir := filepath.Join(filepath.Dir(m.wt), name)
+	finishGitT(t, m.root, append(append([]string{"worktree", "add", "-q"}, args...), dir)...)
+	if do != nil {
+		do(dir)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// The plan names the entries whose folder is gone and runs no prune; --yes
+// prunes them, and a second run has nothing to say of them.
+func TestCleanPrunesTheGoneEntries(t *testing.T) {
+	m := newDiskMachine(t)
+	a := m.staleEntry(t, "stale-a", nil, "-b", "a")
+	b := m.staleEntry(t, "stale-b", nil, "--detach")
+	var pruned []string
+	run := pruneRun
+	swap(t, &pruneRun, func(ctx context.Context, dir, bin string, args ...string) (string, error) {
+		pruned = append(pruned, dir+": "+bin+" "+strings.Join(args, " "))
+		if _, bounded := ctx.Deadline(); !bounded {
+			t.Error("the prune has no bound")
+		}
+		return run(ctx, dir, bin, args...)
+	})
+	code, out, errs := runQM("clean")
+	if code != 0 || errs != "" || len(pruned) != 0 || !listed(t, m.root, a) || !listed(t, m.root, b) {
+		t.Fatalf("exit %d, err %q, pruned %v, out\n%s", code, errs, pruned, out)
+	}
+	hasLine(t, out, "would prune 2 worktree entry(ies) whose folder is gone, of "+m.root+": "+a+", "+b+" (was at ", " (git worktree prune)")
+
+	code, out, errs = runQM("clean", "--yes")
+	if code != 0 || errs != "" || listed(t, m.root, a) || listed(t, m.root, b) || !slices.Equal(pruned, []string{m.root + ": git worktree prune"}) {
+		t.Fatalf("exit %d, err %q, pruned %v, out\n%s", code, errs, pruned, out)
+	}
+	hasLine(t, out, "pruned 2 worktree entry(ies) of "+m.root+": "+a+", "+b+" (was at ", "removed in all: about 0 B of worktrees and review folders")
+
+	code, out, errs = runQM("clean", "--yes")
+	if code != 0 || errs != "" || strings.Contains(out, "prune") || strings.Contains(out, "stale-") || len(pruned) != 1 {
+		t.Errorf("exit %d, err %q, pruned %v, out\n%s", code, errs, pruned, out)
+	}
+}
+
+// One entry git would prune with something to lose leaves every entry of the
+// repository: the prune takes them all.
+func TestCleanLeavesEntriesAPruneCouldLoseFrom(t *testing.T) {
+	for name, tc := range map[string]struct {
+		set func(t *testing.T, m *finishMachine) string
+		why string
+	}{
+		"a prunable entry whose folder is there": {func(t *testing.T, m *finishMachine) string {
+			there := m.secondWorktree(t)
+			if err := os.Remove(filepath.Join(there, ".git")); err != nil {
+				t.Fatal(err)
+			}
+			return there
+		}, "too, whose folder is there"},
+		"a head nothing contains": {func(t *testing.T, m *finishMachine) string {
+			return m.staleEntry(t, "lonely", func(dir string) { finishGitT(t, dir, "commit", "-q", "--allow-empty", "-m", "only here") }, "--detach")
+		}, "no branch, remote branch or tag contains"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newDiskMachine(t)
+			gone, other := m.staleEntry(t, "stale", nil, "-b", "a"), tc.set(t, m)
+			swap(t, &pruneRun, func(context.Context, string, string, ...string) (string, error) {
+				t.Error("pruned")
+				return "", nil
+			})
+			for _, args := range [][]string{{"clean"}, {"clean", "--yes"}} {
+				code, out, errs := runQM(args...)
+				if code != 0 || errs != "" || strings.Contains(out, "would prune") || !listed(t, m.root, gone) {
+					t.Errorf("%v: exit %d, err %q, out\n%s", args, code, errs, out)
+				}
+				hasLine(t, out, "left worktree entries whose folder is gone, of "+m.root+": ", gone, other, tc.why)
+			}
+		})
+	}
+}
+
+// git does not call a locked entry prunable: it stays, and that is no failure.
+func TestCleanLeavesALockedEntry(t *testing.T) {
+	m := newDiskMachine(t)
+	locked := m.staleEntry(t, "locked", func(dir string) { finishGitT(t, m.root, "worktree", "lock", dir) }, "-b", "l")
+	gone := m.staleEntry(t, "stale", nil, "-b", "a")
+	code, out, errs := runQM("clean", "--yes")
+	if code != 0 || errs != "" || !listed(t, m.root, locked) || listed(t, m.root, gone) {
+		t.Fatalf("exit %d, err %q, out\n%s", code, errs, out)
+	}
+	hasLine(t, out, "pruned 1 worktree entry(ies) of "+m.root+": "+gone)
+	if strings.Contains(out, "left worktree entries") {
+		t.Errorf("out\n%s", out)
+	}
+}
+
+// git exits 0 when it could not delete an entry, and says so on standard error:
+// what counts is whether the entry is still listed.
+func TestCleanSaysAPruneThatFailed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes from a folder with no write permission")
+	}
+	m := newDiskMachine(t)
+	gone := m.staleEntry(t, "stale", nil, "-b", "a")
+	stuck := m.staleEntry(t, "stuck", nil, "-b", "b")
+	admin := filepath.Join(m.root, ".git", "worktrees", "stuck")
+	if err := os.Chmod(admin, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(admin, 0o700) })
+	code, out, errs := runQM("clean", "--yes")
+	if code != 1 || errs != "" || listed(t, m.root, gone) || !listed(t, m.root, stuck) {
+		t.Fatalf("exit %d, err %q, out\n%s", code, errs, out)
+	}
+	hasLine(t, out, "pruned 1 worktree entry(ies) of "+m.root+": "+gone+"\n", "left worktree entries whose folder is gone, of "+m.root+": "+stuck+": ", "failed to delete", "removed in all: ")
+
+	swap(t, &pruneRun, func(context.Context, string, string, ...string) (string, error) {
+		return "", errors.New("git: no prune today")
+	})
+	code, out, errs = runQM("clean", "--yes")
+	if code != 1 || errs != "" || !listed(t, m.root, stuck) {
+		t.Fatalf("exit %d, err %q, out\n%s", code, errs, out)
+	}
+	hasLine(t, out, "left worktree entries whose folder is gone, of "+m.root+": "+stuck+": ", "git: no prune today")
+}
+
+// qm disk says what qm clean would do, and does none of it.
+func TestDiskPrunesNothing(t *testing.T) {
+	m := newDiskMachine(t)
+	gone := m.staleEntry(t, "stale", nil, "--detach")
+	before := treeOf(t, m.root)
+	code, out, errs := runQM("disk")
+	if code != 0 || errs != "" || !listed(t, m.root, gone) || treeOf(t, m.root) != before {
+		t.Fatalf("exit %d, err %q, out\n%s", code, errs, out)
+	}
+	hasLine(t, out, gone, "`qm clean --yes` prunes them")
+}
+
+// git exits 0 when it took an entry's files and could not remove its folder:
+// what it said makes the run fail, whatever it still lists.
+func TestCleanSaysAPruneThatLeftAFolderBehind(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes from a folder with no write permission")
+	}
+	m := newDiskMachine(t)
+	gone := m.staleEntry(t, "stale", nil, "-b", "a")
+	all := filepath.Join(m.root, ".git", "worktrees")
+	if err := os.Chmod(all, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(all, 0o700) })
+	code, out, errs := runQM("clean", "--yes")
+	if code != 1 || errs != "" || listed(t, m.root, gone) {
+		t.Fatalf("exit %d, err %q, out\n%s", code, errs, out)
+	}
+	hasLine(t, out, "pruned 1 worktree entry(ies) of "+m.root+": "+gone, "`git worktree prune` said: error: failed to delete")
+}
+
+// The second look is of the same repository, or nothing is pruned.
+func TestCleanPrunesOnlyTheRepositoryItLookedAt(t *testing.T) {
+	m := newDiskMachine(t)
+	gone := m.staleEntry(t, "stale", nil, "-b", "a")
+	swap(t, &pruneRun, func(context.Context, string, string, ...string) (string, error) {
+		t.Error("pruned")
+		return "", nil
+	})
+	// As a repository whose .git was moved away: git finds the one around it.
+	inside := filepath.Join(m.root, "nested")
+	if err := os.MkdirAll(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	c := &cleaner{yes: true, stdout: &out, stderr: &out}
+	c.prune(up.GonePrune{Main: inside, Entries: up.GoneEntries{{Path: gone, Name: gone}}})
+	if !c.failed || !listed(t, m.root, gone) {
+		t.Errorf("failed %v, out\n%s", c.failed, out.String())
+	}
+	hasLine(t, out.String(), "left worktree entries whose folder is gone, of "+inside+": ", "is another repository now")
 }

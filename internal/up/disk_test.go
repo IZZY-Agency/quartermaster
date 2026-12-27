@@ -340,7 +340,7 @@ func TestDiskNamesTheEntriesWhoseFolderIsGone(t *testing.T) {
 	w := newDiskWorld(t)
 	w.f.moveWorktreeAway(t)
 	_, text := w.plan()
-	w.want(text, "1 worktree entry(ies) whose folder is gone", w.f.main+": "+w.f.wt+" | `git -C "+w.f.main+" worktree prune` forgets", "0 extra worktree(s)")
+	w.want(text, "1 worktree entry(ies) whose folder is gone", w.f.main+": "+w.f.wt+" | `qm clean --yes` prunes them", "0 extra worktree(s)")
 }
 
 // git calls an entry prunable too when only the folder's .git file is gone.
@@ -352,7 +352,7 @@ func TestDiskMeasuresAPrunableWorktreeThatIsThere(t *testing.T) {
 	}
 	groups, text := w.plan()
 	w.want(text, "1 extra worktree(s)", w.f.wt+" | git calls it prunable, but its folder is there")
-	w.lacks(text, "worktree prune` forgets")
+	w.lacks(text, "prunes them")
 	if it := item(t, groups, w.f.wt); it.Size < 100_000 || it.Written.IsZero() {
 		t.Errorf("measured %+v", it.Usage)
 	}
@@ -698,7 +698,7 @@ func TestDiskReportsAProjectWhoseFolderIsGone(t *testing.T) {
 
 // readsOnly are the starts of the commands that write nothing.
 var readsOnly = []string{"git worktree list ", "git rev-parse ", "git rev-list ", "git symbolic-ref --quiet --short HEAD", "git symbolic-ref --short refs/remotes/origin/HEAD",
-	"git --no-optional-locks status ", "git status ", "git ls-files -v -z", "git symbolic-ref --quiet refs/heads/feature-x", "gh pr list "}
+	"git --no-optional-locks status ", "git status ", "git ls-files -v -z", "git symbolic-ref --quiet refs/heads/feature-x", "git for-each-ref --contains ", "git --git-dir=", "gh pr list "}
 
 func TestDiskRunsOnlyCommandsThatRead(t *testing.T) {
 	w := newDiskWorld(t)
@@ -706,6 +706,13 @@ func TestDiskRunsOnlyCommandsThatRead(t *testing.T) {
 	w.f.gh.out[ghFinishList] = "[]"
 	w.plan()
 	w.f.moveWorktreeAway(t)
+	w.plan()
+	// An entry on no branch is asked about too.
+	detached := w.f.wt + "-2"
+	finishGit(t, w.f.main, "worktree", "add", "-q", "--detach", detached)
+	if err := os.RemoveAll(detached); err != nil {
+		t.Fatal(err)
+	}
 	w.plan()
 	if len(w.runs) == 0 {
 		t.Fatal("nothing ran")
@@ -855,6 +862,241 @@ func TestDiskCountsAHandoffLinkAsTheLink(t *testing.T) {
 				if g.Title == "handoff notes" && g.Total().Size >= 1<<20 {
 					t.Errorf("the link was followed: %v", g.Total())
 				}
+			}
+		})
+	}
+}
+
+// The entries are git's to prune, and qm clean --yes runs that, unless the
+// prune could lose something (issue 239).
+func TestDiskSaysWhyTheEntriesStay(t *testing.T) {
+	// gone makes a worktree beside f's, and removes its folder.
+	gone := func(t *testing.T, f *finishFixture, do func(dir string), args ...string) {
+		dir := f.wt + "-2"
+		finishGit(t, f.main, append(append([]string{"worktree", "add", "-q"}, args...), dir)...)
+		if do != nil {
+			do(dir)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(t *testing.T) func(string) {
+		return func(dir string) { finishGit(t, dir, "commit", "-q", "--allow-empty", "-m", "only here") }
+	}
+	for _, tc := range []struct {
+		name string
+		set  func(t *testing.T, f *finishFixture)
+		why  []string
+	}{
+		{"on a branch", func(t *testing.T, f *finishFixture) { gone(t, f, nil, "-b", "b2") }, nil},
+		{"on no branch, its head on a branch", func(t *testing.T, f *finishFixture) { gone(t, f, nil, "--detach") }, nil},
+		{"on no branch, its head under a tag only", func(t *testing.T, f *finishFixture) {
+			gone(t, f, func(dir string) {
+				commit(t)(dir)
+				finishGit(t, dir, "tag", "-a", "-m", "kept", "kept")
+			}, "--detach")
+		}, nil},
+		{"on no branch, its head on a remote branch only", func(t *testing.T, f *finishFixture) {
+			gone(t, f, func(dir string) {
+				commit(t)(dir)
+				finishGit(t, dir, "update-ref", "refs/remotes/origin/kept", "HEAD")
+			}, "--detach")
+		}, nil},
+		{"on no branch, its head nowhere", func(t *testing.T, f *finishFixture) { gone(t, f, commit(t), "--detach") },
+			[]string{"-2 was at ", "on no branch", "no branch, remote branch or tag contains"}},
+		{"a submodule repository in its admin folder", func(t *testing.T, f *finishFixture) {
+			lib := filepath.Join(t.TempDir(), "lib")
+			finishGit(t, f.main, "init", "-q", "-b", "main", lib)
+			finishGit(t, lib, "commit", "-q", "--allow-empty", "-m", "lib")
+			allow := []string{"-c", "protocol.file.allow=always", "submodule"}
+			finishGit(t, f.main, append(allow, "add", "-q", lib, "lib")...)
+			finishGit(t, f.main, "commit", "-q", "-m", "submodule")
+			gone(t, f, func(dir string) { finishGit(t, dir, append(allow, "update", "-q", "--init")...) }, "-b", "b2")
+		}, []string{"-2 holds submodule repositories", "a prune would delete", filepath.Join("worktrees", "wt-2", "modules")}},
+		{"staged changes", func(t *testing.T, f *finishFixture) {
+			gone(t, f, func(dir string) {
+				mustWrite(t, filepath.Join(dir, "new"), "only staged\n")
+				finishGit(t, dir, "add", "new")
+			}, "-b", "b2")
+		}, []string{"-2 has staged changes", "a prune would delete the index"}},
+		// The index is the commit's again; what was staged is in the autostash,
+		// which only the folder in git names.
+		{"a stopped rebase with an autostash", func(t *testing.T, f *finishFixture) {
+			gone(t, f, func(dir string) {
+				commit(t)(dir)
+				mustWrite(t, filepath.Join(dir, "new"), "only staged\n")
+				finishGit(t, dir, "add", "new")
+				finishGit(t, dir, "-c", "sequence.editor=echo break >", "rebase", "-q", "-i", "--autostash", "HEAD~1")
+				if staged := finishGit(t, dir, "status", "--porcelain"); staged != "" {
+					t.Fatalf("still staged: %s", staged)
+				}
+			}, "-b", "b2")
+		}, []string{"-2 holds a rebase in progress", "a prune would delete"}},
+		// The merge changes no file, so only MERGE_HEAD tells of it.
+		{"a stopped merge of a commit on no branch", func(t *testing.T, f *finishFixture) {
+			gone(t, f, func(dir string) {
+				commit(t)(dir)
+				tip := finishGit(t, dir, "rev-parse", "HEAD")
+				finishGit(t, dir, "reset", "-q", "--hard", "HEAD~1")
+				finishGit(t, dir, "merge", "-q", "--no-ff", "--no-commit", tip)
+			}, "-b", "b2")
+		}, []string{"-2 holds a merge in progress", "a prune would delete"}},
+		{"a ref of the worktree's own", func(t *testing.T, f *finishFixture) {
+			gone(t, f, func(dir string) {
+				commit(t)(dir)
+				finishGit(t, dir, "update-ref", "refs/worktree/keep", "HEAD")
+				finishGit(t, dir, "reset", "-q", "--hard", "HEAD~1")
+			}, "-b", "b2")
+		}, []string{"-2 has refs of its own", "refs/worktree/keep"}},
+		{"a folder git keeps and does not list", func(t *testing.T, f *finishFixture) {
+			gone(t, f, nil, "-b", "b2")
+			mustWrite(t, filepath.Join(f.main, ".git", "worktrees", "unlisted", "HEAD"), "ref: refs/heads/main\n")
+		}, []string{"unlisted", "does not list it"}},
+		{"two folders git keeps for one worktree", func(t *testing.T, f *finishFixture) {
+			gone(t, f, nil, "-b", "b2")
+			mustWrite(t, filepath.Join(f.main, ".git", "worktrees", "twin", "gitdir"), filepath.Join(f.wt, ".git")+"\n")
+			mustWrite(t, filepath.Join(f.main, ".git", "worktrees", "twin", "HEAD"), "ref: refs/heads/main\n")
+		}, []string{"keeps two folders for ", "a prune would delete one"}},
+		{"a prunable entry whose folder is there", func(t *testing.T, f *finishFixture) {
+			gone(t, f, nil, "-b", "b2")
+			if err := os.Remove(filepath.Join(f.wt, ".git")); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"would forget ", " too, whose folder is there"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newDiskWorld(t)
+			tc.set(t, w.f)
+			before := finishGit(t, w.f.main, "worktree", "list", "--porcelain")
+			groups, _ := w.plan()
+			items := groupOf(t, groups, "1 worktree entry(ies) whose folder is gone").Items
+			if len(items) != 1 {
+				t.Fatalf("items %+v", items)
+			}
+			if tc.why == nil {
+				if items[0].Why != "`qm clean --yes` prunes them" {
+					t.Errorf("why %q", items[0].Why)
+				}
+			} else {
+				w.want(items[0].Why, tc.why...)
+				w.lacks(items[0].Why, "qm clean")
+			}
+			if after := finishGit(t, w.f.main, "worktree", "list", "--porcelain"); after != before {
+				t.Errorf("the worktrees changed:\n%s\n%s", before, after)
+			}
+		})
+	}
+}
+
+func TestDiskNamesCleanAllForAnotherProjectsEntries(t *testing.T) {
+	w := newDiskWorld(t)
+	w.f.moveWorktreeAway(t)
+	w.d.All = true
+	_, text := w.plan()
+	w.want(text, "`qm clean --all --yes` prunes them")
+}
+
+// A disk that is only disconnected leaves an entry that looks gone.
+func TestOnRemovable(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/Volumes/disk/wt": true, "/media/u/disk/wt": true, "/mnt/disk/wt": true, "/run/media/u/disk/wt": true,
+		"/srv/wt": false, "/var/mnt/wt": false, "/srv/Volumes/wt": false, "/Volumes-old/wt": false,
+		"/mediacenter/wt": false, "/run/user/1/wt": false, "/private/var/folders/x/wt": false,
+	} {
+		if got := onRemovable(path); got != want {
+			t.Errorf("onRemovable(%q) = %v", path, got)
+		}
+	}
+}
+
+// One entry that could be lost leaves all of its repository's: git prunes them
+// at once.
+func TestPruneOfLeavesARemovableDisksEntry(t *testing.T) {
+	run := func(context.Context, string, string, ...string) ([]byte, error) {
+		return nil, errors.New("nothing is asked about an entry on a branch")
+	}
+	wts := []worktree{{Path: "/r", Branch: "refs/heads/main"},
+		{Path: "/Volumes/qm-test-no-such-disk/wt", Branch: "refs/heads/b", Prunable: true},
+		{Path: filepath.Join(t.TempDir(), "gone"), Branch: "refs/heads/a", Prunable: true}}
+	p := pruneOf(context.Background(), run, wts)
+	if len(p.Entries) != 2 || !strings.Contains(p.Why, "/Volumes/qm-test-no-such-disk/wt is where removable disks are mounted") {
+		t.Errorf("%+v", p)
+	}
+}
+
+// A head that was not looked up counts as one nothing contains.
+func TestPruneOfTakesAFailedLookAsNotContained(t *testing.T) {
+	run := func(context.Context, string, string, ...string) ([]byte, error) {
+		return []byte("refs/heads/main\n"), errors.New("no")
+	}
+	wts := []worktree{{Path: "/r", Branch: "refs/heads/main"},
+		{Path: filepath.Join(t.TempDir(), "gone"), Head: strings.Repeat("a", 40), Prunable: true}}
+	if p := pruneOf(context.Background(), run, wts); !strings.Contains(p.Why, "no branch, remote branch or tag contains") {
+		t.Errorf("%+v", p)
+	}
+}
+
+// The prune deletes an entry's admin folder with what it holds, so an admin
+// folder that was not found and read leaves the entries.
+func TestPruneOfReadsTheAdminFolder(t *testing.T) {
+	dir := realPath(t.TempDir())
+	gone := filepath.Join(dir, "gone")
+	wts := []worktree{{Path: "/r", Branch: "refs/heads/main"}, {Path: gone, Branch: "refs/heads/a", Prunable: true}}
+	relative, err := filepath.Rel(filepath.Join(dir, "worktrees", "x"), filepath.Join(gone, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, gitdir, modules string
+		common, index         error
+		why, file             string
+	}{
+		{name: "no submodule", gitdir: filepath.Join(gone, ".git")},
+		{name: "a relative path", gitdir: relative, modules: "folder", why: " holds submodule repositories"},
+		{name: "a modules folder", gitdir: filepath.Join(gone, ".git"), modules: "folder", why: " holds submodule repositories"},
+		{name: "a stopped cherry-pick", gitdir: filepath.Join(gone, ".git"), file: "CHERRY_PICK_HEAD", why: " holds a cherry-pick in progress"},
+		{name: "no admin folder names it", gitdir: "/elsewhere/.git", why: "was not read"},
+		{name: "no gitdir file", why: "was not read"},
+		{name: "an index that was not compared", gitdir: filepath.Join(gone, ".git"), index: errors.New("no"), why: "was not compared with its commit"},
+		{name: "git names no common folder", gitdir: filepath.Join(gone, ".git"), common: errors.New("no"), why: "was not read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			common := t.TempDir()
+			// As deep as dir's, so that the relative path fits.
+			admin := filepath.Join(dir, "worktrees", "x")
+			if tc.gitdir != relative {
+				admin = filepath.Join(common, "worktrees", "x")
+			} else {
+				common = dir
+			}
+			if err := os.MkdirAll(admin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.gitdir != "" {
+				mustWrite(t, filepath.Join(admin, "gitdir"), tc.gitdir+"\n")
+			}
+			if tc.file != "" {
+				mustWrite(t, filepath.Join(admin, tc.file), "0\n")
+			}
+			if tc.modules != "" {
+				mustWrite(t, filepath.Join(admin, "modules", "lib", "HEAD"), "ref: refs/heads/main\n")
+			}
+			run := func(_ context.Context, _, _ string, args ...string) ([]byte, error) {
+				if args[0] != "rev-parse" && !strings.HasPrefix(args[0], "--git-dir=") {
+					t.Errorf("ran git %v", args)
+				}
+				if len(args) > 1 && args[1] == "diff-index" {
+					return nil, tc.index
+				}
+				if args[0] != "rev-parse" {
+					return nil, nil
+				}
+				return []byte(common + "\n"), tc.common
+			}
+			p := pruneOf(context.Background(), run, wts)
+			if (tc.why == "") != (p.Why == "") || !strings.Contains(p.Why, tc.why) {
+				t.Errorf("why %q, want %q", p.Why, tc.why)
 			}
 		})
 	}

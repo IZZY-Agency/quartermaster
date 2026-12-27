@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.8.1
+
+Two additions: a prune in `qm clean`, and a setting that stops `qm up` and
+`qm down` from asking. No routing change.
+
+- **`qm clean --yes` prunes the worktree entries whose folder is gone.** It
+  runs `git worktree prune` itself, after the workers are finished, in each
+  repository it looked at; `qm clean` without `--yes` names what would be
+  pruned. An entry counts as pruned only when git no longer lists it, and a
+  prune that fails makes the exit status 1. A repository's entries stay, with
+  the reason, when a prune could lose something: git would also forget an
+  entry whose folder is there; the gone folder was on a path where removable
+  disks are mounted; the entry is on no branch and no branch, remote branch
+  or tag contains its commit; the folder git keeps for it holds submodule
+  repositories, a stopped rebase, merge or cherry-pick, refs of its own or
+  staged changes; or that folder could not be read. `qm disk` says the same
+  for each repository. `qm finish` does not prune. The README lists the known
+  limits: the gone worktree's own HEAD log and config go with its entry, and
+  a disk disconnected between the last look and the prune is pruned with the
+  rest.
+- **`qm up` and `qm down` without the question: `up.confirm`.** With
+  `"up": {"confirm": false}` in the config, `qm up` starts the sessions and
+  `qm down` closes them without asking "Proceed?" or "Close them?" when you
+  run them in the foreground at a terminal. The plan is printed as before,
+  and a line says the question was not asked. A background job is still
+  asked, and `qm up --adopt` still asks: it takes over sessions qm did not
+  start. Where there is no terminal to ask in, nothing changes: qm refuses
+  and names `--yes`, so a session of an agent cannot close a project with a
+  plain `qm down`. The default is `true`, which asks as before.
+
 ## 0.8.0
 
 Disk management: qm removes what its own workers leave behind and shows what

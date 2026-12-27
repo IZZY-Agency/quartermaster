@@ -161,7 +161,8 @@ type Config struct {
 	// of its status; nil (left out) means on. Read it with UpIgnoreShells.
 	// Projection is whether qm keeps a sidebar list of the project's sessions
 	// in agterm (qm focus); nil (left out) means yes. Read it with
-	// UpProjection.
+	// UpProjection. Confirm is whether qm up and qm down ask before they act;
+	// nil (left out) means yes. Read it with UpConfirm.
 	Up struct {
 		ClaudeArgs          []string `json:"claude_args"`
 		CoordinatorTab      string   `json:"coordinator_tab"`
@@ -169,6 +170,7 @@ type Config struct {
 		CoordinatorFallback *string  `json:"coordinator_fallback,omitempty"`
 		IgnoreShells        *bool    `json:"ignore_shells,omitempty"`
 		Projection          *bool    `json:"projection,omitempty"`
+		Confirm             *bool    `json:"confirm,omitempty"`
 	} `json:"up"`
 	// Watch configures qm watch. SilentMinutes is how long a worker's
 	// transcript goes unwritten before it counts as silent; nil (left out)
@@ -223,6 +225,9 @@ func (c Config) CodexUsageRead() bool { return c.Codex.UsageRead == nil || *c.Co
 
 // UpProjection is up.projection: on unless it is false.
 func (c Config) UpProjection() bool { return c.Up.Projection == nil || *c.Up.Projection }
+
+// UpConfirm is up.confirm: on unless it is false.
+func (c Config) UpConfirm() bool { return c.Up.Confirm == nil || *c.Up.Confirm }
 
 // WorkerQuiet is worker.quiet: on unless it is false.
 func (c Config) WorkerQuiet() bool { return c.Worker.Quiet == nil || *c.Worker.Quiet }
