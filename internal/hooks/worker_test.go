@@ -28,6 +28,8 @@ func setup(t *testing.T) config.Config {
 	for _, k := range []string{"QM_LSP", "QM_AUTOCOMPACT", "QM_SESSION_NAME", "QM_ROLE", "QM_PROJECT_ID", "QM_TIER", "AGTERM_SESSION_ID", "AGTERM_SOCKET", "TMUX"} {
 		t.Setenv(k, "")
 	}
+	// Registered after the folder and the environment, so it runs before them.
+	settle(t)
 	return config.Defaults()
 }
 

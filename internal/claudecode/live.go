@@ -4,6 +4,7 @@
 package claudecode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -146,6 +147,9 @@ type sessionFile struct {
 	Cwd       string `json:"cwd"`
 	Name      string `json:"name"`
 	ProcStart string `json:"procStart"`
+	// byFirst marks a session read from the first object of a file that has
+	// bytes after it: it is used only with proof of who wrote it (proven).
+	byFirst bool
 }
 
 // Live returns the sessions running claude processes hold, by session id
@@ -275,13 +279,21 @@ func probe(ctx context.Context, claudeDir string, procs []Proc, local *time.Loca
 		// Only a claude process that runs, or may (no pid in the name), makes
 		// an unreadable file worth another read, and the data incomplete.
 		mayRun := running || pid == 0
-		s, err := readSessionFile(path, pid)
+		read := func() (sessionFile, error) {
+			s, err := readSessionFile(path, pid)
+			// A marked session names pid, so claudes[pid] is its process.
+			if p, ok := claudes[pid]; err == nil && s.byFirst && (!ok || !proven(s, p, local)) {
+				return sessionFile{}, fmt.Errorf("%w: bytes after its object, and no start time of its process in it", errHalfWritten)
+			}
+			return s, err
+		}
+		s, err := read()
 		for i := 0; complete && mayRun && i < liveRetries && errors.Is(err, errHalfWritten); i++ {
 			liveWait(ctx)
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
-			s, err = readSessionFile(path, pid)
+			s, err = read()
 		}
 		p, ok := claudes[s.PID]
 		same := s.ProcStart == "" || ok && sameStart(s.ProcStart, p.Start, local)
@@ -308,10 +320,16 @@ func probe(ctx context.Context, claudeDir string, procs []Proc, local *time.Loca
 // from other files or from p's arguments.
 func SessionFileID(claudeDir string, p Proc) string {
 	s, err := readSessionFile(filepath.Join(claudeDir, "sessions", strconv.Itoa(p.PID)+".json"), p.PID)
-	if err != nil || s.ProcStart != "" && !sameStart(s.ProcStart, p.Start, time.Local) {
+	if err != nil || s.byFirst && !proven(s, p, time.Local) || s.ProcStart != "" && !sameStart(s.ProcStart, p.Start, time.Local) {
 		return ""
 	}
 	return s.SessionID
+}
+
+// proven says whether the session file's start time is there and is that of
+// process p.
+func proven(s sessionFile, p Proc, local *time.Location) bool {
+	return s.ProcStart != "" && sameStart(s.ProcStart, p.Start, local)
 }
 
 // pidOfName is the pid a session file is named by (<pid>.json), 0 when its
@@ -360,6 +378,15 @@ var errHalfWritten = errors.New("not a whole session file")
 
 // readSessionFile reads the session file at path, named by pid (0: by none).
 // A file that parses is returned even when it is not a whole session.
+//
+// A file named by a pid whose first JSON value has other bytes than white
+// space after it (a rewrite that did not shorten the file, on a full disk) is
+// read as that value, when the value is an object that names that process and
+// a session (#243). Such a session is marked byFirst, and the caller uses it
+// only when its start time is there and is the running process's: a rewrite
+// stopped midway can leave a whole object with mixed fields. A file to which a
+// writer appended a newer object would be read as its older first one; Claude
+// Code rewrites the file from its start, so this is not expected.
 func readSessionFile(path string, pid int) (sessionFile, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -367,6 +394,9 @@ func readSessionFile(path string, pid int) (sessionFile, error) {
 	}
 	var s sessionFile
 	if err := json.Unmarshal(b, &s); err != nil {
+		if first, ok := firstObject(b, pid); ok {
+			return first, nil
+		}
 		return sessionFile{}, fmt.Errorf("%w: %w", errHalfWritten, err)
 	}
 	switch {
@@ -379,6 +409,20 @@ func readSessionFile(path string, pid int) (sessionFile, error) {
 		return s, fmt.Errorf("%w: it names process %d", errHalfWritten, s.PID)
 	}
 	return s, nil
+}
+
+// firstObject is the session of the first JSON value in b, when that value is
+// a whole object naming the process pid (not 0) and a session.
+func firstObject(b []byte, pid int) (sessionFile, bool) {
+	var raw json.RawMessage
+	var s sessionFile
+	if pid == 0 || json.NewDecoder(bytes.NewReader(b)).Decode(&raw) != nil ||
+		!bytes.HasPrefix(raw, []byte("{")) || json.Unmarshal(raw, &s) != nil ||
+		s.PID != pid || s.SessionID == "" {
+		return sessionFile{}, false
+	}
+	s.byFirst = true
+	return s, true
 }
 
 // comparableStarts says whether procStart and lstart both parse, so that they

@@ -5,6 +5,9 @@ The working repository is private. The public repository,
 `publish.sh`, and releases are built from the public repository. The publish
 and release scripts are ported from sitboard's and adapted.
 
+Nothing is pushed to the public repository, tagged or released before the owner
+has said go for that publication.
+
 | Script | What it does |
 |---|---|
 | `check-private.sh` | Fails when private material is in the tree, the history or a text file. `--help` lists the modes. |

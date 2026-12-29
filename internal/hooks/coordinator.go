@@ -149,8 +149,8 @@ var (
 	claudeLimits = limits.Claude
 )
 
-// hookReserve is the part of the hook's time the reviewer-model rule keeps
-// after the judgment, to deliver the decision.
+// hookReserve is the part of the hook's time the reviewer-model and ask-gate
+// rules keep after the judgment, to deliver the decision.
 func hookReserve() time.Duration { return hookTimeout / 5 }
 
 // keepPendingReview stores the review Record of an Agent call until it has

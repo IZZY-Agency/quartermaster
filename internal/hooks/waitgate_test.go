@@ -110,10 +110,16 @@ func TestWorkerStopRecordsOnlyAStopThatGoesThrough(t *testing.T) {
 // once, so no test writes the rules while a hook reads them.
 func init() {
 	rules["test-panic-gate"] = rule{run: func(*call) (result, error) { panic("boom") }}
-	rules["test-slow-gate"] = rule{run: func(*call) (result, error) { select {} }}
+	rules["test-slow-gate"] = rule{run: func(*call) (result, error) {
+		<-releaseSlowGate
+		return result{deny: "released"}, nil // ends the chain here
+	}}
 	rules["test-stop-panic"] = rule{chain: []string{"test-panic-gate", "turn-stop"}}
 	rules["test-stop-slow"] = rule{chain: []string{"test-slow-gate", "turn-stop"}}
 }
+
+// releaseSlowGate is what test-slow-gate waits for; its test closes it.
+var releaseSlowGate chan struct{}
 
 // A chained rule that panics or passes the deadline is logged and passed,
 // and turn-stop still records the stop: the turn never stays open for it.
@@ -126,6 +132,8 @@ func TestWorkerStopRecordsDespiteAFailingGate(t *testing.T) {
 			old := hookTimeout
 			hookTimeout = time.Second
 			t.Cleanup(func() { hookTimeout = old })
+			releaseSlowGate = make(chan struct{})
+			t.Cleanup(func() { close(releaseSlowGate) })
 			fireEvent(t, cfg, "turn-start", "UserPromptSubmit", "", nil, "")
 			fireInput(t, cfg, hook, stopCall("Done.", false))
 			if tr, _ := ReadTurn("test-session"); tr.Open {

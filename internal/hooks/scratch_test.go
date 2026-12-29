@@ -169,15 +169,16 @@ func TestTheFirstScratchpadRecordStays(t *testing.T) {
 // fails or blocks changes nothing of it and logs nothing.
 func TestTheRuleAnswersBeforeTheScratchpadIsStored(t *testing.T) {
 	const kill = `{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"pkill -f claude"},"scratchpad_dir":"/tmp/claude-1/s/1/scratchpad"}`
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
-	for name, end := range map[string]func() error{
-		"fails":  func() error { return errors.New("disk full") },
-		"blocks": func() error { <-release; return nil },
-		"panics": func() error { panic("store") },
+	for name, end := range map[string]func(release <-chan struct{}) error{
+		"fails":  func(<-chan struct{}) error { return errors.New("disk full") },
+		"blocks": func(release <-chan struct{}) error { <-release; return nil },
+		"panics": func(<-chan struct{}) error { panic("store") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			scratchWorker(t)
+			// Closed in this subtest, before it waits for the store (settle).
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) })
 			plain := serve("pattern-kill", strings.Replace(kill, "scratchpad_dir", "other", 1), config.Defaults())
 			if !strings.Contains(plain, "deny") {
 				t.Fatalf("out = %q, want the pattern kill denied", plain)
@@ -188,7 +189,7 @@ func TestTheRuleAnswersBeforeTheScratchpadIsStored(t *testing.T) {
 			old := storeScratch
 			storeScratch = func(string, string) error {
 				stored <- out.String()
-				return end()
+				return end(release)
 			}
 			t.Cleanup(func() { storeScratch = old })
 			start := time.Now()

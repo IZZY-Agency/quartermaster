@@ -18,12 +18,16 @@ func (stuckGate) Gate(ctx context.Context, _ string) (privacy.Result, error) {
 	return privacy.Result{}, ctx.Err()
 }
 
+// budgetTimeout is the deadline of the tests below. The hook runs git before
+// it judges, and a loaded machine slows it: the deadline leaves them that room.
+const budgetTimeout = 6 * time.Second
+
 // A gate that does not answer still leaves the hook time to route the Agent
 // review on the code signal, within the hook's own deadline.
 func TestReviewerModelRoutesWhenTheGateHangs(t *testing.T) {
 	cfg := setup(t)
 	old, oldJev := hookTimeout, jev
-	hookTimeout = 2 * time.Second
+	hookTimeout = budgetTimeout
 	jev = func(config.Config) (route.Asker, route.Gater) { return &fakeAsker{}, stuckGate{} }
 	t.Cleanup(func() { hookTimeout, jev = old, oldJev })
 	out := fireInput(t, cfg, "reviewer-model", agent(reviewRepo(t), map[string]any{"description": "code review", "prompt": "Check the diff."}))
@@ -42,10 +46,10 @@ func TestReviewerModelRoutesWhenTheGateHangs(t *testing.T) {
 func TestReviewerModelBudgetIsWhatIsLeft(t *testing.T) {
 	cfg := setup(t)
 	old, oldJev, oldLimits := hookTimeout, jev, claudeLimits
-	hookTimeout = 2 * time.Second
+	hookTimeout = budgetTimeout
 	jev = func(config.Config) (route.Asker, route.Gater) { return &fakeAsker{}, stuckGate{} }
 	claudeLimits = func() (limits.ClaudeState, error) {
-		time.Sleep(time.Second)
+		time.Sleep(budgetTimeout / 2)
 		return limits.ClaudeState{}, nil
 	}
 	t.Cleanup(func() { hookTimeout, jev, claudeLimits = old, oldJev, oldLimits })
@@ -59,9 +63,9 @@ func TestReviewerModelBudgetIsWhatIsLeft(t *testing.T) {
 func TestReviewerModelSlowLogStillRoutes(t *testing.T) {
 	cfg := setup(t)
 	old, oldPending := hookTimeout, keepPending
-	hookTimeout = 2 * time.Second
+	hookTimeout = budgetTimeout
 	keepPending = func(string, route.Decision, route.Record) error {
-		time.Sleep(4 * time.Second)
+		time.Sleep(budgetTimeout)
 		return nil
 	}
 	t.Cleanup(func() { hookTimeout, keepPending = old, oldPending })

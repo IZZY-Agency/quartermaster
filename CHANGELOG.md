@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.8.2
+
+Fixes only: the ask gate when its judge fails, a damaged session file, and
+texts that disagreed with the code. No routing change.
+
+- **A question no longer scrolls away when the judge fails.** When the ask
+  gate's judgment ended in an error, or the judge did not answer in time, a
+  question asked in a turn a machine started passed and stayed in the
+  conversation. It now goes to the question list, as when the judge is off;
+  the error is still logged. The judgment gets what is left of the hook's
+  time less a reserve, so the list rule can still answer.
+- **One damaged session file no longer stops every project.** After a full
+  disk, the file Claude Code keeps for a running session can be left with
+  bytes after its content. qm then said "the running Claude sessions are not
+  all known" in every project until that session exited: `qm up` and
+  `qm down` started and closed nothing, and `qm finish` left scratchpads. qm
+  now reads such a file by its first whole object, when that object names
+  the file's own process, a session, and the start time of the process that
+  runs; without that proof the file stays unread, as before.
+- README: the `qm questions` row lists every subcommand, the `question-list`
+  row names a failed judgment, and the comparison section says when an
+  earlier session has a task type.
+- Tests: a flaky test of the reviewer hook is fixed (the tests now wait for
+  what a hook leaves running); no change to the product.
+
 ## 0.8.1
 
 Two additions: a prune in `qm clean`, and a setting that stops `qm up` and

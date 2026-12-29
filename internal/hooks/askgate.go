@@ -36,7 +36,8 @@ const askTranscriptTail = 4 << 20
 // over the recent conversation, both through the privacy gate first, and a
 // question that is answerable from context, cheap to undo and not a product
 // ruling is denied (a stop is blocked). A question Jev lets through, or that
-// no one judges (Jev is off, or the ask-gate switch is), is then denied once
+// no one judges (Jev is off, the ask-gate switch is, or the judgment ends in
+// an error or runs out of its budget, which is logged), is then denied once
 // when the turn was started by something other than the owner: it goes to the
 // question list (qm ask), which does not scroll away. The two decisions have
 // their own switches: ask-gate and question-list.
@@ -66,7 +67,14 @@ func askGate(c *call) (result, error) {
 	if c.mode != "off" && c.ask != nil {
 		deny, err := judgeQuestion(c, keepStart(question, policy.AskQuestionChars))
 		if err != nil {
-			return result{}, err
+			// An error that is not the judge's is the transcript's, which
+			// the list rule reads too: the caller logs it, once.
+			if askgate.Stage(err) == "" {
+				return result{}, err
+			}
+			// Nobody judged: the list rule below still decides. The
+			// record is the one the caller writes for a rule's error.
+			logRecord(c.in, "error", "ask-gate", "", err.Error())
 		}
 		if deny {
 			advisory = result{deny: askGateReason, mode: c.mode, rule: "ask-gate"}
@@ -98,7 +106,10 @@ func judgeQuestion(c *call, question string) (bool, error) {
 			return false, err
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), hookTimeout)
+	// The reviewer-model rule's budget: what is left of the hook's deadline
+	// but its reserve, so a gate or Jev that hangs still leaves the list rule
+	// time to decide and answer.
+	ctx, cancel := context.WithDeadline(context.Background(), c.end.Add(-hookReserve()))
 	defer cancel()
 	v, err := askgate.Judge(ctx, c.ask, c.gate, conv, question, nil)
 	if err != nil {
